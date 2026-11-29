@@ -86,7 +86,7 @@ const TOOL_LETTER = { 'claude-code': 'C', codex: 'X', cursor: 'Cu', gemini: 'G',
 const LOCAL_OFFICE = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(location.host);
 const iconState = {}, iconImg = {};
 function iconFor(bundle) {
-  if (!bundle || !LOCAL_OFFICE) return null;
+  if (!bundle || !LOCAL_OFFICE || STATIC_WEB) return null;
   if (!iconState[bundle]) {
     iconState[bundle] = 'loading';
     const img = new Image();

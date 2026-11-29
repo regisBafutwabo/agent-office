@@ -8,7 +8,7 @@ function vendorScript(src) {
   return new Promise((ok, fail) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = () => fail(new Error(src)); document.head.appendChild(s); });
 }
 async function gltf(url) {
-  if (!THREE.GLTFLoader) await vendorScript('/vendor/GLTFLoader.js');
+  if (!THREE.GLTFLoader) await vendorScript('vendor/GLTFLoader.js');
   if (!packModels.has(url)) packModels.set(url, new THREE.GLTFLoader().loadAsync(url).then(m => { m.scene.traverse(o => o.isMesh && [].concat(o.material).forEach(r128Look)); return m.scene; }));
   return packModels.get(url);
 }
@@ -56,7 +56,7 @@ async function applyPack(id) {
     s.parts.forEach(p => p.visible = !src);
   }
   const char = models.character ? { src: models.character, opt: pack.slots.character } : null;
-  if (char && !THREE.SkeletonUtils) await vendorScript('/vendor/SkeletonUtils.js');
+  if (char && !THREE.SkeletonUtils) await vendorScript('vendor/SkeletonUtils.js');
   if (token !== packToken) return;
   if ((char && char.src) !== (packChar && packChar.src)) { packChar = char; agents.forEach(buildRig); uiDirty = true; }
   const missing = pack ? Object.keys(pack.slots).filter(n => packSlot(n) && !models[n]).length : 0;
@@ -189,6 +189,7 @@ async function loadPackFolder() {
 }
 async function fetchPacks() { const r = await officeAuth.fetch('/api/packs'); if (!r.ok) throw 0; return r.json(); }
 async function loadPacks() {
+  if (STATIC_WEB) { $('#pack-setting').hidden = true; return; }
   try { packList = await fetchPacks(); } catch (_) { $('#pack-setting').hidden = true; return; }
   renderPacks(); loadPackFolder();
   if (uiPrefs.pack && packList.some(p => p.id === uiPrefs.pack)) applyPack(uiPrefs.pack);

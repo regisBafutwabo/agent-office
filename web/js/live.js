@@ -35,7 +35,7 @@ const THINK_WANDER_MS = FAST ? 8000 : 30000;                       // a long thi
 const REVIEW_MIN_S = 3, REVIEW_MAX_S = FAST ? 10 : 30;              // a main agent stands beside a finished subagent at least / at most this long
 const REVIEW_GIVEUP_MS = FAST ? 60000 : 180000;                    // a finished subagent nobody came to see by now leaves anyway
 const IDLE_ROOF_MS = FAST ? 20000 : 300000;                        // idle this long without a merge: head up to the terrace and chill
-let MODE = params.has('demo') ? 'demo' : 'live';
+let MODE = STATIC_WEB || params.has('demo') ? 'demo' : 'live';
 const live = { byId: new Map(), connected: false, everConnected: false, demoStarted: false, tickT: 0 };
 
 const hashStr = str => { let h = 0; for (const c of str) h = (h * 31 + c.charCodeAt(0)) | 0; return Math.abs(h); };
@@ -62,10 +62,12 @@ function retitle(a, title) {
 
 function setModeLine() {
   const el = $('#mode-line'), mains = agents.filter(a => a.kind === 'main').length;
-  if (MODE === 'demo') el.textContent = live.demoStarted && !params.has('demo') ? 'Demo · start the bridge to see your sessions' : 'Demo · simulated agents';
+  if (MODE === 'demo') el.textContent = !STATIC_WEB && live.demoStarted && !params.has('demo') ? 'Demo · start the bridge to see your sessions' : 'Demo · simulated agents';
   else if (!live.connected) el.textContent = live.everConnected ? 'Bridge offline · reconnecting…' : 'Connecting to the bridge…';
   else { const fl = new Set(agents.filter(a => a.kind === 'main').map(a => a.floor)).size; el.textContent = `Live · ${mains} session${mains === 1 ? '' : 's'} on ${fl} floor${fl === 1 ? '' : 's'}`; }
-  const sw = $('#mode-switch'); sw.textContent = MODE === 'demo' ? 'Switch to live' : 'Switch to demo'; sw.href = MODE === 'demo' ? location.pathname : '?demo';
+  const sw = $('#mode-switch');
+  if (STATIC_WEB) { sw.textContent = 'Run with your agents ↗'; sw.href = 'https://github.com/regisBafutwabo/agent-office#quick-start'; sw.target = '_blank'; sw.rel = 'noopener'; }
+  else { sw.textContent = MODE === 'demo' ? 'Switch to live' : 'Switch to demo'; sw.href = MODE === 'demo' ? location.pathname : '?demo'; sw.removeAttribute('target'); sw.removeAttribute('rel'); }
   const empty = $('#empty');
   empty.hidden = !(MODE === 'live' && (live.connected ? mains === 0 && live.gotSnapshot : live.everConnected));   // first handshake: no error yet
   if (!empty.hidden) {

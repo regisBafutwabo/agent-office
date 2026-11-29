@@ -1,3 +1,5 @@
+// True when built as a static web demo (e.g. GitHub Pages) with no local bridge or desktop server behind it.
+const STATIC_WEB = !!document.querySelector('meta[name="agent-office-static"]');
 // The office's key. It arrives once in the address, #k=… (the app's window, or the link the bridge prints) or a
 // one-time #code=… (the app's "Open in browser"), is kept in this browser only, and leaves the address at once.
 const officeAuth = (() => {
@@ -8,7 +10,7 @@ const officeAuth = (() => {
   // A link pasted into an office tab that is already open changes only the fragment; start over to use it.
   addEventListener('hashchange', () => { if (/(^|&)(k|code)=/.test(location.hash.slice(1))) location.reload(); });
   if (given) keep(given);
-  const ready = !code ? Promise.resolve() : fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code }) })
+  const ready = !code || STATIC_WEB ? Promise.resolve() : fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code }) })
     .then(r => r.ok ? r.json() : null).then(d => { if (d && typeof d.token === 'string') keep(d.token); }).catch(() => {});
   return {
     ready,
@@ -16,9 +18,9 @@ const officeAuth = (() => {
     protocols: () => key ? ['agent-office', 'agent-office.token.' + key] : ['agent-office'],
   };
 })();
-// Report page errors and the frame rate to the local server so they show up in its log (no-op on claude.ai).
+// Report page errors and the frame rate to the local server so they show up in its log (no-op on claude.ai or static web demo).
 (() => {
-  const report = data => { try { if (/^https?:$/.test(location.protocol) && !location.host.endsWith('claude.ai')) officeAuth.fetch('/api/log', { method: 'POST', body: JSON.stringify(data), keepalive: true }).catch(() => {}); } catch (_) {} };
+  const report = data => { try { if (!STATIC_WEB && /^https?:$/.test(location.protocol) && !location.host.endsWith('claude.ai')) officeAuth.fetch('/api/log', { method: 'POST', body: JSON.stringify(data), keepalive: true }).catch(() => {}); } catch (_) {} };
   addEventListener('error', e => report({ kind: 'error', message: e.message, at: `${e.filename}:${e.lineno}:${e.colno}` }));
   addEventListener('unhandledrejection', e => report({ kind: 'rejection', message: String(e.reason && e.reason.stack || e.reason) }));
   addEventListener('load', () => { let frames = 0; const t0 = performance.now(); const count = () => { frames++; if (performance.now() - t0 < 3000) requestAnimationFrame(count); else report({ kind: 'fps', fps: Math.round(frames / 3), webgl: !!document.createElement('canvas').getContext('webgl'), ua: navigator.userAgent }); }; requestAnimationFrame(count); });

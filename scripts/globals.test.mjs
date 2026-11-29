@@ -15,7 +15,7 @@ test('no two office scripts declare the same const or let', () => {
 test('no two office scripts declare the same top-level function', () => {
   const web = new URL('../web/', import.meta.url), page = readFileSync(new URL('index.html', web), 'utf8');
   const seen = new Map(), twice = [];
-  for (const [, file] of page.matchAll(/<script src="\/(js\/[\w-]+\.js)"><\/script>/g)) {
+  for (const [, file] of page.matchAll(/<script src="\/?(js\/[\w-]+\.js)"><\/script>/g)) {
     for (const [, name] of readFileSync(new URL(file, web), 'utf8').matchAll(/^(?:async\s+)?function\s*\*?\s*([\w$]+)/gm)) {
       if (seen.has(name)) twice.push(`${name} (${seen.get(name)} and ${file})`); else seen.set(name, file);
     }

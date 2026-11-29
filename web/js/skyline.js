@@ -553,7 +553,7 @@ async function setCity(id) {
   try {
     let data;
     if (id !== 'generic') {
-      const response = await fetch(`/cities/${id}.json`, { signal: controller.signal });
+      const response = await fetch(`cities/${id}.json`, { signal: controller.signal });
       if (!response.ok) throw new Error('City unavailable'); data = await response.json();
       if (data.id !== id) throw new Error('Wrong city');
     }
@@ -562,7 +562,7 @@ async function setCity(id) {
     setCityAtmosphere(id); refreshSkyLife(id); cityKey = id; uiPrefs.city = id; saveUi(); $('#city-credit').hidden = id === 'generic';
     $('#city-picker').close(); $('#city-status').hidden = true; buildCityChoices(); return true;
   } catch (err) {
-    try { if (/^https?:$/.test(location.protocol)) officeAuth.fetch('/api/log', { method: 'POST', body: JSON.stringify({ kind: 'city', id, message: String(err && err.stack || err) }), keepalive: true }).catch(() => {}); } catch (_) {}
+    try { if (!STATIC_WEB && /^https?:$/.test(location.protocol)) officeAuth.fetch('/api/log', { method: 'POST', body: JSON.stringify({ kind: 'city', id, message: String(err && err.stack || err) }), keepalive: true }).catch(() => {}); } catch (_) {}
     if (request !== cityRequest) return false;
     clearCity(); buildGenericCity(); batchGenericCity(); cityKey = 'generic'; setCityAtmosphere('generic'); refreshSkyLife('generic'); $('#city-credit').hidden = true; buildCityChoices();
     const message = location.protocol === 'file:' ? 'Open the office through its local server to load real cities.' : 'Couldn’t load that city. Showing Generic city.'; toast(message);
