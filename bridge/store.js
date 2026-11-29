@@ -19,7 +19,13 @@ const isHelperDir = cwd => !cwd || cwd === '/';
 
 // A git worktree (T3 Code's delegates, Claude Code's --worktree) points back to its main checkout in its .git file.
 // Agents in any checkout of one repo share that repo's floor and name; their own folder stays their cwd.
+// Read once per folder, like desktop/src-tauri/src/store.rs: there a read in Documents waits on macOS's folder prompt.
+const checkouts = new Map();
 export function mainCheckout(cwd) {
+  if (!checkouts.has(cwd)) checkouts.set(cwd, readCheckout(cwd));
+  return checkouts.get(cwd);
+}
+function readCheckout(cwd) {
   try {
     const m = /^gitdir:\s*(.+?)[\\/]\.git[\\/]worktrees[\\/][^\\/]+[\\/]?\s*$/.exec(fs.readFileSync(path.join(cwd, '.git'), 'utf8'));
     return m ? m[1] : cwd;

@@ -4,6 +4,7 @@ use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
+use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::discover::{Found, FoundSub, FOUND_WINDOW_MS};
@@ -70,6 +71,29 @@ pub fn main_checkout(cwd: &str) -> String {
             git.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| cwd.into()),
         _ => cwd.into(),
     }
+}
+
+/// Each folder's main checkout, read once. macOS holds a read in Documents, Desktop or Downloads until someone answers
+/// its folder prompt, so the server looks a folder up here (learn_checkout) off the store's lock and off its async
+/// threads first: the office keeps answering while the prompt waits. bridge/store.js keeps the same cache.
+static CHECKOUTS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+
+fn checkouts() -> std::sync::MutexGuard<'static, HashMap<String, String>> {
+    CHECKOUTS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Reads a folder's .git now (it may wait on macOS), without holding any lock while it does.
+pub fn learn_checkout(cwd: &str) {
+    if is_helper_dir(cwd) || checkouts().contains_key(cwd) { return; }
+    let home = main_checkout(cwd);
+    checkouts().insert(cwd.to_string(), home);
+}
+
+/// The main checkout as learned; a folder nobody looked up yet is read here.
+fn checkout_of(cwd: &str) -> String {
+    if let Some(home) = checkouts().get(cwd) { return home.clone(); }
+    learn_checkout(cwd);
+    checkouts().get(cwd).cloned().unwrap_or_else(|| cwd.to_string())
 }
 
 /// The folder's name, except T3 Code's ~/.t3/worktrees/<project>/t3-<id>, named after the project even once the worktree is gone.
@@ -408,7 +432,7 @@ impl Store {
             }
             None if is_helper_dir(&f.cwd) => return None,
             None => {
-                let home = main_checkout(&f.cwd);
+                let home = checkout_of(&f.cwd);
                 let project = f.project.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| project_name(&home));
                 self.sessions.push(Session {
                     id: f.id, agent: f.agent, cwd: f.cwd, home, project, entrypoint: entrypoint_label(f.entrypoint.as_deref()), started_at: f.at, last_event_at: f.at,
@@ -478,7 +502,7 @@ impl Store {
                 if is_helper_dir(&cwd) {
                     return None;
                 }
-                let home = main_checkout(&cwd);
+                let home = checkout_of(&cwd);
                 let project = project_name(&home);
                 self.sessions.push(Session {
                     id: sid.into(), agent: agent.into(), cwd, home, project, entrypoint: entrypoint_label(entrypoint), started_at: now, last_event_at: now,
