@@ -219,7 +219,12 @@ async fn watch_logs(st: AppState) {
 /// One pass of watch_logs; the office page's "Check again" runs one right away.
 async fn rescan(st: &AppState) {
     {
-        let (found, models, archived) = tokio::task::spawn_blocking(|| (discover::scan_home(store::now_ms()), ollama_models(), discover::archived_home())).await.unwrap_or_default();
+        // Each chat's folder is looked up here too, before the store's lock: that read can wait on a macOS prompt.
+        let (found, models, archived) = tokio::task::spawn_blocking(|| {
+            let found = discover::scan_home(store::now_ms());
+            for f in &found { store::learn_checkout(&f.cwd); }
+            (found, ollama_models(), discover::archived_home())
+        }).await.unwrap_or_default();
         let mut store = st.store.lock().unwrap();
         let keep: Vec<String> = models.iter().map(|f| f.id.clone()).collect();
         for f in found.into_iter().chain(models) {
@@ -324,11 +329,14 @@ async fn login(State(st): State<AppState>, body: Bytes) -> Response {
 
 /// Other agents (Codex, Cursor, Gemini CLI…) send their own payloads through adapters/hook.sh with the tool's
 /// name in X-Agent-Office-Agent (or ?agent=); translate them to the Claude shape first.
-fn ingest(st: &Shared, headers: &HeaderMap, query: &HashMap<String, String>, body: &Bytes) -> Result<Option<Value>, StatusCode> {
+async fn ingest(st: &Shared, headers: &HeaderMap, query: &HashMap<String, String>, body: &Bytes) -> Result<Option<Value>, StatusCode> {
     let raw = serde_json::from_slice::<Value>(body).ok().filter(Value::is_object).ok_or(StatusCode::BAD_REQUEST)?;
     let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).filter(|v| !v.is_empty());
     let agent = header("x-agent-office-agent").or(query.get("agent").map(String::as_str)).unwrap_or("claude-code").to_lowercase();
     let Some(payload) = adapters::normalize(&agent, &raw, header("x-agent-office-event")) else { return Ok(None) };
+    // A new chat's folder is read before the store's lock, on a blocking thread: in Documents it can wait on a prompt.
+    let root = header("x-agent-office-project").or(payload["cwd"].as_str()).unwrap_or("").to_string();
+    let _ = tokio::task::spawn_blocking(move || store::learn_checkout(&root)).await;
     let mut store = st.store.lock().unwrap();
     let origin = Origin { app: header("x-agent-office-app"), term: header("x-agent-office-term"), tty: header("x-agent-office-tty"), chat: header("x-agent-office-chat"), t3_thread: header("x-agent-office-t3-thread") };
     let event = store.ingest_from(&payload, header("x-agent-office-entrypoint"), header("x-agent-office-project"), &agent, origin);
@@ -340,7 +348,7 @@ fn ingest(st: &Shared, headers: &HeaderMap, query: &HashMap<String, String>, bod
 }
 
 async fn hook(State(st): State<AppState>, Query(query): Query<HashMap<String, String>>, headers: HeaderMap, body: Bytes) -> StatusCode {
-    match ingest(&st, &headers, &query, &body) {
+    match ingest(&st, &headers, &query, &body).await {
         Ok(_) => StatusCode::NO_CONTENT,
         Err(code) => code,
     }
@@ -362,7 +370,7 @@ impl Drop for PendingGuard {
 /// PermissionRequest hook: hold the request while someone is watching the office, so they can allow or deny it there.
 /// Returning no content means "no decision": Claude Code then shows its normal permission dialog.
 async fn permission(State(st): State<AppState>, Query(query): Query<HashMap<String, String>>, headers: HeaderMap, body: Bytes) -> Response {
-    let event = match ingest(&st, &headers, &query, &body) {
+    let event = match ingest(&st, &headers, &query, &body).await {
         Ok(Some(e)) => e,
         Ok(None) => return StatusCode::NO_CONTENT.into_response(),
         Err(code) => return code.into_response(),
@@ -754,6 +762,25 @@ mod tests {
     fn remove(dir: &std::path::Path) {
         let _ = std::fs::remove_file(dir.with_extension("outside"));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_office_keeps_answering_while_a_new_projects_folder_waits_on_macos() {
+        // macOS holds a read in Documents until someone answers its folder prompt; the app's window stayed blank all
+        // that time. A .git that is a named pipe waits the same way: reading it blocks until something writes.
+        let dir = std::env::temp_dir().join(format!("office-slow-folder-{}-{}", std::process::id(), auth::random_hex()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(dir.join(".git")).status().unwrap().success());
+        let port = serve().await;
+        let ev = json!({ "hook_event_name": "SessionStart", "session_id": "slow-folder", "cwd": dir.to_string_lossy() }).to_string();
+        let waiting = tokio::task::spawn_blocking(move || hook(port, "/hook", &ev).0);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let answered = tokio::time::timeout(Duration::from_secs(5),
+            tokio::task::spawn_blocking(move || (request(port, "GET", "/", &[], b"").0, page(port, "GET", "/api/state", "").0))).await;
+        drop(std::fs::OpenOptions::new().write(true).open(dir.join(".git")).unwrap());   // the prompt is answered
+        assert_eq!(waiting.await.unwrap(), 204, "the chat still moves in once the folder can be read");
+        remove(&dir);
+        assert_eq!(answered.expect("the office stopped answering while one folder waited").unwrap(), (200, 200));
     }
 
     #[tokio::test(flavor = "multi_thread")]
