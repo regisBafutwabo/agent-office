@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Build the static GitHub Pages bundle for the browser ?demo.
+// Build the static GitHub Pages bundle: the landing page at / and the office, in demo mode, at /demo/.
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,15 +12,18 @@ export function buildPages(outDir = join(ROOT, 'dist', 'pages')) {
 
   rmSync(outDir, { recursive: true, force: true });
   mkdirSync(outDir, { recursive: true });
-  cpSync(webDir, outDir, { recursive: true });
+  cpSync(join(ROOT, 'site'), outDir, { recursive: true });
+  cpSync(join(ROOT, 'desktop', 'src-tauri', 'icons', '128x128@2x.png'), join(outDir, 'media', 'icon.png'));
 
-  const vendorDir = join(outDir, 'vendor');
+  const demoDir = join(outDir, 'demo');
+  cpSync(webDir, demoDir, { recursive: true });
+  const vendorDir = join(demoDir, 'vendor');
   mkdirSync(vendorDir, { recursive: true });
   cpSync(join(threeDir, 'build', 'three.min.js'), join(vendorDir, 'three.min.js'));
   cpSync(join(threeDir, 'examples', 'js', 'loaders', 'GLTFLoader.js'), join(vendorDir, 'GLTFLoader.js'));
   cpSync(join(threeDir, 'examples', 'js', 'utils', 'SkeletonUtils.js'), join(vendorDir, 'SkeletonUtils.js'));
 
-  const indexPath = join(outDir, 'index.html');
+  const indexPath = join(demoDir, 'index.html');
   let html = readFileSync(indexPath, 'utf8');
   html = html
     .replace('<meta charset="utf-8">', '<meta charset="utf-8">\n<meta name="agent-office-static" content="demo">')

@@ -10,13 +10,19 @@ test('buildPages creates a self-contained static demo bundle with relative paths
   try {
     buildPages(out);
     assert.ok(existsSync(join(out, '.nojekyll')));
-    assert.ok(existsSync(join(out, 'office.css')));
-    assert.ok(existsSync(join(out, 'cities', 'sf.json')));
-    assert.ok(existsSync(join(out, 'vendor', 'three.min.js')));
-    assert.ok(existsSync(join(out, 'vendor', 'GLTFLoader.js')));
-    assert.ok(existsSync(join(out, 'vendor', 'SkeletonUtils.js')));
+    assert.ok(existsSync(join(out, 'demo', 'office.css')));
+    assert.ok(existsSync(join(out, 'demo', 'cities', 'sf.json')));
+    assert.ok(existsSync(join(out, 'demo', 'vendor', 'three.min.js')));
+    assert.ok(existsSync(join(out, 'demo', 'vendor', 'GLTFLoader.js')));
+    assert.ok(existsSync(join(out, 'demo', 'vendor', 'SkeletonUtils.js')));
 
-    const html = readFileSync(join(out, 'index.html'), 'utf8');
+    for (const f of ['index.html', 'site.css', 'site.js', 'media/icon.png', 'media/intern.mp4', 'media/intern.webm']) assert.ok(existsSync(join(out, f)), f);
+    // Every local file the landing page names is in the bundle.
+    const landing = readFileSync(join(out, 'index.html'), 'utf8');
+    for (const [, ref] of landing.matchAll(/(?:src|href|poster|content)="((?:media\/|site\.)[^"]+)"/g)) assert.ok(existsSync(join(out, ref)), ref);
+    assert.doesNotMatch(landing, /agent-office-static/);
+
+    const html = readFileSync(join(out, 'demo', 'index.html'), 'utf8');
     assert.match(html, /<meta name="agent-office-static" content="demo">/);
     assert.match(html, /href="office\.css"/);
     assert.match(html, /src="vendor\/three\.min\.js"/);
