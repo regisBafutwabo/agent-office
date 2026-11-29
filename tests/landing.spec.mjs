@@ -14,7 +14,7 @@ const watch = page => {
 test('the landing page types a prompt, links to the download and the demo, and the demo link opens the office', async ({ page }) => {
   const errors = watch(page);
   await withStaticSite(async base => {
-    await page.goto(`${base}welcome/`);
+    await page.goto(base);
     await expect(page.getByRole('heading', { level: 1 })).toContainText('Watch every coding agent');
     // The prompt types itself into the terminal.
     await expect(page.locator('#term-body')).toContainText('Review the login changes before I merge');
@@ -28,10 +28,21 @@ test('the landing page types a prompt, links to the download and the demo, and t
     await expect(page.locator('#end-download')).toHaveAttribute('href', RELEASES);
     await expect(page.locator('video[data-clip]')).toHaveCount(5);
 
-    // The demo keeps its own address next to the landing page.
+    // The demo lives at /demo/.
     await page.locator('#cta-demo').click();
-    await expect(page).toHaveURL(`${base}?demo`);
+    await expect(page).toHaveURL(`${base}demo/`);
     await expect(page.locator('#mode-line')).toHaveText('Demo · simulated agents');
+  });
+  expect(errors).toEqual([]);
+});
+
+test('an old /?demo link still opens the office, now at /demo/', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('agent-office:ui', JSON.stringify({ guideDone: true, city: 'generic' })));
+  const errors = watch(page);
+  await withStaticSite(async base => {
+    await page.goto(`${base}?demo`);
+    await expect(page).toHaveURL(`${base}demo/?demo`);
+    await expect(page.locator('#roster .agent-row').first()).toBeVisible();
   });
   expect(errors).toEqual([]);
 });
@@ -40,7 +51,7 @@ test('with reduced motion the landing page shows the whole exchange at once and 
   const page = await browser.newPage({ reducedMotion: 'reduce' });
   const errors = watch(page);
   await withStaticSite(async base => {
-    await page.goto(`${base}welcome/`);
+    await page.goto(base);
     await expect(page.locator('#term-body')).toContainText('Looks good to merge');
     await expect(page.locator('#hero-video')).toHaveJSProperty('paused', true);
     await expect(page.locator('#hero-video')).toHaveJSProperty('controls', true);

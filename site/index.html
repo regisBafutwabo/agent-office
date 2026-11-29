@@ -8,6 +8,10 @@
 <meta property="og:description" content="A 3D command center for your coding agents. Free and open source, runs on your Mac.">
 <meta property="og:image" content="media/intern.jpg">
 <link rel="icon" href="media/icon.png">
+<script>
+  // The office demo used to live here, at /?demo. Old links still go to it, now at /demo/.
+  if (/(^|[?&])demo(=|&|$)/.test(location.search.slice(1))) location.replace('demo/' + location.search + location.hash);
+</script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
@@ -16,7 +20,7 @@
 <header class="nav">
   <a class="brand" href="./"><img src="media/icon.png" alt="" width="28" height="28">Agent Office</a>
   <nav aria-label="Main">
-    <a href="../?demo">Live demo</a>
+    <a href="demo/">Live demo</a>
     <a href="https://github.com/regisBafutwabo/agent-office">GitHub</a>
     <a class="btn sm primary" href="https://github.com/regisBafutwabo/agent-office/releases/latest">Download</a>
   </nav>
@@ -29,7 +33,7 @@
     <p class="lede">Agent Office turns each session in Claude Code, Codex, Cursor, Antigravity and T3 Code into a teammate in a 3D office. One look tells you who is working, who is stuck and who needs you.</p>
     <div class="ctas">
       <a class="btn primary" id="cta-download" href="https://github.com/regisBafutwabo/agent-office/releases/latest">Download for macOS</a>
-      <a class="btn" id="cta-demo" href="../?demo">Try the live demo in your browser</a>
+      <a class="btn" id="cta-demo" href="demo/">Try the live demo in your browser</a>
     </div>
 
     <div class="stage" id="stage">
@@ -94,7 +98,7 @@
     <p class="sub">Download the app, click <b>Connect Claude Code</b> and start a new session. Your agent walks in.</p>
     <div class="ctas">
       <a class="btn primary" id="end-download" href="https://github.com/regisBafutwabo/agent-office/releases/latest">Download for macOS</a>
-      <a class="btn" href="../?demo">Try the live demo</a>
+      <a class="btn" href="demo/">Try the live demo</a>
       <a class="btn" href="https://github.com/regisBafutwabo/agent-office">Star on GitHub</a>
     </div>
     <p class="small">On Linux or Windows? <a href="https://github.com/regisBafutwabo/agent-office/blob/main/INSTALL.md#from-source">Run it from source</a> and open it in your browser.</p>

@@ -11,19 +11,19 @@ test('static GitHub Pages demo works under a /agent-office/ subpath without serv
   page.on('response', r => { if (r.status() >= 400) badResponses.push(`${r.status()} ${r.url()}`); });
 
   await withStaticSite(async baseUrl => {
-    await page.goto(`${baseUrl}?demo`);
+    await page.goto(`${baseUrl}demo/?demo`);
     await expect(page.locator('#roster .agent-row').first()).toBeVisible();
     await expect(page.locator('#mode-line')).toHaveText('Demo · simulated agents');
     await expect(page.locator('#mode-switch')).toHaveText('Run with your agents ↗');
 
-    // Switching to San Francisco loads cities/sf.json relative to /agent-office/.
+    // Switching to San Francisco loads cities/sf.json relative to /agent-office/demo/.
     await page.getByRole('tab', { name: 'Customize' }).click();
     await expect(page.locator('#pack-setting')).toBeHidden();
     await page.locator('#cities [data-city="sf"]').click();
     await expect(page.locator('#cities [data-city="sf"]')).toHaveAttribute('aria-pressed', 'true');
 
-    // Visiting the root without ?demo also launches straight into demo mode.
-    await page.goto(baseUrl);
+    // /demo/ without ?demo also starts straight in demo mode.
+    await page.goto(`${baseUrl}demo/`);
     await expect(page.locator('#roster .agent-row').first()).toBeVisible();
   });
 
