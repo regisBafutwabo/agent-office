@@ -10,7 +10,9 @@
 // With --fun it records the fun cut (dist/trailer-fun.mp4): square 1080 px, about 42 s, for people bored of watching
 // an agent work in a terminal. It opens on real tool calls and a permission request, then shows office life (the
 // lift, the library, reactions, interns, breaks, the sprint back to the desk, the rooftop party).
-// The fun and README cuts end on one quiet second with the name and no link: the post or the page carries the link.
+// With --clip <name> it records one short feature clip (dist/clip-<name>.mp4): square 1080 px, 6 to 15 s and a quiet
+// end card, each telling one thing the office does. --clip all records every clip in turn. The names are in CLIPS below.
+// The fun and README cuts and the clips end on the quiet card with the name and no link: the post or the page carries the link.
 // Every cut uses the Generic city, which needs no map credit, and draws at twice the size of the video, so edges
 // come out smooth when ffmpeg scales the frames down.
 //
@@ -18,6 +20,8 @@
 //   node scripts/record-trailer.mjs [--social | --pitch | --fun]     # needs ffmpeg on PATH (or FFMPEG=…)
 //   TRAILER_EVERY=15 node scripts/record-trailer.mjs [--fun | …]     # a quick draft: keeps one frame in 15
 //   TRAILER_UNTIL=8 node scripts/record-trailer.mjs [--fun | …]      # only the first 8 s
+//   node scripts/record-trailer.mjs --clip intern                    # one feature clip: dist/clip-intern.mp4
+//   node scripts/record-trailer.mjs --clip all                       # every feature clip
 //
 // The video stays out of git: drag it into a GitHub comment and put the user-attachments link in the README.
 //
@@ -33,7 +37,11 @@ import { createServer } from 'node:net';
 
 const ROOT = resolve(fileURLToPath(import.meta.url), '../..');
 const FPS = 30, FFMPEG = process.env.FFMPEG || 'ffmpeg';
-const OUT = join(ROOT, 'dist'), CUT = ['fun', 'pitch', 'social'].find(c => process.argv.includes('--' + c)) || 'readme', SQUARE = CUT !== 'readme';
+// The feature clips, in the order --clip all records them.
+const CLIPS = ['intern', 'allow', 'clash', 'loops', 'context', 'tests', 'sprint', 'away', 'jump', 'wall'];
+const clipAt = process.argv.indexOf('--clip'), CLIP = clipAt < 0 ? null : process.argv[clipAt + 1];
+if (clipAt >= 0 && CLIP !== 'all' && !CLIPS.includes(CLIP)) { console.error(`--clip needs one of: ${CLIPS.join(', ')}, all`); process.exit(1); }
+const OUT = join(ROOT, 'dist'), CUT = CLIP ? 'clip' : ['fun', 'pitch', 'social'].find(c => process.argv.includes('--' + c)) || 'readme', SQUARE = CUT !== 'readme';
 const EVERY = Math.max(1, Math.round(+process.env.TRAILER_EVERY) || 1), UNTIL = +process.env.TRAILER_UNTIL || 1e9;   // drafts: the office still runs every frame, so the scenes play out the same
 let chromium;
 try { ({ chromium } = await import('playwright-core')); }
@@ -41,8 +49,9 @@ catch { console.error('Needs playwright-core: npm i --no-save playwright-core &&
 
 /* Runs inside the office page (through eval in its closure), so it can use the page's own functions and state.
    Everything waits on the office's simulated clock (wait), which the recorder advances frame by frame. */
-function director(cut) {
+function director(cut, clip) {
   const pitch = cut === 'pitch', fun = cut === 'fun', readme = cut === 'readme', social = !readme;   // social: the square layout the phone cuts share
+  const isClip = cut === 'clip';
   renderer.setAnimationLoop(null);                 // the recorder draws each frame itself
   renderer.setPixelRatio(devicePixelRatio); layout();   // the office stops at 2 device pixels per pixel: draw every one the recorder asked for
   const ticks = [];
@@ -76,6 +85,9 @@ function director(cut) {
     .detail .d-tabs,.detail #d-chat,.detail #d-log,.detail #d-mem,.detail #d-chg,.detail #d-note,.detail #d-close,.lift,.city-credit{display:none!important}
     .panel{top:12px!important;right:12px!important;bottom:auto!important;height:330px;zoom:1.6}` : ''}
     ${fun ? `.toasts,.lift,.city-credit{display:none!important} .tr-cap{font-size:44px} .tops{zoom:1.6}` : ''}
+    ${isClip ? `.lift,.city-credit{display:none!important} .tops{zoom:1.6} .toasts{zoom:1.9}
+    .tr-end.quiet{background:radial-gradient(ellipse at 50% 42%,rgba(36,50,88,.74),rgba(10,16,34,.86))}
+    .tr-end.quiet h2{font-size:52px;gap:16px} .tr-end.quiet h2 svg{width:56px;height:56px} .tr-end.quiet .mac{font-size:26px}` : ''}
     ${readme ? `.topbar,#mode-line,.toasts,.lift,.city-credit{display:none!important}
     .tops{top:10px!important;left:0!important;right:0!important;zoom:1.25}
     .tr-cap{font-size:30px;bottom:26px;padding:9px 22px 11px;border-radius:14px}` : ''}`;
@@ -84,8 +96,9 @@ function director(cut) {
   const cursor = document.createElement('div'); cursor.className = 'tr-cursor';
   cursor.innerHTML = '<svg viewBox="0 0 24 24" width="30" height="30"><path d="M4 2l15 11-6.6 1.1L16 21l-3 1.4-3.6-6.9L4 20z" fill="#fff" stroke="#111" stroke-width="1.6" stroke-linejoin="round"/></svg>';
   document.body.appendChild(cursor);
-  // The fun and README cuts end on a quiet card: the mark, the name and "for Mac".
-  const quiet = fun || readme;
+  // The fun and README cuts and the clips end on a quiet card: the mark, the name and "for Mac". A clip's card is a
+  // little lighter and larger, so the mark still reads on a phone.
+  const quiet = fun || readme || isClip;
   const end = document.createElement('div'); end.className = 'tr-end' + (quiet ? ' quiet' : '');
   end.innerHTML = `<h2><svg width="${quiet ? 40 : 78}" height="${quiet ? 40 : 78}" viewBox="0 0 30 30"><rect x="1" y="1" width="28" height="28" rx="8" fill="#F2F5F6"/><rect x="7" y="7" width="6.5" height="6.5" rx="1.8" fill="#3FA7D6"/><rect x="16.5" y="7" width="6.5" height="6.5" rx="1.8" fill="#F25F5C"/><rect x="7" y="16.5" width="6.5" height="6.5" rx="1.8" fill="#59CD90"/><rect x="16.5" y="16.5" width="6.5" height="6.5" rx="1.8" fill="#FAC05E"/></svg>Agent Office</h2>
     ${quiet ? '<p class="mac">for Mac</p>' : pitch ? '<p class="line">Never miss a <b>blocked agent</b> again</p>' : '<p>A 3D office where your coding agents work</p><p class="tools">Claude Code · Codex · Cursor · Gemini CLI · and more</p>'}
@@ -148,11 +161,40 @@ function director(cut) {
     t.x -= Math.sin(theta) * down + Math.cos(theta) * right; t.z -= Math.cos(theta) * down - Math.sin(theta) * right; return { theta, phi, radius, target: t }; };
   const jump = pose => { stopTweens(); Object.assign(goal, { theta: pose.theta, phi: pose.phi, radius: pose.radius }); goal.target.copy(pose.target);
     Object.assign(cam, { theta: goal.theta, phi: goal.phi, radius: goal.radius }); cam.target.copy(goal.target); };
+  const seat = i => F.deskSeats[i];
+  // at(): a pose that looks at a point, with it moved `down` the screen (in metres) to leave room for bubbles above.
+  const at = (x, z, theta, phi, radius, down = 0) => ({ theta, phi, radius, target: V(x - Math.sin(theta) * down, z - Math.cos(theta) * down) });
+  // A jump cut: a walk goes on from `left` metres before its end, so a long trip across the floor takes two short shots.
+  const skipTo = (a, left) => { let over = pathLeft(a) - left; const p = a.g.position;
+    while (over > 0 && a.path.length) { const v = a.path[0], d = Math.hypot(v.x - p.x, v.y - p.z);
+      if (d > over) { p.x += (v.x - p.x) * over / d; p.z += (v.y - p.z) * over / d; break; }
+      p.x = v.x; p.z = v.y; over -= d; if (a.path.length > 1) a.path.shift(); else break; } };
+  // Done with its task: off to a break spot, as the demo's own agents go.
+  const toBreak = (a, s) => { a.busy = false; a.pose = 'idle'; a.cafe = s.type === 'stool' ? s : null; setState(a, 'done', `Heading to the ${PLACE[s.type].toLowerCase()}`);
+    return walkTo(a, s).then(() => { a.pose = poseFor(a); setState(a, 'idle', IDLE_ACTIVITY[s.type]); }); };
+  const free = type => F.SPOTS[type].filter(s => !s.by);
+  // Name tags. tag(): a larger tag (k times) for a shot that is there to show it, moved `up` metres to clear a neighbour's.
+  const tagY = a => a.topY + .5 + (a.tagUp || 0);
+  const tag = (list, k = 1, up = 0) => list.forEach(a => { a.tagUp = up; a.label.scale.set(2.8 * k, .7 * k, 1); a.label.position.y = tagY(a); });
+  const tagsOff = list => list.forEach(a => { a.label.position.y = 99; }), tagsOn = list => list.forEach(a => { a.label.position.y = tagY(a); });
+  // A permission request, as a hook reports one: the hand goes up and the "needs you" strip names the agent.
+  const ask = (a, cmd) => { a.pose = 'raise'; setState(a, 'waiting', 'Wants to run ' + cmd); emit(a, 'Notification', 'Permission needed · Bash ' + cmd);
+    askPermission(a, 'Bash', cmd).then(() => { a.pose = 'type'; setState(a, 'working', 'Bash ' + cmd); }); };
+  // The cursor presses Allow on the strip.
+  const allow = (a, s) => new Promise(res => { const b = document.querySelector('#needs-list [data-act="allow"]'); if (!b) return res(); clickEl(b, s, () => { decide(a, 'allow'); res(); }, .5); });
   // The rooftop after dark: put agents on the terrace, on the dance floor while it has room (it only opens at night).
   const toRoof = list => { const night0 = nightT; nightT = 1;
     for (const a of list) { a.busy = false; setState(a, 'idle', 'Chilling on the roof'); roofGroup.add(a.g); a.onRoof = true; a.spot = ROOF_LIFT; a.appear = 1;
       const s = roofFree().filter(s => s.type === 'dance')[0] || pickRoof(); a.g.position.set(s.x + .01, ROOF_Y, s.z + .01); a.spot = null; s.by = a.id; a.spot = s; a.pose = poseFor(a); }
     nightT = night0; };
+
+  // Toasts close on a real timer, and a frame takes far longer to record than to play: run timers on the office's clock.
+  function clockTimers() {
+    const due = []; let ids = 1e6; const clear = window.clearTimeout.bind(window);
+    window.setTimeout = (fn, ms = 0, ...a) => { due.push({ id: ++ids, at: __vclock.t + ms, run: () => fn(...a) }); return ids; };
+    window.clearTimeout = id => { const i = due.findIndex(d => d.id === id); if (i < 0) clear(id); else due.splice(i, 1); };
+    ticks.push(() => { for (const d of due.filter(d => d.at <= __vclock.t)) { due.splice(due.indexOf(d), 1); d.run(); } });
+  }
 
   window.__frame = async (dt, draw = true) => {
     __vclock.t += dt * 1000;
@@ -164,7 +206,10 @@ function director(cut) {
   window.__ready = () => !!(document.fonts && document.fonts.status === 'loaded');
   window.__rec = true;                             // false while setting a scene up: frames still run, none are kept
 
-  window.__director = pitch ? pitchCut : cut === 'social' ? socialCut : funCut;   // the README cut tells the fun story too, wide and shorter
+  // The README cut tells the fun story too, wide and shorter.
+  const clips = { intern: internClip, allow: allowClip, clash: clashClip, loops: loopsClip, context: contextClip, tests: testsClip,
+    sprint: sprintClip, away: awayClip, jump: jumpClip, wall: wallClip };
+  window.__director = isClip ? clips[clip] : pitch ? pitchCut : cut === 'social' ? socialCut : funCut;
 
   // The launch cut: what it's for first (a permission, a clash, test runs, diffs), the fun last, then where to get it.
   async function socialCut() {
@@ -241,11 +286,7 @@ function director(cut) {
   // The pitch cut: the office as a status board. Who needs you, an answer from the office, the early warnings,
   // then how little it takes to set up. No party: every scene is something you'd otherwise have missed.
   async function pitchCut() {
-    // Toasts close on a real timer, and a frame takes far longer to record than to play: run timers on the office's clock.
-    { const due = []; let ids = 1e6; const clear = window.clearTimeout.bind(window);
-      window.setTimeout = (fn, ms = 0, ...a) => { due.push({ id: ++ids, at: __vclock.t + ms, run: () => fn(...a) }); return ids; };
-      window.clearTimeout = id => { const i = due.findIndex(d => d.id === id); if (i < 0) clear(id); else due.splice(i, 1); };
-      ticks.push(() => { for (const d of due.filter(d => d.at <= __vclock.t)) { due.splice(due.indexOf(d), 1); d.run(); } }); }
+    clockTimers();
     setPanelOpen(false); setLiftOpen(false);
     // Four agents on one floor, each from another tool, as a real office shows them: the demo's own crew, moved in together.
     sit(max, near());
@@ -332,35 +373,14 @@ function director(cut) {
     const wide = readme, per = (sq, wd) => wide ? wd : sq, SPRINT_LEFT = 8;   // SPRINT_LEFT: metres of the dash that the wide cut keeps
     setPanelOpen(false); setLiftOpen(false);
     // Six agents on one floor. Reno's desk faces away from the camera, so his skid into the chair shows.
-    // at(): a pose that looks at a point, with it moved `down` the screen (in metres) to leave room for bubbles above.
-    const seat = i => F.deskSeats[i];
-    const at = (x, z, theta, phi, radius, down = 0) => ({ theta, phi, radius, target: V(x - Math.sin(theta) * down, z - Math.cos(theta) * down) });
     sit(ada, seat(0)); sit(max, seat(1));
     const [kit, nova, iris, reno] = moveIn(['Kit', 'Nova', 'Iris', 'Reno'], [seat(2), seat(9), seat(3), seat(14)]);
     const crew = [ada, max, kit, nova, iris, reno];
     [[ada, 'Edit src/lists/ListView.tsx'], [kit, 'Read src/api/share.ts'], [nova, 'Edit src/api/share.ts'], [iris, 'Bash npm run lint'], [reno, 'Edit src/lists/useLists.ts']].forEach(([a, label]) => atDesk(a, label));
-    // A jump cut: a walk goes on from `left` metres before its end, so a long trip across the floor takes two short shots.
-    const skipTo = (a, left) => { let over = pathLeft(a) - left; const p = a.g.position;
-      while (over > 0 && a.path.length) { const v = a.path[0], d = Math.hypot(v.x - p.x, v.y - p.z);
-        if (d > over) { p.x += (v.x - p.x) * over / d; p.z += (v.y - p.z) * over / d; break; }
-        p.x = v.x; p.z = v.y; over -= d; if (a.path.length > 1) a.path.shift(); else break; } };
-    // Done with its task: off to a break spot, as the demo's own agents go.
-    const toBreak = (a, s) => { a.busy = false; a.pose = 'idle'; a.cafe = s.type === 'stool' ? s : null; setState(a, 'done', `Heading to the ${PLACE[s.type].toLowerCase()}`);
-      return walkTo(a, s).then(() => { a.pose = poseFor(a); setState(a, 'idle', IDLE_ACTIVITY[s.type]); }); };
-    const free = type => F.SPOTS[type].filter(s => !s.by);
     // Max rides up in the lift and walks to his desk.
     const arrive = () => { max.leaving = false; max.g.position.set(DOOR.x, 0, DOOR.z); max.spot = DOOR; max.appear = 0; max.yaw = max.yawT = -Math.PI / 2; max.busy = true; setState(max, 'working', 'Walking in');
       emit(max, 'SessionStart', '~/Documents/' + max.project.key);
       return walkTo(max, max.home).then(() => atDesk(max, 'Edit src/store/settings.ts')); };
-    // Name tags. tag(): a larger tag (k times) for a shot that is there to show it, moved `up` metres to clear a neighbour's.
-    const tagY = a => a.topY + .5 + (a.tagUp || 0);
-    const tag = (list, k = 1, up = 0) => list.forEach(a => { a.tagUp = up; a.label.scale.set(2.8 * k, .7 * k, 1); a.label.position.y = tagY(a); });
-    const tagsOff = list => list.forEach(a => { a.label.position.y = 99; }), tagsOn = list => list.forEach(a => { a.label.position.y = tagY(a); });
-    // A permission request, as a hook reports one: the hand goes up and the "needs you" strip names the agent.
-    const ask = (a, cmd) => { a.pose = 'raise'; setState(a, 'waiting', 'Wants to run ' + cmd); emit(a, 'Notification', 'Permission needed · Bash ' + cmd);
-      askPermission(a, 'Bash', cmd).then(() => { a.pose = 'type'; setState(a, 'working', 'Bash ' + cmd); }); };
-    // The cursor presses Allow on the strip.
-    const allow = (a, s) => new Promise(res => { const b = document.querySelector('#needs-list [data-act="allow"]'); if (!b) return res(); clickEl(b, s, () => { decide(a, 'allow'); res(); }, .5); });
     window.__rec = false;
     goToFloor(0);
     await wait(1.0);
@@ -532,16 +552,278 @@ function director(cut) {
     await wait(1.5);
     window.__done = true;
   }
+
+  /* The feature clips: one thing the office does in 6 to 15 s, for a post of its own. Each opens with its hook already
+     on screen (X shows the first frame), keeps its name tags large enough for a phone, and ends on the quiet card. */
+
+  // Set the scene up off camera: no panels, toasts on the office's clock, the first floor.
+  async function stage() {
+    setPanelOpen(false); setLiftOpen(false); clockTimers();
+    window.__rec = false;
+    goToFloor(0);
+    await wait(1.0);
+  }
+  // Cut to the first shot with the hook in place, then start keeping frames.
+  async function roll(pose, hook) {
+    jump(pose); caption(hook);
+    await wait(.5);
+    window.__rec = true;
+  }
+  // The last words, then the quiet card for 2.3 s.
+  async function sign(words, s = 2.5) {
+    caption(words);
+    await fade(s + .3);
+    endWant = 1;
+    await wait(2.3);
+    window.__done = true;
+  }
+  // Ada and Max at the two desks the fun cut opens on, which the camera sees from the side.
+  const pair = () => { sit(ada, seat(2)); sit(max, seat(3)); };
+  const solo = (a, k = 1.4) => { tagsOff(agents.filter(x => x !== a)); tag([a], k); };
+
+  // 1. Opus, a T3 Code thread, hands a review to Sol, a Codex intern, then walks over to check the work.
+  async function internClip() {
+    sit(ada, seat(9)); sit(max, seat(14));
+    const opus = ada;
+    Object.assign(opus, { name: 'Opus', live: true, entrypoint: 't3-code', hostApp: 'com.t3tools.t3code', cwd: '~/code/' + opus.project.key, subs: new Map(), labelDirty: true });
+    atDesk(opus, 'Write src/auth/session.ts');
+    await stage();
+    appBadge(opus);
+    const home = seat(8), color = '#59CD90';   // the desk beside Opus, where the fun cut's interns sit
+    const sol = createAgent({ name: 'Sol', kind: 'sub', subType: 'Codex', agentName: 'codex', color, home, parent: opus, project: opus.project, floor: F,
+      look: { ...internLook(opus, color), accessories: ['cap'] } });   // Codex agents wear a cap in the office
+    appBadge(sol); opus.subs.set('sol', sol);
+    home.by = sol.id; sol.spot = DOOR; sol.g.position.set(DOOR.x, 0, DOOR.z); sol.yaw = sol.yawT = -Math.PI / 2; sol.busy = true;
+    emit(sol, 'SubagentStart', 'Review the login tests'); setState(sol, 'working', 'Walking in');
+    walkTo(sol, home).then(() => { sol.pose = 'type'; setState(sol, 'working', 'Review the login tests'); });
+    skipTo(sol, 2.6);
+    opus.pose = 'think'; setState(opus, 'working', 'Waiting on Sol');
+    tagsOff([max]); tag([opus, sol], 1.4);
+    await roll(frame([opus, { home }], .3, .95, 9.4, 2.1), 'Opus just called <b>Sol</b> over');
+    camTo(frame([opus, { home }], .26, .95, 8.8, 2.1), 7);
+    await fade(3.4);
+
+    caption('Sol reviews. Then <b>Opus checks the work.</b>');
+    sol.busy = false; sol.pose = 'idle'; setState(sol, 'done', 'Done · Opus is coming over'); emit(sol, 'SubagentStop', 'Returned findings to Opus');
+    setState(opus, 'thinking', 'Reviewing “Review the login tests”');
+    walkTo(opus, besideSpot(home)).then(() => { opus.pose = 'think'; opus.where = 'Beside Sol'; setState(sol, 'done', 'Done · Opus is reviewing the work'); });
+    tag([opus], 1.4, .6);                                     // beside Sol, his tag would cover Sol's
+    stopTweens(); camTo(frame([{ home }], .26, .95, 9.2, 2.1, .9), 2.4);    // follow him over, keeping his tag in the picture
+    await fade(3.6);
+    await sign('Subagents show up as <b>interns</b>');
+  }
+
+  // 2. A hand goes up and the cursor allows it from the "needs you" strip.
+  async function allowClip() {
+    pair();
+    atDesk(ada, 'Edit src/auth/session.ts'); atDesk(max, 'Bash npm run lint');
+    await stage();
+    ask(max, 'git push origin feat/sharing');
+    solo(ada, 1.3);
+    await roll(frame([ada, max], .3, .9, 9.6, 2.0, .9), '1 agent <b>needs you</b>');
+    camTo(frame([ada, max], .36, .9, 9.1, 2.0, .9), 3);
+    await wait(1.0);
+    await allow(max, .7);
+    await fade(1.4);
+    await sign('Approve it <b>from the office</b>');
+  }
+
+  // 3. Two agents edit one file: a red bar joins them and a toast names both.
+  async function clashClip() {
+    // The pitch cut's pair: Kit and Nova at the free desks nearest Ada's, seen from high up and side on to the bar.
+    sit(max, near());
+    const [kit, nova] = moveIn(['Kit', 'Nova']);
+    [[ada, 'Edit src/api/tasks.ts'], [max, 'Edit src/store/settings.ts'], [kit, 'Read src/auth/session.ts'], [nova, 'Bash npm test']].forEach(([a, l]) => atDesk(a, l));
+    await stage();
+    tagsOff([ada, max]); tag([kit, nova], 1.15, .5);
+    const across = Math.atan2(nova.home.x - kit.home.x, nova.home.z - kit.home.z) + Math.PI / 2;   // the bar runs across the picture
+    await roll(frame([kit, nova], across, .7, 8.4, .3), 'Two agents, <b>one file</b>');
+    camTo(frame([kit, nova], across + .06, .7, 7.8, .3), 6);
+    await wait(.8);
+    setState(kit, 'working', 'Edit src/auth/session.ts'); noteEdit(kit, 'src/auth/session.ts');
+    await wait(.8);
+    setState(nova, 'working', 'Edit src/auth/session.ts'); noteEdit(nova, 'src/auth/session.ts');
+    await fade(3.2);
+    await sign('You’ll know <b>before they overwrite</b> each other');
+  }
+
+  // 4. The same test fails three times: the agent is flagged as going in circles.
+  async function loopsClip() {
+    pair();
+    atDesk(ada, 'Bash npm test'); atDesk(max, 'Edit src/store/settings.ts');
+    await stage();
+    solo(ada, 1.4);
+    await roll(frame([ada], .32, .92, 6.6, 1.2, .5), 'Same test. <b>Third fail.</b>');
+    camTo(frame([ada], .38, .92, 6.2, 1.2, .5), 5);
+    for (let k = 0; k < 3; k++) {
+      await wait(k ? .9 : .6);
+      react(ada, { kind: 'soot' }, Date.now(), 'npm test'); ada.pose = 'think'; setState(ada, 'thinking', 'npm test failed, trying again');
+      noteResult(ada, { tool: 'Bash', summary: 'npm test', failed: true });
+      await wait(.45); ada.pose = poseFor(ada); setState(ada, 'working', 'Bash npm test');
+    }
+    await fade(3.2);
+    await sign('Going in circles? <b>You’ll know.</b>');
+  }
+
+  // 5. The cup on the name tag drains as the context fills, and at 80% a toast warns that it will compact soon.
+  async function contextClip() {
+    pair();
+    atDesk(ada, 'Read src/api/tasks.ts'); atDesk(max, 'Edit src/store/settings.ts');
+    setContext(ada, { used: 100000, max: 200000 }, true);
+    await stage();
+    solo(ada, 1.25);                                          // small enough that the cup at the tag's right end stays in the picture
+    await roll(frame([ada], .32, .92, 7.2, 1.2, -.3), 'Memory is <b>filling up</b>');
+    camTo(frame([ada], .36, .92, 6.8, 1.2, -.3), 6);
+    const reads = ['src/api/share.ts', 'src/lists/ListView.tsx', 'src/auth/session.ts'];
+    for (const [k, used] of [124000, 148000, 172000].entries()) {
+      await wait(1.0);
+      setState(ada, 'working', 'Read ' + reads[k]); setContext(ada, { used, max: 200000 });
+    }
+    await fade(3.0);
+    await sign('At 80%, you get a <b>heads-up</b>');
+  }
+
+  // 6. A long test run: the thought cloud counts the seconds, it fails (soot), then at last it passes (confetti).
+  async function testsClip() {
+    pair();
+    atDesk(max, 'Edit src/store/settings.ts');
+    ada.run = { at: Date.now() - 27400 }; atDesk(ada, 'Bash npm test');
+    await stage();
+    solo(ada, 1.4);
+    await roll(frame([ada, max], .25, .95, 8.4, 2.4, 1.3), 'Long test run? <b>They sweat it out.</b>');
+    camTo(frame([ada, max], .25, .95, 8, 2.4, 1.3), 6);
+    await wait(2.2);
+    caption('Tests fail…');
+    ada.run = null; react(ada, { kind: 'soot' }, Date.now(), 'npm test'); ada.pose = 'think'; setState(ada, 'thinking', 'npm test failed, rethinking');
+    await wait(1.8);
+    caption('…then pass. <b>Finally!</b>');
+    ada.pose = 'type'; react(ada, { kind: 'unstuck', fails: 3 }, Date.now(), 'npm test'); setState(ada, 'working', 'npm test passed');
+    await fade(2.9);
+    endWant = 1;
+    await wait(2.3);
+    window.__done = true;
+  }
+
+  // 7. A new prompt reaches an agent on a coffee break: it sprints back to its desk and skids into the chair.
+  async function sprintClip() {
+    sit(ada, seat(0)); sit(max, seat(1));
+    const [reno] = moveIn(['Reno'], [seat(14)]);
+    atDesk(ada, 'Edit src/lists/ListView.tsx'); atDesk(max, 'Edit src/store/settings.ts');
+    await stage();
+    toBreak(reno, free('coffee')[0]); skipTo(reno, 0);
+    await wait(1.2);
+    showLabels = false;                                        // the tags would cover the run
+    let TH = -.5; const chase = dt => { goal.theta = TH; const p = reno.g.position, k = 1 - Math.exp(-dt * 10);
+      goal.target.x += (p.x - Math.sin(TH) * 1.6 - goal.target.x) * k; goal.target.z += (p.z - Math.cos(TH) * 1.6 - goal.target.z) * k; };
+    // Low, so the café's neon sign stays above the picture.
+    await roll(at(reno.g.position.x, reno.g.position.z, TH, .95, 8.4, 1.6), 'Call one back…');
+    ticks.push(chase);
+    await wait(.6);
+    { const idleAt = reno.spot;                                // the same steps as a real prompt (UserPromptSubmit in events.js)
+      emit(reno, 'UserPromptSubmit', '"Fix the flaky login test" · from you');
+      applyStatus(reno, 'thinking', 'Fix the flaky login test'); place(reno, reno.home, true); sprintBack(reno, idleAt); }
+    await wait(.9);
+    caption('…it <b>sprints</b> to its desk');
+    console.log('trailer: sprint path left', pathLeft(reno).toFixed(1));
+    let swingT = 0; const swing = dt => { swingT += dt; TH = -.5 - .5 * ease(clamp(swingT / .9, 0, 1)) + 1.5 * ease(clamp((swingT - 1.6) / 1, 0, 1)); if (swingT > 2.6) ticks.splice(ticks.indexOf(swing), 1); };
+    ticks.push(swing);                                         // round the focus booths, then back to see the skid from the side
+    for (let k = 0; k < 60 && reno.spot !== reno.home; k++) await wait(.1);
+    atDesk(reno, 'Read tests/login.test.ts');
+    await wait(.5);
+    ticks.splice(ticks.indexOf(chase), 1);
+    await sign('Back at the desk in a <b>cloud of dust</b>', 2.0);
+  }
+
+  // 8. Back after a while: the recap lists who finished, who failed and who shared a file.
+  async function awayClip() {
+    sit(ada, seat(0)); sit(max, seat(1));
+    const [kit] = moveIn(['Kit'], [seat(2)]);
+    const now = Date.now(), min = 60 * 1000;
+    [[ada, 's-ada'], [max, 's-max'], [kit, 's-kit']].forEach(([a, id]) => { a.sessionId = id; live.byId.set(id, a); });
+    atDesk(max, 'Bash npm test'); atDesk(kit, 'Edit src/api/share.ts');
+    ada.busy = false; ada.pose = 'idle'; setState(ada, 'done', 'Added due dates to tasks');
+    noteEdit(kit, 'src/auth/session.ts', true, now - 6 * min); noteEdit(max, 'src/auth/session.ts', true, now - 4 * min);
+    logEvents([
+      { at: now - 12 * min, sessionId: 's-ada', type: 'Stop' },
+      { at: now - 11 * min, sessionId: 's-max', type: 'PostToolUseFailure', tool: 'Bash', summary: 'npm test', failed: true },
+      { at: now - 9 * min, sessionId: 's-max', type: 'PostToolUseFailure', tool: 'Bash', summary: 'npm test', failed: true },
+      { at: now - 8 * min, sessionId: 's-kit', type: 'SubagentStop' },
+      { at: now - 5 * min, sessionId: 's-old', type: 'SessionEnd', session: { title: 'Fix the login page' } },
+    ]);
+    missedSince = now - 15 * min; missedUntil = now;
+    await stage();
+    tag([ada, max, kit], 1.2);
+    await roll(frame([ada, max, kit], .32, .86, 11, 2.6), 'While you were <b>away</b>');
+    camTo(frame([ada, max, kit], .38, .86, 10.4, 2.6), 7);
+    await wait(.9);
+    refreshMissed(); showRecap(); $('#tops').style.zoom = 1.85;   // larger, so each line reads on a phone
+    await fade(4.2);
+    await sign('A recap, not <b>five chats</b> to hunt through');
+  }
+
+  // 9. One click on the strip opens that agent's own T3 Code thread.
+  async function jumpClip() {
+    pair();
+    Object.assign(ada, { live: true, entrypoint: 't3-code', hostApp: 'com.t3tools.t3code', hostT3Thread: 'demo-thread', sessionId: 's-ada', cwd: '~/code/' + ada.project.key, subs: new Map() });
+    atDesk(max, 'Edit src/store/settings.ts');
+    await stage();
+    appBadge(ada);
+    ada.pose = 'raise'; setState(ada, 'waiting', 'Asks which login flow to keep');
+    openHost = a => toast({ title: 'Opening the T3 Code thread', detail: a.name }, null, null, a, 'working');   // no office server here: show what the click does
+    solo(ada, 1.3);
+    await roll(frame([ada, max], .3, .9, 9.6, 2.0, .9), 'Need the <b>exact thread?</b>');
+    camTo(frame([ada, max], .36, .9, 9.1, 2.0, .9), 3);
+    await wait(1.0);
+    // The strip redraws as its wait time ticks: press the button that is there at the moment of the click.
+    const open = () => document.querySelector('#needs-list [data-act="open"]');
+    await new Promise(res => { if (!open()) return res(); clickEl(open(), .8, () => { open()?.click(); res(); }, .5); });
+    await fade(1.8);
+    await sign('One click opens <b>the exact chat</b>');
+  }
+
+  // 10. Wall mode: the building, the "needs you" strip and a status light per agent, for a spare monitor.
+  async function wallClip() {
+    sit(ada, seat(0)); sit(max, seat(1));
+    const [kit, nova] = moveIn(['Kit', 'Nova'], [seat(2), seat(3)]);
+    const crew = [ada, max, kit, nova];
+    [{}, { agentName: 'codex' }, { agentName: 'cursor' }, { entrypoint: 't3-code' }].forEach((tool, i) => Object.assign(crew[i], { live: true, cwd: '~/code/' + ada.project.key, subs: new Map() }, tool));
+    atDesk(ada, 'Edit src/api/tasks.ts'); atDesk(kit, 'Bash npm run lint');
+    nova.pose = 'think'; setState(nova, 'thinking', 'Choosing an approach');
+    const home = seat(8), intern = createAgent({ name: 'Explore', kind: 'sub', subType: 'Explore', color: mix(ada.color, '#ffffff', .35), home, parent: ada, project: ada.project, floor: F });
+    sit(intern, home); intern.busy = true; intern.pose = 'type'; setState(intern, 'working', 'Grep "dueDate"');
+    await stage();
+    crew.forEach(a => appBadge(a));
+    ask(max, 'git push origin feat/due-dates');
+    tag(crew, 1.15);
+    await roll(frame(crew, .34, .86, 11.5, 2.4), 'Leave it on a <b>spare monitor</b>');
+    camTo(frame(crew, .4, .86, 11, 2.4), 1.2);
+    await wait(1.2);
+    setWall(true); orbit = .04;
+    // Larger status tiles, and the words above them.
+    const bar = $('#wall-bar'); bar.style.zoom = 1.5; await wait(.1);
+    cap.style.bottom = Math.round(bar.offsetHeight * 1.5 + 34) + 'px';
+    await fade(3.6);
+    await sign('Wall mode: just <b>who needs you</b>');
+  }
 }
 
 const port = await new Promise(res => { const s = createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); });
-const data = mkdtempSync(join(tmpdir(), 'agent-office-trailer-')), frames = join(data, 'frames'); mkdirSync(frames);
-const server = spawn(process.execPath, [join(ROOT, 'bridge/server.js')], { env: { ...process.env, AGENT_OFFICE_PORT: String(port), AGENT_OFFICE_DATA: data }, stdio: 'ignore' });
+const home = mkdtempSync(join(tmpdir(), 'agent-office-trailer-'));   // a throwaway data folder for the office server
+const server = spawn(process.execPath, [join(ROOT, 'bridge/server.js')], { env: { ...process.env, AGENT_OFFICE_PORT: String(port), AGENT_OFFICE_DATA: home }, stdio: 'ignore' });
 let browser;
 try {
   await new Promise(r => setTimeout(r, 1500));
   // Headless only, with software WebGL: no window ever opens.
   browser = await chromium.launch({ headless: true, args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
+  for (const clip of CLIP === 'all' ? CLIPS : [CLIP]) await record(clip);
+} finally {
+  await browser?.close(); server.kill();
+  rmSync(home, { recursive: true, force: true });
+}
+
+// Records one cut (or one clip, for --clip) into dist/, each in a fresh page so no scene leaks into the next.
+async function record(clip) {
+  const data = mkdtempSync(join(tmpdir(), 'agent-office-trailer-')), frames = join(data, 'frames'); mkdirSync(frames);
   const page = await browser.newPage({ bypassCSP: true, viewport: SQUARE ? { width: 800, height: 800 } : { width: 1200, height: 675 }, deviceScaleFactor: SQUARE ? 2.7 : 32 / 15 });
   page.on('console', m => { if (m.text().startsWith('trailer:')) console.log('\n' + m.text()); });
   page.on('pageerror', e => console.error('page error:', e.message));
@@ -565,7 +847,7 @@ try {
   await page.goto(`http://127.0.0.1:${port}/?demo`);
   await page.waitForFunction(() => window.__ao && window.agentOffice.agents.length >= 6, null, { timeout: 60000 });
   await page.waitForTimeout(4000);                                  // city tiles and fonts
-  await page.evaluate(src => { __vclock.base = performance.now(); __vclock.on = true; window.__ao(src); }, `(${director})(${JSON.stringify(CUT)})`);
+  await page.evaluate(src => { __vclock.base = performance.now(); __vclock.on = true; window.__ao(src); }, `(${director})(${JSON.stringify(CUT)}, ${JSON.stringify(clip)})`);
   await page.evaluate(() => { window.__director().catch(e => { console.error(e); window.__done = true; }); });
   let n = 0;
   for (let k = 0; k < FPS * 90 && n * EVERY < FPS * UNTIL && !(await page.evaluate(() => window.__done)); k++) {
@@ -576,20 +858,19 @@ try {
     n++;
   }
   console.log(`\r${n} frames, ${(n * EVERY / FPS).toFixed(1)} s`);
-} finally {
-  await browser?.close(); server.kill();
-}
+  await page.close();
 
-mkdirSync(OUT, { recursive: true });
-const ff = (...a) => execFileSync(FFMPEG, ['-loglevel', 'error', '-y', ...a], { stdio: 'inherit' });
-const seq = ['-framerate', String(FPS / EVERY), '-i', join(frames, 'f%05d.png')];
-// README: 720p, since it shows under 900 px wide and the city's lit windows make 1080p twice the size.
-// Social: 1080 square, which X and Reddit show full width on a phone.
-const name = CUT === 'readme' ? 'trailer.mp4' : `trailer-${CUT}.mp4`, mb = () => statSync(join(OUT, name)).size / 1048576;
-// GitHub takes a video of up to 10 MB: if the README one comes out larger, encode it again a little softer.
-for (const crf of SQUARE ? [21] : [24, 26, 28, 30]) {
-  ff(...seq, '-vf', SQUARE ? 'scale=1080:1080:flags=lanczos' : 'scale=1280:-2:flags=lanczos', '-c:v', 'libx264', '-preset', 'slow', '-crf', String(crf), '-pix_fmt', 'yuv420p', '-movflags', '+faststart', join(OUT, name));
-  if (SQUARE || mb() < 9.5) break;
+  mkdirSync(OUT, { recursive: true });
+  const ff = (...a) => execFileSync(FFMPEG, ['-loglevel', 'error', '-y', ...a], { stdio: 'inherit' });
+  const seq = ['-framerate', String(FPS / EVERY), '-i', join(frames, 'f%05d.png')];
+  // README: 720p, since it shows under 900 px wide and the city's lit windows make 1080p twice the size.
+  // Social, the clips and the other square cuts: 1080 square, which X and Reddit show full width on a phone.
+  const name = clip ? `clip-${clip}.mp4` : CUT === 'readme' ? 'trailer.mp4' : `trailer-${CUT}.mp4`, mb = () => statSync(join(OUT, name)).size / 1048576;
+  // GitHub takes a video of up to 10 MB: if the README one comes out larger, encode it again a little softer.
+  for (const crf of SQUARE ? [21] : [24, 26, 28, 30]) {
+    ff(...seq, '-vf', SQUARE ? 'scale=1080:1080:flags=lanczos' : 'scale=1280:-2:flags=lanczos', '-c:v', 'libx264', '-preset', 'slow', '-crf', String(crf), '-pix_fmt', 'yuv420p', '-movflags', '+faststart', join(OUT, name));
+    if (SQUARE || mb() < 9.5) break;
+  }
+  console.log(name, mb().toFixed(1), 'MB');
+  rmSync(data, { recursive: true, force: true });
 }
-console.log(name, mb().toFixed(1), 'MB');
-rmSync(data, { recursive: true, force: true });
