@@ -573,6 +573,7 @@ function director(cut, clip) {
   async function sign(words, s = 2.5) {
     caption(words);
     await fade(s + .3);
+    showLabels = false;                                        // name tags would show through the lighter card
     endWant = 1;
     await wait(2.3);
     window.__done = true;
@@ -581,7 +582,8 @@ function director(cut, clip) {
   const pair = () => { sit(ada, seat(2)); sit(max, seat(3)); };
   const solo = (a, k = 1.4) => { tagsOff(agents.filter(x => x !== a)); tag([a], k); };
 
-  // 1. Opus, a T3 Code thread, hands a review to Sol, a Codex intern, then walks over to check the work.
+  // 1. The subagent flow as a story: Opus, a T3 Code session, calls in Sol, a Codex intern, who comes up in the lift and
+  // gets to work. Opus takes a break meanwhile. When Sol is done, Opus sprints over to check the work, and Sol clocks out.
   async function internClip() {
     sit(ada, seat(9)); sit(max, seat(14));
     const opus = ada;
@@ -590,27 +592,61 @@ function director(cut, clip) {
     await stage();
     appBadge(opus);
     const home = seat(8), color = '#59CD90';   // the desk beside Opus, where the fun cut's interns sit
+    // A break spot a short dash away, so the sprint back fits the clip.
+    const brk = ['sofa', 'beanbag', 'pouf', 'coffee'].flatMap(free).map(sp => ({ sp, d: Math.hypot(sp.x - home.x, sp.z - home.z) }))
+      .filter(o => o.d > 5).sort((p, q) => p.d - q.d)[0].sp;
+    tagsOff([max]); tag([opus], 1.4);
+
+    // The call: Opus hands the review to a subagent.
+    await roll(frame([opus], .3, .95, 8.4, 1.8), 'Opus just called <b>Sol</b> over');
     const sol = createAgent({ name: 'Sol', kind: 'sub', subType: 'Codex', agentName: 'codex', color, home, parent: opus, project: opus.project, floor: F,
       look: { ...internLook(opus, color), accessories: ['cap'] } });   // Codex agents wear a cap in the office
-    appBadge(sol); opus.subs.set('sol', sol);
-    home.by = sol.id; sol.spot = DOOR; sol.g.position.set(DOOR.x, 0, DOOR.z); sol.yaw = sol.yawT = -Math.PI / 2; sol.busy = true;
+    appBadge(sol); opus.subs.set('sol', sol); tag([sol], 1.4);
+    home.by = sol.id; sol.spot = DOOR; sol.g.position.set(DOOR.x, 0, DOOR.z); sol.appear = 0; sol.yaw = sol.yawT = -Math.PI / 2; sol.busy = true;
     emit(sol, 'SubagentStart', 'Review the login tests'); setState(sol, 'working', 'Walking in');
-    walkTo(sol, home).then(() => { sol.pose = 'type'; setState(sol, 'working', 'Review the login tests'); });
-    skipTo(sol, 2.6);
     opus.pose = 'think'; setState(opus, 'working', 'Waiting on Sol');
-    tagsOff([max]); tag([opus, sol], 1.4);
-    await roll(frame([opus, { home }], .3, .95, 9.4, 2.1), 'Opus just called <b>Sol</b> over');
-    camTo(frame([opus, { home }], .26, .95, 8.8, 2.1), 7);
-    await fade(3.4);
+    await wait(1.4);
 
-    caption('Sol reviews. Then <b>Opus checks the work.</b>');
+    // Sol comes up in the lift.
+    jump(at(9.6, -1.6, -.75, 1.0, 9.6)); camTo(at(8.9, -1.8, -.7, 1.0, 9), 1.6);
+    walkTo(sol, home).then(() => { sol.pose = 'type'; setState(sol, 'working', 'Review the login tests'); });
+    await fade(1.6);
+
+    // At the desk: Sol gets to work, and Opus heads off for a break.
+    skipTo(sol, 2.2);
+    caption('Sol works. <b>Opus takes a break.</b>', true);
+    jump(frame([opus, { home }], .3, .95, 10.5, 2.2)); camTo(frame([{ home }, { home: brk }], .3, .95, 12, 2.2), 3.2);
+    await wait(.9);
+    opus.busy = false; opus.pose = 'idle'; setState(opus, 'idle', 'Waiting on Sol');
+    walkTo(opus, brk).then(() => { opus.pose = poseFor(opus); });
+    await fade(2.1);
+    skipTo(opus, 0);                                           // a cut: the next shot starts with Opus at the break spot
+    for (let k = 0; k < 10 && opus.spot !== brk; k++) await wait(.1);
+
+    // Sol is done: Opus sprints over to check the work.
+    caption('Done? <b>Opus sprints over</b> to check', true);
     sol.busy = false; sol.pose = 'idle'; setState(sol, 'done', 'Done · Opus is coming over'); emit(sol, 'SubagentStop', 'Returned findings to Opus');
-    setState(opus, 'thinking', 'Reviewing “Review the login tests”');
-    walkTo(opus, besideSpot(home)).then(() => { opus.pose = 'think'; opus.where = 'Beside Sol'; setState(sol, 'done', 'Done · Opus is reviewing the work'); });
-    tag([opus], 1.4, .6);                                     // beside Sol, his tag would cover Sol's
-    stopTweens(); camTo(frame([{ home }], .26, .95, 9.2, 2.1, .9), 2.4);    // follow him over, keeping his tag in the picture
-    await fade(3.6);
-    await sign('Subagents show up as <b>interns</b>');
+    jump(frame([{ home }, { home: brk }], .3, .95, 11, 2.2));
+    applyStatus(opus, 'thinking', 'Reviewing Sol’s work');
+    let beside = false;
+    walkTo(opus, besideSpot(home)).then(() => { beside = true; opus.pose = 'think'; opus.where = 'Beside Sol'; setState(sol, 'done', 'Done · Opus is checking the work'); });
+    sprintBack(opus, brk);
+    tag([opus], 1.4, .6);                                      // beside Sol, his tag would cover Sol's
+    camTo(frame([{ home }], .26, .95, 9.2, 2.1, .9), 2.2);
+    for (let k = 0; k < 40 && !beside; k++) await wait(.1);
+    await fade(1.1);
+
+    // Checked: Sol clocks out and heads for the lift. A wider shot, so the walk away stays in the picture.
+    caption('Checked. <b>Sol clocks out.</b>');
+    setState(sol, 'done', 'Let go by Opus'); home.by = null;
+    walkTo(sol, DOOR).then(() => { sol.gone = true; sol.leaving = true; });
+    tagsOff([opus]); tag([sol], 1.4);                           // his tag would cover Sol on the way out
+    stopTweens(); goal.radius = 9.6;
+    const follow = dt => { const p = sol.g.position, k = 1 - Math.exp(-dt * 6);   // the camera drifts after Sol
+      goal.target.x += (p.x - Math.sin(goal.theta) * 2 - goal.target.x) * k; goal.target.z += (p.z - Math.cos(goal.theta) * 2 - goal.target.z) * k; };
+    ticks.push(follow);
+    await fade(1.8);
+    await sign('Subagents show up as <b>interns</b>', 1.8);
   }
 
   // 2. A hand goes up and the cursor allows it from the "needs you" strip.
@@ -699,6 +735,7 @@ function director(cut, clip) {
     caption('…then pass. <b>Finally!</b>');
     ada.pose = 'type'; react(ada, { kind: 'unstuck', fails: 3 }, Date.now(), 'npm test'); setState(ada, 'working', 'npm test passed');
     await fade(2.9);
+    showLabels = false;
     endWant = 1;
     await wait(2.3);
     window.__done = true;
