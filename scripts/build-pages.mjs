@@ -20,6 +20,11 @@ export function buildPages(outDir = join(ROOT, 'dist', 'pages')) {
   cpSync(join(threeDir, 'examples', 'js', 'loaders', 'GLTFLoader.js'), join(vendorDir, 'GLTFLoader.js'));
   cpSync(join(threeDir, 'examples', 'js', 'utils', 'SkeletonUtils.js'), join(vendorDir, 'SkeletonUtils.js'));
 
+  // The landing page sits next to the office, at /welcome/, so the demo keeps its address (/ and /?demo).
+  const welcomeDir = join(outDir, 'welcome');
+  cpSync(join(ROOT, 'site'), welcomeDir, { recursive: true });
+  cpSync(join(ROOT, 'desktop', 'src-tauri', 'icons', '128x128@2x.png'), join(welcomeDir, 'media', 'icon.png'));
+
   const indexPath = join(outDir, 'index.html');
   let html = readFileSync(indexPath, 'utf8');
   html = html

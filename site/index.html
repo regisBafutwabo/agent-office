@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Agent Office · Watch every coding agent at work</title>
+<meta name="description" content="Agent Office turns every session in Claude Code, Codex, Cursor, Antigravity and T3 Code into a teammate in a 3D office. See who is working, who is stuck and who needs you.">
+<meta property="og:title" content="Agent Office">
+<meta property="og:description" content="A 3D command center for your coding agents. Free and open source, runs on your Mac.">
+<meta property="og:image" content="media/intern.jpg">
+<link rel="icon" href="media/icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="site.css">
+
+<header class="nav">
+  <a class="brand" href="./"><img src="media/icon.png" alt="" width="28" height="28">Agent Office</a>
+  <nav aria-label="Main">
+    <a href="../?demo">Live demo</a>
+    <a href="https://github.com/regisBafutwabo/agent-office">GitHub</a>
+    <a class="btn sm primary" href="https://github.com/regisBafutwabo/agent-office/releases/latest">Download</a>
+  </nav>
+</header>
+
+<main>
+  <section class="hero">
+    <p class="eyebrow">Free and open source · Runs on your Mac</p>
+    <h1>Watch every coding agent<br>at work.</h1>
+    <p class="lede">Agent Office turns each session in Claude Code, Codex, Cursor, Antigravity and T3 Code into a teammate in a 3D office. One look tells you who is working, who is stuck and who needs you.</p>
+    <div class="ctas">
+      <a class="btn primary" id="cta-download" href="https://github.com/regisBafutwabo/agent-office/releases/latest">Download for macOS</a>
+      <a class="btn" id="cta-demo" href="../?demo">Try the live demo in your browser</a>
+    </div>
+
+    <div class="stage" id="stage">
+      <figure class="term" aria-label="An agent session in a terminal">
+        <div class="term-bar"><span class="lights" aria-hidden="true"><i></i><i></i><i></i></span><span id="term-title">~/listly · Claude Code</span></div>
+        <pre class="term-body" id="term-body" aria-live="off"></pre>
+      </figure>
+      <span class="arrow" aria-hidden="true">→</span>
+      <figure class="screen">
+        <video id="hero-video" poster="media/intern.jpg" muted playsinline preload="auto" aria-label="The same session in the office: the agent calls a subagent in to review, takes a break, then the subagent clocks out"><source src="media/intern.webm" type="video/webm"><source src="media/intern.mp4" type="video/mp4"></video>
+      </figure>
+    </div>
+    <p class="stage-note">You type in your tool as usual. The office shows it: here the agent calls in a subagent to review, and takes a coffee while it works.</p>
+  </section>
+
+  <section class="features" aria-labelledby="f-title">
+    <h2 id="f-title">Everything that needs you, in one place</h2>
+    <p class="sub">Leave it open on a second monitor. It stays quiet until something needs a look.</p>
+    <div class="grid">
+      <article class="card">
+        <video data-clip poster="media/allow.jpg" muted loop playsinline preload="none" aria-label="An agent raises a hand for a permission request, and you allow it from the office"><source src="media/allow.webm" type="video/webm"><source src="media/allow.mp4" type="video/mp4"></video>
+        <h3>Answer permission requests</h3>
+        <p>An agent raises a hand when it needs you. Allow or deny from the office, from any tool.</p>
+      </article>
+      <article class="card">
+        <video data-clip poster="media/clash.jpg" muted loop playsinline preload="none" aria-label="Two agents edit the same file and the office warns you"><source src="media/clash.webm" type="video/webm"><source src="media/clash.mp4" type="video/mp4"></video>
+        <h3>Catch clashes early</h3>
+        <p>Two agents editing the same file? You know before one overwrites the other.</p>
+      </article>
+      <article class="card">
+        <video data-clip poster="media/loops.jpg" muted loop playsinline preload="none" aria-label="An agent repeats a failing command and the office flags it"><source src="media/loops.webm" type="video/webm"><source src="media/loops.mp4" type="video/mp4"></video>
+        <h3>Spot agents going in circles</h3>
+        <p>The same command failing again and again gets a heads-up, so you can step in.</p>
+      </article>
+      <article class="card">
+        <video data-clip poster="media/away.jpg" muted loop playsinline preload="none" aria-label="A summary of what happened while you were away"><source src="media/away.webm" type="video/webm"><source src="media/away.mp4" type="video/mp4"></video>
+        <h3>See what happened while you were away</h3>
+        <p>Come back to a short list: who finished, who merged, what failed.</p>
+      </article>
+      <article class="card wide">
+        <video data-clip poster="media/wall.jpg" muted loop playsinline preload="none" aria-label="Wall mode: a full-screen status board with every agent"><source src="media/wall.webm" type="video/webm"><source src="media/wall.mp4" type="video/mp4"></video>
+        <h3>Wall mode for a spare screen</h3>
+        <p>A full-screen status board with every agent, sorted by who needs you first.</p>
+      </article>
+    </div>
+  </section>
+
+  <section class="tools" aria-labelledby="t-title">
+    <h2 id="t-title">One office for all your agents</h2>
+    <ul class="chips">
+      <li>Claude Code</li><li>Codex</li><li>Cursor</li><li>Antigravity</li><li>T3 Code</li><li><a href="https://github.com/regisBafutwabo/agent-office/blob/main/docs/features.md#other-coding-agents">and others</a></li>
+    </ul>
+    <p class="sub">Sessions from every tool share the office, grouped by project. Subagents show up as interns next to the agent that called them.</p>
+  </section>
+
+  <section class="privacy">
+    <p><b>Private by design.</b> The office runs on your computer and listens only on 127.0.0.1. No session data leaves your Mac, and the hooks never change what an agent does.</p>
+  </section>
+
+  <section class="end" aria-labelledby="e-title">
+    <h2 id="e-title">Want your agents in here?</h2>
+    <p class="sub">Download the app, click <b>Connect Claude Code</b> and start a new session. Your agent walks in.</p>
+    <div class="ctas">
+      <a class="btn primary" id="end-download" href="https://github.com/regisBafutwabo/agent-office/releases/latest">Download for macOS</a>
+      <a class="btn" href="../?demo">Try the live demo</a>
+      <a class="btn" href="https://github.com/regisBafutwabo/agent-office">Star on GitHub</a>
+    </div>
+    <p class="small">On Linux or Windows? <a href="https://github.com/regisBafutwabo/agent-office/blob/main/INSTALL.md#from-source">Run it from source</a> and open it in your browser.</p>
+  </section>
+</main>
+
+<footer class="foot">
+  <span>Agent Office · MIT license</span>
+  <a href="https://github.com/regisBafutwabo/agent-office">GitHub</a>
+</footer>
+
+<script src="site.js"></script>
+</html>
