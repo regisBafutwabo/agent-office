@@ -57,6 +57,10 @@
       <div class="needs-head"><span class="dot" aria-hidden="true"></span><span id="needs-title">Needs you</span></div>
       <div id="needs-list"></div>
     </section>
+    <section class="needs headsup glass" id="headsup" hidden aria-label="Heads-ups" aria-live="polite">
+      <div class="needs-head"><span class="dot" aria-hidden="true"></span><span id="headsup-title">Heads-ups</span></div>
+      <div id="headsup-list"></div>
+    </section>
   </div>
   <div class="wall-bar" id="wall-bar" aria-label="Every agent"></div>
   <button class="btn glass wall-exit" id="wall-exit" hidden>Exit wall mode</button>
@@ -82,7 +86,10 @@
     <button class="icon-btn sm" id="panel-hide" aria-label="Hide panel" title="Hide panel  ]"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>
     </div>
     <div class="tabpane" id="tab-agents">
-      <div class="seg roster-group" id="roster-group" role="group" aria-label="Group agents"><button data-group="project">By project</button><button data-group="tool">By tool</button></div>
+      <div class="roster-bar">
+        <div class="seg roster-group" id="roster-group" role="group" aria-label="Group agents"><button data-group="project">By project</button><button data-group="tool">By tool</button></div>
+        <button class="btn sm attn-btn" id="roster-attention" aria-pressed="false" hidden>Attention <span class="count" id="attn-count">0</span></button>
+      </div>
       <div class="roster" id="roster"></div>
       <div class="setup-card" id="setup-card" hidden></div>
     </div>

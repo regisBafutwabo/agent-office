@@ -66,7 +66,8 @@ function setContext(a, c, replay) {
   if (!c || (a.context && a.context.used === c.used && a.context.max === c.max)) return;
   const before = ctxShare(a.context); a.context = c; a.labelDirty = true; if (a === selected) detailDirty = true;
   const k = ctxShare(c);
-  if (k < .5) a.ctxWarned = false;
+  if (k < .5) { a.ctxWarned = false; a.ctxDismissed = false; }
+  if (k >= CTX_WARN || before >= CTX_WARN) uiDirty = true;
   if (k >= CTX_WARN && before < CTX_WARN && !a.ctxWarned && !replay) {
     a.ctxWarned = true;
     toast({ title: `Context ${Math.round(k * 100)}% full`, detail: `${a.name} · compacting soon`, ms: 6000 }, openOrFind(a), null, a, 'idle');   // a heads-up, not a request: plain face, gone in 6 s
