@@ -1,12 +1,14 @@
 # <img src="desktop/src-tauri/icons/128x128@2x.png" alt="Agent Office logo" width="48" height="48" align="absmiddle"> Agent Office
 
-Watching coding agents work in a terminal is boring. Agent Office turns every session you run in Claude Code, Codex, Cursor, Antigravity, T3 Code and [other tools](docs/features.md#other-coding-agents) into a teammate in a 3D office. They walk to the library to read, sweat through long test runs, grab a coffee when they're done and raise a hand when they need you. One look tells you who is working, who is stuck and who is waiting on you.
+Watching coding agents work in a terminal is boring. Agent Office turns every session you run in Claude Code, Codex, Cursor, Antigravity, T3 Code and [other tools](docs/features.md#other-coding-agents) into a teammate in a 3D command center. They walk to the library to read, sweat through long test runs, grab a coffee when they're done and raise a hand when they need you. One look tells you who is working, who is stuck and who is waiting on you.
+
+**[Try live demo in browser →](https://regisbafutwabo.github.io/agent-office/?demo)** · [Download for macOS](https://github.com/regisBafutwabo/agent-office/releases/latest)
 
 https://github.com/user-attachments/assets/488c4249-6a20-4ce7-8950-1dba122aab9e
 
 *30 seconds in the demo office: a permission request, a long test run, a coffee break, a sprint back to the desk and the rooftop party.*
 
-> **Preview.** Agent Office is early and Mac-first. It works in any browser on your computer, and VR is in beta. Issues and ideas are welcome.
+> **Preview.** Agent Office is early and Mac-first. It works in any browser on your computer. Issues and ideas are welcome.
 
 ## Quick start
 
@@ -14,7 +16,7 @@ https://github.com/user-attachments/assets/488c4249-6a20-4ce7-8950-1dba122aab9e
 2. Open it and click **Connect Claude Code**. To add Codex, Cursor or Antigravity, use **Customize → Connect agents**.
 3. Start a **new** agent session and send a prompt. Its agent walks into the office.
 
-To look around first, open the demo: **Try demo** in the app, or <http://localhost:4747/?demo>.
+To look around first without installing anything, open the **[live web demo](https://regisbafutwabo.github.io/agent-office/?demo)**, or click **Try demo** in the app (<http://localhost:4747/?demo>).
 
 Building from source, other platforms and troubleshooting are in **[INSTALL.md](INSTALL.md)**.
 
@@ -27,7 +29,6 @@ Building from source, other platforms and troubleshooting are in **[INSTALL.md](
 - **Characters:** robots or pets, with a face that shows what each agent is doing. [More](docs/features.md#characters)
 - **Your own models:** swap the furniture, or the agents themselves, for your own 3D models. [More](docs/features.md#model-packs)
 - **Reactions:** bubbles and confetti for passing and failing commands, and desks that remember merges. [More](docs/features.md#reactions-and-desk-memories)
-- **VR (beta):** walk through the office in a Meta Quest, jump around, change floors and see who needs you. Built without a headset: if you have one, help make it better. [More](docs/vr.md)
 
 **Act on what needs you**
 
@@ -47,6 +48,7 @@ Building from source, other platforms and troubleshooting are in **[INSTALL.md](
 - **Rooftop DJ:** after dark the rooftop parties, to your Spotify or Apple Music if you like. [More](docs/features.md#rooftop-dj)
 - **Model packs:** replace furniture or agents with your own glTF models. [More](docs/features.md#model-packs)
 - **Wall mode:** a full-screen status board for a spare monitor. [More](docs/features.md#everything-that-needs-you)
+- **Experimental VR:** walk through the office in a Meta Quest. [More](docs/vr.md)
 
 ## Desktop app (macOS)
 
@@ -97,8 +99,9 @@ claude --plugin-dir ./plugin              # try the hooks in one session without
 1. ~~Live sessions from the desktop app and terminal~~
 2. ~~Approve or deny permission requests from the office, desktop notifications~~
 3. ~~Desktop app with a menu-bar icon, model packs and code signing~~
-4. Phone and VR. VR is in beta with a Meta Quest on a USB cable ([VR](docs/vr.md)). Next: the phone, answering permission requests in VR and VR without a cable.
-5. Give agents tasks from the office (sessions started through the Agent SDK)
+4. Give agents tasks from the office (kick off and steer sessions through the Agent SDK)
+5. Tighter diff review and conflict resolution across shared checkouts
+6. Phone companion and experimental VR ([VR](docs/vr.md))
 
 ## License
 
