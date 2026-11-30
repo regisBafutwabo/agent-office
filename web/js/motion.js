@@ -236,6 +236,7 @@ function removeAgent(a) {
 /* ---------- per-frame agent update ---------- */
 const lerpAngle = (a, b, t) => { let d = ((b - a + Math.PI) % (Math.PI * 2)) - Math.PI; if (d < -Math.PI) d += Math.PI * 2; return a + d * t; };
 const ELBOW_REST = -.15;                                           // arms hang with a slight bend
+const PACE_RATE = .9, PACE_HALF = .5, PACE_BACK = -.75;            // pacing: how fast, how far to each side, how far behind the seat
 const COFFEE_MS = 2 * 60 * 1000;                                   // how long a coffee from the bar lasts
 const sipTip = new THREE.Quaternion(), X_AXIS = new THREE.Vector3(1, 0, 0);
 function animationPose(a, moving) {
@@ -281,6 +282,10 @@ function updateAgent(a, dt, sdt) {
     case 'think': tilt = Math.sin(t * 1.4) * .12 - .05; r = -2.1; l = -.15; bob = Math.sin(t * 2) * .015; break;
     case 'read': l = r = -.95; tilt = .28; bob = Math.sin(t * 1.5) * .01; break;
     case 'raise': r = -2.95; rz = Math.sin(t * 8) * .35; bob = Math.abs(Math.sin(t * 4)) * .05; tilt = -.1; break;
+    case 'frazzled': { const q = Math.sin(t * 22) * .06;   // hands thrown up beside its head, trembling: the same call failed again
+      l = -2.7 + q; r = -2.7 - q; le = re = -2.1; lz = -.35; rz = .35; tilt = .1 + Math.sin(t * 2.6) * .05; bob = Math.sin(t * 5) * .012; break; }
+    case 'pace': { const c = Math.abs(Math.cos(t * PACE_RATE));   // one hand up by its head, the other swinging, walking slower at each turn
+      bob = Math.abs(Math.sin(t * 9)) * .05 * c; l = Math.sin(t * 9) * .5 * c; r = -2.7; re = -2.1; rz = .35; tilt = .14; break; }
     case 'shoot': { const u = a.shootU || 0;                  // synced with the machine's shot cycle
       if (u < .12) l = r = -.9 - 1.2 * (u / .12);
       else if (u < .38) { const k = (u - .12) / .26; l = r = -2.1 - .7 * k; bob = .02 * k; }
@@ -308,7 +313,7 @@ function updateAgent(a, dt, sdt) {
   const now = performance.now();
   if (!moving && a.spot && a.spot.type === 'coffee' && !a.onRoof) a.coffeeUntil = now + COFFEE_MS;
   const hasCoffee = !!a.coffee && !a.onRoof && now < (a.coffeeUntil || 0);
-  const holdsCup = hasCoffee && !['type', 'read', 'raise', 'shoot', 'cheer', 'dance', 'arcade', 'play'].includes(pose);
+  const holdsCup = hasCoffee && !['type', 'read', 'raise', 'frazzled', 'pace', 'shoot', 'cheer', 'dance', 'arcade', 'play'].includes(pose);
   // Hands busy: set the cup down on the table (or the seat) and pick it up again after.
   let cupDown = false;
   if (hasCoffee && !holdsCup && !moving && a.spot) {
@@ -352,11 +357,21 @@ function updateAgent(a, dt, sdt) {
       }
     }
   }
+  if (pose === 'frazzled' || pose === 'pace') headYaw = Math.sin(t * 4.5) * .3;   // shaking its head
+  // Pacing: the body walks back and forth behind its seat while the agent keeps its spot, so the office still knows where it sits.
+  const pacing = pose === 'pace', u = t * PACE_RATE;
+  a.paceW = (a.paceW || 0) + ((pacing ? 1 : 0) - (a.paceW || 0)) * (1 - Math.exp(-sdt * 4));
+  if (a.paceW > .002 || a.rig.position.z) {
+    const w = a.paceW < .002 ? 0 : a.paceW;
+    a.rig.position.set(Math.sin(u) * PACE_HALF * w, 0, PACE_BACK * w);
+    a.rig.rotation.y = w ? lerpAngle(a.rig.rotation.y, pacing ? (Math.cos(u) > 0 ? 1 : -1) * Math.PI / 2 : 0, 1 - Math.exp(-sdt * 6)) : 0;
+  }
   // legs swing when walking and point forward when sitting; the body rests on the seat
-  const seated = !moving && !!a.spot && a.spot.y > 0;
+  const seated = !moving && !pacing && !!a.spot && a.spot.y > 0;
   let legL = 0, legR = 0;
   if (moving && a.sprint && (a.sprint.skid || a.sprint.hold > 0)) { legL = -.75 * (a.sprint.skid ? 1 : .5); legR = .35; }   // front foot planted ahead
   else if (moving) { legL = Math.sin(t * (a.sprint ? 15 : 9)) * (a.sprint ? .95 : .55); legR = -legL; }
+  else if (pacing) { legL = Math.sin(t * 9) * .5 * Math.abs(Math.cos(u)); legR = -legL; }
   else if (seated) legL = legR = -1.45;
   else if (pose === 'shoot') { const u = a.shootU || 0; if (u > .36 && u < .46) legL = legR = -.35; }
   a.pelvisY += ((seated ? a.spot.y + .29 : LEG) - a.pelvisY) * (1 - Math.exp(-dt * 10));
@@ -378,7 +393,7 @@ function updateAgent(a, dt, sdt) {
   if (a.cupDown) a.cupDown.visible = cupDown;
   if (a.coffee) { a.coffee.visible = holdsCup;
     if (holdsCup) a.coffee.quaternion.copy(a.armL.quaternion).multiply(a.armL.userData.elbow.quaternion).invert().multiply(sipTip.setFromAxisAngle(X_AXIS, -.7 * sipW)); }   // upright, tipped toward the face to sip
-  a.laptop.visible = !moving && a.busy && !!a.spot && !!a.spot.laptop && pose !== 'raise' && pose !== 'read';
+  a.laptop.visible = !moving && a.busy && !!a.spot && !!a.spot.laptop && !['raise', 'read', 'frazzled', 'pace'].includes(pose);
   a.ring.material.color.set(STATUS[a.state].hex);
   const waiting = a.state === 'waiting', lost = !waiting && !!a.stuck && a.busy;
   a.beacon.visible = waiting || lost;

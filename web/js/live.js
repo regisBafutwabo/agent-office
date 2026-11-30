@@ -80,7 +80,7 @@ function setModeLine() {
 
 function poseFor(a) {
   if (a.state === 'waiting') return 'raise';
-  if (a.stuck && a.busy) return 'raise';                 // going in circles: hand up so you look
+  if (a.stuck && a.busy) return panicOf(a) > 1 && !reduced ? 'pace' : 'frazzled';   // going in circles: the red beacon says look; the body says why
   if (a.state === 'thinking') return 'think';
   if (a.state === 'working') return a.spot && a.spot.type === 'library' ? 'read' : 'type';
   if (a.spot && a.spot.type === 'hoops') return 'shoot';
