@@ -126,25 +126,32 @@ function toolGroup(a) {
   return { desktop: 'Claude app', terminal: 'Claude Code · terminal', sdk: 'Claude Code · SDK' }[s.entrypoint] || 'Claude Code';
 }
 const groupBy = () => uiPrefs.group === 'tool' ? 'tool' : 'project';
+let attentionOnly = false;
+const agentFlagged = a => !a.gone && (a.state === 'waiting' || (a.stuck && a.busy) || clashesOf(a).length > 0 || (a.kind === 'main' && a.context && ctxShare(a.context) >= CTX_WARN));
+const needsAttention = m => agentFlagged(m) || agents.some(s => s.parent === m && agentFlagged(s));
 function setGroupBy(g) { uiPrefs.group = g; saveUi(); document.querySelectorAll('#roster-group button').forEach(b => b.setAttribute('aria-pressed', b.dataset.group === g)); rosterEl._html = null; uiDirty = true; }
 $('#roster-group').addEventListener('click', e => { const b = e.target.closest('button'); if (b) setGroupBy(b.dataset.group); });
+$('#roster-attention').addEventListener('click', () => { attentionOnly = !attentionOnly; $('#roster-attention').setAttribute('aria-pressed', attentionOnly); rosterEl._html = null; uiDirty = true; renderUI(); });
 const familyRows = m => row(m) + agents.filter(s => s.parent === m).map(row).join('');
 function rosterHtml(mains) {
+  const list = attentionOnly ? mains.filter(needsAttention) : mains;
+  if (attentionOnly && mains.length && !list.length) return '<div class="setup-card"><b>Nothing needs attention</b><span>All agents are running smoothly.</span></div>';
   if (groupBy() === 'tool') {
     const groups = new Map();
-    for (const m of mains) { const g = toolGroup(m); if (!groups.has(g)) groups.set(g, []); groups.get(g).push(m); }
+    for (const m of list) { const g = toolGroup(m); if (!groups.has(g)) groups.set(g, []); groups.get(g).push(m); }
     return [...groups].sort((x, y) => x[0].localeCompare(y[0])).map(([g, ms]) =>
       `<div class="group-row"><b>${esc(g)}</b><span class="fl-meta">${ms.length} agent${ms.length === 1 ? '' : 's'}</span></div>` + ms.map(familyRows).join('')).join('');
   }
   return floors.slice().reverse().map(f => {
-    const ms = mains.filter(m => m.floor === f); if (!ms.length) return '';
-    return `<button class="floor-row${f === curFloor ? ' on' : ''}" data-floor="${f.i}"><b>${esc(f.name)}</b>${floorNews(f)}<span class="fl-meta">Floor ${floorNum(f)}</span></button>`
+    const ms = list.filter(m => m.floor === f); if (!ms.length) return '';
+    const active = ms.filter(m => m.busy).length;
+    return `<button class="floor-row${f === curFloor ? ' on' : ''}" data-floor="${f.i}"><b>${esc(f.name)}</b>${floorNews(f)}<span class="fl-meta">${active ? `${active} active · ` : ''}Floor ${floorNum(f)}</span></button>`
       + ms.map(familyRows).join('');
   }).join('');
 }
 
 /* "Needs you": every agent waiting on you, from any tool, oldest first, answerable right here where the tool allows. */
-const needsEl = $('#needs'), needsList = $('#needs-list');
+const needsEl = $('#needs'), needsList = $('#needs-list'), headsupEl = $('#headsup'), headsupList = $('#headsup-list');
 const ago = ms => { const s = Math.max(0, (Date.now() - ms) / 1000 | 0); return s < 60 ? `${s}s` : s < 3600 ? `${s / 60 | 0}m` : `${s / 3600 | 0}h`; };
 function renderNeeds() {
   const list = agents.filter(a => a.state === 'waiting' && !a.gone).sort((x, y) => (x.waitingSince || 0) - (y.waitingSince || 0));
@@ -153,7 +160,7 @@ function renderNeeds() {
     const acts = a.approval ? `<button class="btn sm primary" data-act="allow" data-id="${a.id}">Allow</button><button class="btn sm" data-act="deny" data-id="${a.id}">Deny</button>`
       : s.live && hostName(a) ? `<button class="btn sm primary" data-act="open" data-id="${a.id}">${esc(openLabel(a))}</button>` : '';
     return `<div class="need"><span class="av" style="--c:${a.color}">${faceImg(a)}${s.live ? appBadge(a, 'av-app') : ''}</span>
-      <span class="need-who"><b>${esc(a.name)}</b><span>${esc(from)}${floor ? ' · ' + esc(floor) : ''}</span><span class="need-what" title="${esc(a.activity || '')}">${esc(a.activity || 'Waiting for you')}</span></span>
+      <span class="need-who"><span class="need-top"><b>${esc(a.name)}</b><span class="need-meta">${esc(from)}${floor ? ' · ' + esc(floor) : ''}</span></span><span class="need-what" title="${esc(a.activity || '')}">${esc(a.activity || 'Waiting for you')}</span></span>
       <span class="need-age" title="Waiting this long">${a.waitingSince ? ago(a.waitingSince) : ''}</span>
       <span class="need-acts">${acts}<button class="btn sm ghost" data-act="show" data-id="${a.id}">Show</button></span></div>`;
   }).join('');
@@ -162,11 +169,48 @@ function renderNeeds() {
   if (html !== needsList._html) { needsList.innerHTML = html; needsList._html = html; }
   fitTops();
 }
+function headsupItems() {
+  const items = [];
+  for (const c of clashes) {
+    if (c.a.gone || c.b.gone) continue;
+    const floor = (c.a.floor && c.a.floor.name) || '';
+    items.push({ a: c.a, kind: 'clash', title: `⚠ ${c.file}`, meta: floor, detail: `${c.a.name} & ${c.b.name} are editing this file` });
+  }
+  for (const a of agents) {
+    if (a.gone) continue;
+    const s = a.parent || a, floor = (s.floor && s.floor.name) || '';
+    if (a.stuck && a.busy) items.push({ a, kind: 'stuck', title: `↻ ${a.name}`, meta: floor, detail: `${a.stuck.label} failed ${a.stuck.n}× in a row` });
+    if (a.kind === 'main' && a.context && ctxShare(a.context) >= CTX_WARN && !a.ctxDismissed) {
+      items.push({ a, kind: 'ctx', title: `◔ ${a.name}`, meta: floor, detail: `Memory ${Math.round(ctxShare(a.context) * 100)}% full · compacting soon`, dismiss: true });
+    }
+  }
+  return items;
+}
+function renderHeadsup() {
+  const items = headsupItems();
+  const html = items.map(({ a, kind, title, meta, detail: d, dismiss }) => {
+    const s = a.parent || a;
+    return `<div class="need headsup-row s-${kind === 'ctx' ? 'idle' : 'waiting'}"><span class="av" style="--c:${a.color}">${faceImg(a)}${s.live ? appBadge(a, 'av-app') : ''}</span>
+      <span class="need-who"><span class="need-top"><b>${esc(title)}</b>${meta ? `<span class="need-meta">${esc(meta)}</span>` : ''}</span><span class="need-what" title="${esc(d)}">${esc(d)}</span></span>
+      <span class="need-acts"><button class="btn sm ghost" data-act="show" data-id="${a.id}">Show</button>${dismiss ? `<button class="btn sm ghost" data-act="dismiss-ctx" data-id="${a.id}" aria-label="Dismiss memory heads-up">✕</button>` : ''}</span></div>`;
+  }).join('');
+  headsupEl.hidden = !items.length;
+  $('#headsup-title').textContent = items.length === 1 ? '1 heads-up' : `${items.length} heads-ups`;
+  if (html !== headsupList._html) { headsupList.innerHTML = html; headsupList._html = html; }
+  fitTops();
+  return items.length;
+}
 function fitTops() {
-  const shown = !needsEl.hidden || !$('#recap').hidden;
+  const shown = !needsEl.hidden || !$('#recap').hidden || !headsupEl.hidden;
   appEl.classList.toggle('has-needs', shown);
   document.documentElement.style.setProperty('--needs-h', shown ? $('#tops').offsetHeight + 'px' : '0px');
 }
+headsupList.addEventListener('click', e => {
+  const b = e.target.closest('[data-act]'); if (!b) return; const a = agents.find(x => x.id === b.dataset.id); if (!a) return;
+  if (b.dataset.act === 'dismiss-ctx') { a.ctxDismissed = true; renderHeadsup(); return; }
+  if (appEl.classList.contains('wall')) setWall(false);
+  select(a, true);
+});
 needsList.addEventListener('click', e => {
   const b = e.target.closest('[data-act]'); if (!b) return; const a = agents.find(x => x.id === b.dataset.id); if (!a) return;
   if (b.dataset.act === 'allow' || b.dataset.act === 'deny') decide(a, b.dataset.act);
@@ -181,7 +225,9 @@ function renderWall() {
   if (!appEl.classList.contains('wall')) return;
   const mains = agents.filter(a => a.kind === 'main' && !a.gone).sort((x, y) => WALL_ORDER[x.state] - WALL_ORDER[y.state]);
   const html = mains.map(a => { const subs = agents.filter(s => s.parent === a).length;
-    return `<div class="wall-tile glass s-${a.state}" style="--c:${STATUS[a.state].hex}"><span class="light" aria-hidden="true"></span><span class="wt"><b>${esc(a.name)}</b><span>${STATUS[a.state].label} · ${esc(a.live ? toolGroup(a) : 'Demo')}${subs ? ` · ${subs} subagent${subs === 1 ? '' : 's'}` : ''}</span></span></div>`; }).join('')
+    const flag = a.stuck && a.busy ? ' · ↻ Stuck' : clashesOf(a).length ? ' · ⚠ Clash' : '';
+    const repo = a.project?.key ? `${a.project.key} · ` : '';
+    return `<div class="wall-tile glass s-${a.state}" style="--c:${STATUS[a.state].hex}"><span class="light" aria-hidden="true"></span><span class="wt"><b>${esc(a.name)}</b><span>${STATUS[a.state].label}${flag} · ${esc(repo)}${esc(a.live ? toolGroup(a) : 'Demo')}${subs ? ` · ${subs} sub` : ''}</span></span></div>`; }).join('')
     || '<div class="wall-tile glass"><span class="wt"><b>No agents yet</b><span>They show up here as soon as one starts</span></span></div>';
   const bar = $('#wall-bar'); if (html !== bar._html) { bar.innerHTML = html; bar._html = html; }
 }
@@ -197,11 +243,21 @@ document.addEventListener('fullscreenchange', () => { if (!document.fullscreenEl
 
 function renderUI() {
   const mains = agents.filter(a => a.kind === 'main');
+  const attn = mains.filter(needsAttention).length;
+  const attnBtn = $('#roster-attention');
+  attnBtn.hidden = !attn && !attentionOnly;
+  $('#attn-count').textContent = attn;
   const html = rosterHtml(mains);
   if (html !== rosterEl._html) { rosterEl.innerHTML = html; rosterEl._html = html; renderSetup(); }
   const subs = agents.length - mains.length, waiting = agents.filter(a => a.state === 'waiting').length;
-  const lounging = agents.filter(a => a.busy && a.spot && a.spot.laptop).length;
-  $('#stats').innerHTML = `<span><b>${mains.length}</b> sessions</span><span><b>${subs}</b> subagent${subs === 1 ? '' : 's'}</span><span><b>${lounging}</b> on laptops</span><span class="${waiting ? 'warn' : ''}"><b>${waiting}</b> need${waiting === 1 ? 's' : ''} you</span>`;
+  const active = mains.filter(a => a.busy && a.state !== 'waiting').length;
+  const repoCount = new Set(mains.map(a => a.floor)).size;
+  const headsupCount = renderHeadsup();
+  $('#stats').innerHTML = `<span><b>${mains.length}</b> session${mains.length === 1 ? '' : 's'}</span>`
+    + (repoCount > 1 ? `<span><b>${repoCount}</b> repos</span>` : `<span><b>${subs}</b> subagent${subs === 1 ? '' : 's'}</span>`)
+    + `<span><b>${active}</b> active</span>`
+    + `<span class="${waiting ? 'warn' : ''}"><b>${waiting}</b> need${waiting === 1 ? 's' : ''} you</span>`
+    + (headsupCount ? `<span class="warn"><b>${headsupCount}</b> heads-up${headsupCount === 1 ? '' : 's'}</span>` : '');
   const wc = $('#wait-count'); wc.hidden = !waiting; wc.textContent = waiting;
   const pw = $('#panel-wait'); pw.hidden = !waiting; pw.textContent = waiting;
   floors.forEach(f => drawSign(f)); renderLift(); renderNeeds(); renderWall();

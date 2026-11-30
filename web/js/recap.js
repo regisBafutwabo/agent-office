@@ -64,14 +64,14 @@ function recapLines(since, until = Infinity) {
   }
   const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
   const lines = [];
-  for (const c of clashes) if (c.since > since && c.since <= until) lines.push({ a: c.a, rank: 0, text: `edited ${c.file} while ${c.b.name} did too` });
+  for (const c of clashes) if (c.since > since && c.since <= until) lines.push({ a: c.a, project: c.a.project?.key || '', rank: 0, text: `edited ${c.file} while ${c.b.name} did too` });
   for (const [id, r] of by) {
     const a = live.byId.get(id), here = a && !a.gone;
     if (!here && !r.ended) continue;
     const parts = [r.done && 'finished', r.merged && 'merged work', r.failed && plural(r.failed, 'failed command'), r.subs && plural(r.subs, 'subagent') + ' reported back', r.ended && 'closed the session'].filter(Boolean);
     if (!parts.length) continue;
     const s = r.session || {};
-    lines.push({ a: here ? a : null, name: here ? a.name : s.title || s.project || 'A session', rank: r.done || r.ended ? 1 : 2, text: parts.join(' · ') });
+    lines.push({ a: here ? a : null, project: here ? a.project?.key || '' : s.project || '', name: here ? a.name : s.title || s.project || 'A session', rank: r.done || r.ended ? 1 : 2, text: parts.join(' · ') });
   }
   return lines.sort((x, y) => x.rank - y.rank);
 }
@@ -83,8 +83,8 @@ function showRecap() {
   $('#recap-title').textContent = `While you were away · last here ${ago(since + clockSkew)} ago`;
   $('#recap-note').textContent = `Only the bridge's last ${recentMax} events are kept, so earlier activity isn't shown.`;
   $('#recap-note').hidden = !cut;
-  recapList.innerHTML = lines.map(({ a, name, rank, text }) => {
-    const what = `<span class="need-who"><b>${esc(a ? a.name : name)}</b><span class="need-what${rank === 0 ? ' warn' : ''}" title="${esc(text)}">${rank === 0 ? '⚠ ' : ''}${esc(text)}</span></span>`;
+  recapList.innerHTML = lines.map(({ a, project, name, rank, text }) => {
+    const what = `<span class="need-who"><span class="need-top"><b>${esc(a ? a.name : name)}</b>${project ? `<span class="need-meta">${esc(project)}</span>` : ''}</span><span class="need-what${rank === 0 ? ' warn' : ''}" title="${esc(text)}">${rank === 0 ? '⚠ ' : ''}${esc(text)}</span></span>`;
     return a ? `<button class="need recap-row" data-id="${a.id}"><span class="av" style="--c:${a.color}">${faceImg(a)}</span>${what}</button>`
       : `<div class="need recap-row ended"><span class="av" aria-hidden="true">✓</span>${what}</div>`;
   }).join('');
