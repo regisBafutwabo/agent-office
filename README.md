@@ -2,7 +2,7 @@
 
 Watching coding agents work in a terminal is boring. Agent Office turns every session you run in Claude Code, Codex, Cursor, Antigravity, T3 Code and [other tools](docs/features.md#other-coding-agents) into a teammate in a 3D command center. They walk to the library to read, sweat through long test runs, grab a coffee when they're done and raise a hand when they need you. One look tells you who is working, who is stuck and who is waiting on you.
 
-**[Try live demo in browser →](https://regisbafutwabo.github.io/agent-office/demo/)** · [Download for macOS](https://github.com/regisBafutwabo/agent-office/releases/latest)
+**[Try live demo in browser →](https://agentofficeapp.vercel.app/demo/)** · [Download for macOS](https://github.com/regisBafutwabo/agent-office/releases/latest)
 
 https://github.com/user-attachments/assets/488c4249-6a20-4ce7-8950-1dba122aab9e
 
@@ -16,7 +16,7 @@ https://github.com/user-attachments/assets/488c4249-6a20-4ce7-8950-1dba122aab9e
 2. Open it and click **Connect Claude Code**. To add Codex, Cursor or Antigravity, use **Customize → Connect agents**.
 3. Start a **new** agent session and send a prompt. Its agent walks into the office.
 
-To look around first without installing anything, open the **[live web demo](https://regisbafutwabo.github.io/agent-office/demo/)**, or click **Try demo** in the app (<http://localhost:4747/?demo>).
+To look around first without installing anything, open the **[live web demo](https://agentofficeapp.vercel.app/demo/)**, or click **Try demo** in the app (<http://localhost:4747/?demo>).
 
 Building from source, other platforms and troubleshooting are in **[INSTALL.md](INSTALL.md)**.
 
