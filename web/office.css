@@ -407,6 +407,7 @@ body.live .speed-top, body.live .demo-only{display:none}
 .need-who b{color:var(--ink);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .need-meta{font:500 var(--fs-caption)/16px var(--font-b);color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .need-what{color:var(--ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.need-quip{font:italic 400 var(--fs-caption)/16px var(--font-b);color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .headsup .needs-head{color:color-mix(in srgb,var(--s-err) var(--pill-k),var(--ink))}
 .headsup .needs-head .dot{background:var(--s-err)}
 .need-age{font:500 var(--fs-caption)/1 var(--font-b);color:var(--muted);font-variant-numeric:tabular-nums;flex:none}
