@@ -54,3 +54,15 @@ test("a tool with no app of its own keeps its letter badge under T3 Code, not T3
   await open(page, office);
   await expect(row(page, 'Count the lines').locator('.av-app')).toHaveText('Ag');
 });
+
+test('a handed-over session the office stops hearing from leaves, though the agent that handed it over stays', async ({ page, office }) => {
+  await office.hook({ hook_event_name: 'SessionStart', session_id: 'b4', cwd }, { 'X-Agent-Office-T3-Thread': boss });
+  await office.hook({ hook_event_name: 'UserPromptSubmit', session_id: 'b4', cwd, prompt: 'Run the release' }, { 'X-Agent-Office-T3-Thread': boss });
+  await open(page, office);
+  await office.hook({ hook_event_name: 'UserPromptSubmit', session_id: 'x4', cwd, prompt: handed('Fix the backend') }, { 'X-Agent-Office-Agent': 'codex' });
+  await expect.poll(() => subs(page)).toEqual([{ name: 'Fix the backend', type: 'Codex', tool: 'codex', parent: 'Run the release' }]);
+  // What the server sends once a session has been quiet too long (rescan in bridge/server.js): no session details.
+  await page.evaluate(() => onLiveEvent({ type: 'SessionEnd', sessionId: 'codex:x4', at: Date.now(), reason: 'No news for a while' }, false));
+  await expect.poll(() => subs(page)).toEqual([]);
+  expect(await mains(page)).toEqual(['Run the release']);
+});
