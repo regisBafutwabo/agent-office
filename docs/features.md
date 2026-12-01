@@ -29,6 +29,7 @@ Every session you run becomes an agent with a desk on its project's floor.
 - **Called back:** send a prompt to an agent on a break and it sprints back to its desk in a cloud of dust and slides into its chair. From the rooftop it sprints to the lift first.
 - **Subagents:** they show up as smaller teammates. When one finishes, it stays at its desk while its main agent walks over to review the work, then lets it go. Subagents already at work when you open the office come back with their main agent.
 - **Teams across tools:** when an agent in T3 Code hands a task to another agent, in the same tool or another one, that agent sits with it as its subagent. It wears its own tool's badge and reports back when its task is done. If the agent that asked isn't in the office, it gets a desk of its own.
+- **Leaving:** an agent leaves when its session ends. When you settle, archive or delete a thread in T3 Code, the agent of that thread leaves too, in 10 seconds or less. If you unsettle the thread and the agent works again, the agent comes back.
 
 The placement rules live in `web/js/live.js` (search for "Placement rules").
 
