@@ -384,10 +384,13 @@ test('Multica tasks share their workspace floor and are named after the agent an
   assert.deepEqual([a, b, c, d].map(s => [s.home, s.project, s.title, s.entrypoint]), [
     [ws, 'shop', 'Reviewer · CHE-200', 'multica'], [ws, 'shop', 'Builder', 'multica'], [ws, 'shop', 'CHE-7', 'multica'], [ws, 'shop', 'Multica task', 'multica']]);
   assert.equal(a.cwd, `${ws}/che-200-67e3209151d1/workdir`, 'keeps its own folder');
+  // Its prompt is Multica's own: the robot only says a task began.
+  const started = st.recent.filter(e => e.sessionId === 'm1' && e.type === 'UserPromptSubmit').at(-1);
+  assert.deepEqual([started.prompt, started.message, a.activity], [undefined, 'New task', 'New task']);
   // A Multica agent somewhere else still gets its name and label; its folder stays its floor.
   const e = st.ingest({ ...base, session_id: 'm5', hook_event_name: 'SessionStart' }, 'sdk-cli', null, 'claude-code', { multicaAgent: '  Reviewer\t2 ' }).session;
   assert.deepEqual([e.project, e.title, e.entrypoint], ['shop', 'Reviewer 2', 'multica']);
   // Everyone else is unchanged.
   const f = st.ingest({ ...base, session_id: 'm6', hook_event_name: 'UserPromptSubmit', prompt: 'Fix the cart' }, 'sdk-cli').session;
-  assert.deepEqual([f.project, f.title, f.entrypoint], ['shop', 'Fix the cart', 'sdk']);
+  assert.deepEqual([f.project, f.title, f.entrypoint, f.activity], ['shop', 'Fix the cart', 'sdk', 'Fix the cart']);
 });

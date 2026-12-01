@@ -295,7 +295,11 @@ export class Store {
 
     switch (type) {
       case 'SessionStart': e.source = p.source; s.status = 'idle'; s.activity = p.source === 'resume' ? 'Session resumed' : 'Session started'; break;
-      case 'UserPromptSubmit': e.prompt = clip(p.prompt, 160); s.merged = false; s.status = 'thinking'; s.activity = e.prompt || 'New prompt'; break;
+      case 'UserPromptSubmit':
+        s.merged = false; s.status = 'thinking';
+        // Multica's prompt is its own long system prompt, not words a person typed: show that a task began instead.
+        if (s.multica) { e.message = 'New task'; s.activity = e.message; } else { e.prompt = clip(p.prompt, 160); s.activity = e.prompt || 'New prompt'; }
+        break;
       case 'PreToolUse':
         e.tool = p.tool_name; e.summary = summarizeTool(p.tool_name, p.tool_input, s.cwd);
         target.status = 'working'; target.activity = `${e.tool}${e.summary ? ' ' + e.summary : ''}`; target.tool = e.tool;

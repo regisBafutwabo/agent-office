@@ -20,4 +20,9 @@ test('Multica tasks of one workspace share its floor, named after the agent and 
   const floors = await page.evaluate(() => [...new Set(agents.filter(a => a.kind === 'main' && a.live).map(a => a.floor.name))]);
   expect(floors).toEqual(['shop']);
   await expect(page.locator('#roster .nm-t')).toHaveText(['Reviewer · CHE-200', 'Builder', 'CHE-7'], { useInnerText: true });
+  // Multica's system prompt is not words a person typed: no bubble, roster line or feed entry shows it.
+  await expect(row(page, 'Reviewer · CHE-200').locator('.act')).toContainText('New task');
+  // The name tag's bubble draws a.activity on a canvas; the roster and the feed are page text.
+  const shown = await page.evaluate(() => [...agents.map(a => a.activity), document.querySelector('#feed').textContent, document.body.innerText].join('\n'));
+  expect(shown).not.toContain('You are running as');
 });

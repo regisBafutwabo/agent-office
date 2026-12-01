@@ -668,6 +668,13 @@ impl Store {
                 s.status = "idle".into();
                 s.activity = if source == "resume" { "Session resumed".into() } else { "Session started".into() };
             }
+            // Multica's prompt is its own long system prompt, not words a person typed: show that a task began instead.
+            "UserPromptSubmit" if s.multica.is_some() => {
+                s.merged = false;
+                s.status = "thinking".into();
+                s.activity = "New task".into();
+                e.insert("message".into(), "New task".into());
+            }
             "UserPromptSubmit" => {
                 let prompt = clip(str_of(p, "prompt"), 160);
                 s.merged = false;
@@ -1017,6 +1024,8 @@ mod tests {
             let dir = format!("{ws}/{folder}/workdir");
             st.ingest_from(&json!({ "hook_event_name": "SessionStart", "session_id": sid, "cwd": dir }), Some("sdk-cli"), Some(&dir), "claude-code", Origin { multica_agent: agent, ..Origin::default() });
             let e = st.ingest_from(&json!({ "hook_event_name": "UserPromptSubmit", "session_id": sid, "cwd": dir, "prompt": prompt }), Some("sdk-cli"), Some(&dir), "claude-code", Origin::default()).unwrap();
+            // Its prompt is Multica's own: the robot only says a task began.
+            assert_eq!((&e["prompt"], &e["message"], &e["session"]["activity"]), (&Value::Null, &json!("New task"), &json!("New task")));
             let s = &e["session"];
             (s["home"].clone(), s["project"].clone(), s["title"].clone(), s["entrypoint"].clone(), s["cwd"].clone())
         };
@@ -1033,7 +1042,7 @@ mod tests {
         assert_eq!((&e["session"]["project"], &e["session"]["title"], &e["session"]["entrypoint"]), (&json!("shop"), &json!("Reviewer 2"), &json!("multica")));
         // Everyone else is unchanged.
         let e = st.ingest_from(&base(json!({ "session_id": "m6", "hook_event_name": "UserPromptSubmit", "prompt": "Fix the cart" })), Some("sdk-cli"), None, "claude-code", Origin::default()).unwrap();
-        assert_eq!((&e["session"]["project"], &e["session"]["title"], &e["session"]["entrypoint"]), (&json!("shop"), &json!("Fix the cart"), &json!("sdk")));
+        assert_eq!((&e["session"]["project"], &e["session"]["title"], &e["session"]["entrypoint"], &e["session"]["activity"]), (&json!("shop"), &json!("Fix the cart"), &json!("sdk"), &json!("Fix the cart")));
     }
 
     #[test]
