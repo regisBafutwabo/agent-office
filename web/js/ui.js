@@ -123,7 +123,7 @@ function toolGroup(a) {
   const s = a.parent || a;
   if (viaT3(s)) return 'T3 Code';
   if (AGENT_NAMES[s.agentName]) return AGENT_NAMES[s.agentName];
-  return { desktop: 'Claude app', terminal: 'Claude Code · terminal', sdk: 'Claude Code · SDK' }[s.entrypoint] || 'Claude Code';
+  return { desktop: 'Claude app', terminal: 'Claude Code · terminal', sdk: 'Claude Code · SDK', multica: 'Multica' }[s.entrypoint] || 'Claude Code';
 }
 const groupBy = () => uiPrefs.group === 'tool' ? 'tool' : 'project';
 let attentionOnly = false;
@@ -329,7 +329,7 @@ function renderDetail() {
   // While a held request shows Allow/Deny, the note would only contradict it.
   const note = $('#d-note'); note.hidden = !a.live || !!(a.approval && a.approval.live);
   if (!note.hidden) { const w = a.state === 'waiting'; note.classList.toggle('warn', w);
-    const src = a.parent || a, app = viaT3(a) ? 'T3 Code' : AGENT_NAMES[src.agentName] || `Claude Code (${(ENTRY[src.entrypoint] || 'Claude Code').toLowerCase()})`;
+    const src = a.parent || a, app = viaT3(a) ? 'T3 Code' : src.entrypoint === 'multica' ? 'Multica' : AGENT_NAMES[src.agentName] || `Claude Code (${(ENTRY[src.entrypoint] || 'Claude Code').toLowerCase()})`;
     note.textContent = w ? `Answer this in ${app}.` : `Watching this session live. Reply to it in ${app}.`; }
 }
 // The card shows the agent's chat; its hook events sit one tab over, under Activity.

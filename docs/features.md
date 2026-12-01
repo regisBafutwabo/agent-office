@@ -205,4 +205,5 @@ Codex CLI, Cursor, Antigravity, Gemini CLI, GitHub Copilot CLI, Qwen Code, Facto
 
 - The desktop app connects Codex and Cursor in one click (**Connect agents** in the menu bar or in Customize).
 - Setup for the others is in [adapters.md](adapters.md).
+- **Multica** needs no setup. When Multica runs a task with Claude Code on your computer, the Claude Code plugin reports it. All tasks of one Multica workspace share one floor, with the name of the workspace. Each agent shows the Multica agent name and the issue, for example "Reviewer · CHE-200". Its label is "Multica". The agent name needs plugin 0.5.1 or later. The desktop app updates its plugin automatically. If you installed the plugin from this repo, run `claude plugin marketplace update agent-office && claude plugin update agent-office@agent-office`. Then start a new task.
 - **Ollama** needs no setup. Each loaded model shows up on an Ollama floor: busy while it answers, idle while it waits, gone when Ollama unloads it. Ollama doesn't say which tool or project sent a prompt, so these agents can't ask for permission or show the chat.
