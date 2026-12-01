@@ -326,17 +326,21 @@ impl Store {
         Some(raw.into())
     }
 
+    /// No pruning here: the server's rescan prunes and tells every open page who left. Dropped here, they'd stay on the others.
     pub fn snapshot(&mut self) -> Value {
-        self.prune();
         // recentMax and now let a page tell how far back `recent` reaches, on its own clock.
         json!({ "sessions": self.sessions, "recent": self.recent, "recentMax": RECENT_MAX, "now": now_ms() })
     }
 
-    pub fn prune(&mut self) {
+    /// Returns the ids of the sessions it dropped, for the server to tell the pages.
+    pub fn prune(&mut self) -> Vec<String> {
         let now = now_ms();
         // Found in a log and never heard from: gone once the log goes quiet (it may have been a closed chat).
-        self.sessions.retain(|s| now.saturating_sub(s.last_event_at) <= if s.from_log { FOUND_WINDOW_MS } else { STALE_MS });
+        let quiet = |s: &Session| now.saturating_sub(s.last_event_at) > if s.from_log { FOUND_WINDOW_MS } else { STALE_MS };
+        let gone: Vec<String> = self.sessions.iter().filter(|s| quiet(s)).map(|s| s.id.clone()).collect();
+        self.sessions.retain(|s| !quiet(s));
         self.stopped_subs.retain(|_, at| now.saturating_sub(*at) <= LATE_HOOK_MS);
+        gone
     }
 
     /// Sessions and subagents currently waiting on the user.
@@ -1038,6 +1042,18 @@ mod tests {
         st.adopt(old);
         st.prune();
         assert!(st.sessions.is_empty());
+    }
+
+    #[test]
+    fn a_quiet_session_leaves_only_through_prune_which_names_it_never_quietly_in_a_snapshot() {
+        let mut st = Store::default();
+        st.ingest(&base(json!({ "hook_event_name": "UserPromptSubmit", "prompt": "Fix the queue" })), None, None);
+        st.ingest(&base(json!({ "hook_event_name": "UserPromptSubmit", "prompt": "Still going", "session_id": "s2" })), None, None);
+        st.sessions[0].last_event_at = now_ms() - STALE_MS - 1;
+        let ids = |st: &mut Store| st.snapshot()["sessions"].as_array().unwrap().iter().map(|s| s["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(ids(&mut st), ["s1", "s2"]);   // a page that connects now must not be the only one told
+        assert_eq!(st.prune(), ["s1"]);
+        assert_eq!(ids(&mut st), ["s2"]);
     }
 
     #[test]

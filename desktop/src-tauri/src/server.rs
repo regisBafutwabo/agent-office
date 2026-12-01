@@ -242,9 +242,7 @@ async fn rescan(st: &AppState) {
         for id in store.retire("ollama", &keep) {
             broadcast(st, json!({ "type": "event", "event": { "type": "SessionEnd", "sessionId": id, "at": store::now_ms(), "reason": "Ollama unloaded the model" } }));
         }
-        let before: Vec<String> = store.sessions.iter().map(|s| s.id.clone()).collect();
-        store.prune();
-        for id in before.iter().filter(|id| !store.sessions.iter().any(|s| &s.id == *id)) {
+        for id in store.prune() {
             broadcast(st, json!({ "type": "event", "event": { "type": "SessionEnd", "sessionId": id, "at": store::now_ms(), "reason": "No news for a while" } }));
         }
     }
