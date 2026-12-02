@@ -38,6 +38,20 @@ export function projectName(cwd) {
   return t3 ? t3[1] : path.basename(cwd || '') || 'session';
 }
 
+// Multica (multica.ai) runs each task in <root>/<workspace>-<12 hex>/<issue or "task">-<12 hex>/workdir, where the root
+// is multica_workspaces plus the profile it serves. Its tasks share their workspace's floor, and a task names its issue.
+// Returns { home, workspace, issue } or null. Matches desktop/src-tauri/src/store.rs multica_task.
+const MULTICA_TASK = /^(.*[\\/]multica_workspaces[^\\/]*[\\/]([^\\/]+)-[0-9a-f]{12})[\\/]([^\\/]+)-[0-9a-f]{12}[\\/]workdir[\\/]?$/;
+export function multicaTask(cwd) {
+  const m = MULTICA_TASK.exec(cwd || '');
+  return m ? { home: m[1], workspace: m[2], issue: /^[a-z][a-z0-9]*-[0-9]+$/i.test(m[3]) ? m[3].toUpperCase() : null } : null;
+}
+
+// The Multica agent's name and the issue, in place of the long system prompt Multica starts every task with.
+export function multicaTitle({ agent, issue }) {
+  return [agent, issue].filter(Boolean).join(' · ') || null;
+}
+
 export function entrypointLabel(raw) {
   if (!raw || raw === 'unknown') return 'unknown';
   if (/^t3[- ]?code$/i.test(raw)) return 't3-code';   // Claude's CLAUDE_CODE_ENTRYPOINT and Codex's originator ("T3 Code")
@@ -134,7 +148,7 @@ export class Store {
       const t = this.read(p.transcript_path);
       if (t) { if (t.title) s.transcriptTitle = t.title; if (t.messages.length && type !== 'UserPromptSubmit') s.messages = t.messages; if (t.context) s.context = t.context; }
     }
-    s.title = s.transcriptTitle || s.firstPrompt || null;
+    s.title = s.multica ? multicaTitle(s.multica) || s.transcriptTitle || 'Multica task' : s.transcriptTitle || s.firstPrompt || null;
     return JSON.stringify(s.messages || []) !== before;
   }
 
@@ -248,7 +262,8 @@ export class Store {
 
   // Returns the normalized event (or null if the payload is unusable).
   // projectDir is CLAUDE_PROJECT_DIR from the hook; it stays put when the session cds into a subfolder.
-  // origin: { app, term, tty, chat, t3Thread } from the hook scripts, used for "Open in …" and "Open chat".
+  // origin: { app, term, tty, chat, t3Thread } from the hook scripts, used for "Open in …" and "Open chat",
+  // and multicaAgent, the name of the Multica agent that runs the session.
   ingest(p, entrypoint, projectDir, agent = 'claude-code', origin = {}) {
     const type = p.hook_event_name, sid = p.session_id;
     if (!type || !sid) return null;
@@ -259,15 +274,18 @@ export class Store {
     if (!s) {
       const root = projectDir || p.cwd || '';
       if (isHelperDir(root)) return null;
-      const home = mainCheckout(root);
-      s = { id: sid, agent, cwd: root, home, project: projectName(home), entrypoint: entrypointLabel(entrypoint),
+      const task = multicaTask(root), home = task ? task.home : mainCheckout(root);
+      s = { id: sid, agent, cwd: root, home, project: task ? task.workspace : projectName(home), entrypoint: entrypointLabel(entrypoint),
             startedAt: now, lastEventAt: now, status: 'idle', activity: 'Session started', permissionMode: p.permission_mode || 'default',
-            subagents: {}, tool: null };
+            subagents: {}, tool: null, multica: task ? { agent: null, issue: task.issue } : null };
       this.sessions.set(sid, s);
     }
+    const multicaAgent = clip(origin.multicaAgent, 40);
+    if (multicaAgent) (s.multica ||= { agent: null, issue: null }).agent = multicaAgent;
     s.lastEventAt = now; s.fromLog = false; this.settled.delete(sid);
     if (p.permission_mode) s.permissionMode = p.permission_mode;
-    if (entrypoint && entrypoint !== 'unknown') s.entrypoint = entrypointLabel(entrypoint);
+    if (s.multica) s.entrypoint = 'multica';
+    else if (entrypoint && entrypoint !== 'unknown') s.entrypoint = entrypointLabel(entrypoint);
     if (origin.app) s.app = origin.app;
     if (origin.term) s.term = origin.term;
     if (validTty(origin.tty)) s.tty = origin.tty;
@@ -288,7 +306,11 @@ export class Store {
 
     switch (type) {
       case 'SessionStart': e.source = p.source; s.status = 'idle'; s.activity = p.source === 'resume' ? 'Session resumed' : 'Session started'; break;
-      case 'UserPromptSubmit': e.prompt = clip(p.prompt, 160); s.merged = false; s.status = 'thinking'; s.activity = e.prompt || 'New prompt'; break;
+      case 'UserPromptSubmit':
+        s.merged = false; s.status = 'thinking';
+        // Multica's prompt is its own long system prompt, not words a person typed: show that a task began instead.
+        if (s.multica) { e.message = 'New task'; s.activity = e.message; } else { e.prompt = clip(p.prompt, 160); s.activity = e.prompt || 'New prompt'; }
+        break;
       case 'PreToolUse':
         e.tool = p.tool_name; e.summary = summarizeTool(p.tool_name, p.tool_input, s.cwd);
         target.status = 'working'; target.activity = `${e.tool}${e.summary ? ' ' + e.summary : ''}`; target.tool = e.tool;

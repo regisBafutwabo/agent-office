@@ -1,7 +1,7 @@
 /* ---------- live mode: real Claude Code sessions from the bridge ---------- */
 const params = new URLSearchParams(location.search);
 const FAST = params.has('fast');                                   // shorter idle timers, handy when testing
-const ENTRY = { desktop:'Desktop app', terminal:'Terminal', sdk:'SDK', 't3-code':'T3 Code', unknown:'Claude Code' };
+const ENTRY = { desktop:'Desktop app', terminal:'Terminal', sdk:'SDK', 't3-code':'T3 Code', multica:'Multica', unknown:'Claude Code' };
 const AGENT_NAMES = { codex:'Codex', cursor:'Cursor', gemini:'Gemini CLI', copilot:'Copilot', factory:'Droid', qwen:'Qwen Code',
   goose:'Goose', kiro:'Kiro', windsurf:'Windsurf', cline:'Cline', opencode:'OpenCode', amp:'Amp', ollama:'Ollama', antigravity:'Antigravity' };
 // Apps the desktop app can bring forward (matches focus.rs / focus.js).

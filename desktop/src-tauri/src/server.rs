@@ -343,7 +343,10 @@ async fn ingest(st: &Shared, headers: &HeaderMap, query: &HashMap<String, String
     let root = header("x-agent-office-project").or(payload["cwd"].as_str()).unwrap_or("").to_string();
     let _ = tokio::task::spawn_blocking(move || store::learn_checkout(&root)).await;
     let mut store = st.store.lock().unwrap();
-    let origin = Origin { app: header("x-agent-office-app"), term: header("x-agent-office-term"), tty: header("x-agent-office-tty"), chat: header("x-agent-office-chat"), t3_thread: header("x-agent-office-t3-thread") };
+    // curl sends the Multica agent's name as UTF-8, which to_str() refuses; bridge/server.js reads it as UTF-8 too.
+    let multica_agent = headers.get("x-agent-office-multica-agent").map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned());
+    let origin = Origin { app: header("x-agent-office-app"), term: header("x-agent-office-term"), tty: header("x-agent-office-tty"), chat: header("x-agent-office-chat"), t3_thread: header("x-agent-office-t3-thread"),
+                          multica_agent: multica_agent.as_deref() };
     let event = store.ingest_from(&payload, header("x-agent-office-entrypoint"), header("x-agent-office-project"), &agent, origin);
     if let Some(e) = &event {
         (st.on_change)(&store, e);
@@ -854,6 +857,21 @@ mod tests {
             assert!(!body.contains(UI) && !body.contains(HOOK));
             let head = head.to_lowercase();
             assert!(head.contains("x-frame-options: deny") && head.contains("x-content-type-options: nosniff"), "{head}");
+        }).await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_multica_task_is_named_after_its_agent_even_outside_plain_ascii() {
+        let port = serve().await;
+        tokio::task::spawn_blocking(move || {
+            let workdir = "/tmp/multica_workspaces_test/shop-0123456789ab/che-200-67e3209151d1/workdir";
+            let ev = format!(r#"{{"hook_event_name":"SessionStart","session_id":"multica-1","cwd":"{workdir}"}}"#);
+            let headers = [("X-Agent-Office-Token", HOOK), ("Content-Type", "application/json"), ("X-Agent-Office-Entrypoint", "sdk-cli"),
+                           ("X-Agent-Office-Project", workdir), ("X-Agent-Office-Multica-Agent", "Réviseur")];
+            assert_eq!(request(port, "POST", "/hook", &headers, ev.as_bytes()).0, 204);
+            let state: Value = serde_json::from_str(&page(port, "GET", "/api/state", "").1).unwrap();
+            let s = state["sessions"].as_array().unwrap().iter().find(|s| s["id"] == "multica-1").unwrap().clone();
+            assert_eq!((&s["project"], &s["title"], &s["entrypoint"]), (&json!("shop"), &json!("Réviseur · CHE-200"), &json!("multica")));
         }).await.unwrap();
     }
 
