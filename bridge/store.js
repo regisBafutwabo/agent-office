@@ -138,17 +138,19 @@ export class Store {
     return JSON.stringify(s.messages || []) !== before;
   }
 
+  // No pruning here: the server's rescan prunes and tells every open page who left. Dropped here, they'd stay on the others.
   snapshot() {
-    this.prune();
     // recentMax and now let a page tell how far back `recent` reaches, on its own clock.
     return { sessions: [...this.sessions.values()].map(s => ({ ...s, subagents: Object.values(s.subagents) })), recent: this.recent.slice(), recentMax: RECENT_MAX, now: Date.now() };
   }
 
+  // Returns the ids of the sessions it dropped, for the server to tell the pages.
   prune() {
-    const now = Date.now();
+    const now = Date.now(), gone = [];
     // Found in a log and never heard from (fromLog): gone once the log goes quiet (it may have been a closed chat).
-    for (const [id, s] of this.sessions) if (now - s.lastEventAt > (s.fromLog ? FOUND_WINDOW_MS : STALE_MS)) { this.sessions.delete(id); this.transcriptChecks.delete(id); this.pendingTasks.delete(id); }
+    for (const [id, s] of this.sessions) if (now - s.lastEventAt > (s.fromLog ? FOUND_WINDOW_MS : STALE_MS)) { this.sessions.delete(id); this.transcriptChecks.delete(id); this.pendingTasks.delete(id); gone.push(id); }
     for (const [k, at] of this.stoppedSubs) if (now - at > LATE_HOOK_MS) this.stoppedSubs.delete(k);
+    return gone;
   }
 
   // A permission request answered from the office: the session (or subagent) stops waiting.

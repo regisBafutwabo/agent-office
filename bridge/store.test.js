@@ -297,6 +297,16 @@ test('ended chats stay gone and unheard ones leave when their log goes quiet', (
   assert.equal(st.sessions.size, 0);
 });
 
+test('a session gone quiet leaves only through prune, which names it, never quietly in a snapshot', () => {
+  const st = new Store(() => null);
+  st.ingest({ ...base, hook_event_name: 'UserPromptSubmit', prompt: 'Fix the queue' });
+  st.ingest({ ...base, session_id: 's2', hook_event_name: 'UserPromptSubmit', prompt: 'Still going' });
+  st.sessions.get('s1').lastEventAt = Date.now() - 7 * 60 * 60 * 1000;
+  assert.deepEqual(st.snapshot().sessions.map(s => s.id), ['s1', 's2']);   // a page that connects now must not be the only one told
+  assert.deepEqual(st.prune(), ['s1']);
+  assert.deepEqual(st.snapshot().sessions.map(s => s.id), ['s2']);
+});
+
 test('chats archived in the desktop app leave, but come back with their next hook', () => {
   const st = new Store();
   st.ingest({ ...base, hook_event_name: 'SessionStart' }); st.ingest({ ...base, session_id: 's2', hook_event_name: 'SessionStart' });
