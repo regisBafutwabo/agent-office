@@ -11,6 +11,7 @@ use crate::ollama;
 use crate::packs;
 use crate::setup;
 use crate::store::{self, Origin, Store};
+use crate::t3;
 use axum::{
     body::Bytes,
     extract::{ws::{Message, WebSocket, WebSocketUpgrade}, Path, Query, Request, State},
@@ -220,10 +221,13 @@ async fn watch_logs(st: AppState) {
 async fn rescan(st: &AppState) {
     {
         // Each chat's folder is looked up here too, before the store's lock: that read can wait on a macOS prompt.
-        let (found, models, archived) = tokio::task::spawn_blocking(|| {
+        // T3 Code threads are looked up for the sessions already here: a chat found in its log has none.
+        let threads = st.store.lock().unwrap().t3_threads();
+        let (found, models, archived, settled) = tokio::task::spawn_blocking(move || {
             let found = discover::scan_home(store::now_ms());
             for f in &found { store::learn_checkout(&f.cwd); }
-            (found, ollama_models(), discover::archived_home())
+            let settled = t3::state_file_home().map(|file| t3::threads_gone(&threads, &file)).unwrap_or_default();
+            (found, ollama_models(), discover::archived_home(), settled)
         }).await.unwrap_or_default();
         let mut store = st.store.lock().unwrap();
         let keep: Vec<String> = models.iter().map(|f| f.id.clone()).collect();
@@ -237,6 +241,9 @@ async fn rescan(st: &AppState) {
         }
         for id in store.drop_archived(&archived) {
             broadcast(st, json!({ "type": "event", "event": { "type": "SessionEnd", "sessionId": id, "at": store::now_ms(), "reason": "Archived in the Claude app" } }));
+        }
+        for id in store.drop_settled(&settled) {
+            broadcast(st, json!({ "type": "event", "event": { "type": "SessionEnd", "sessionId": id, "at": store::now_ms(), "reason": "Settled in T3 Code" } }));
         }
         // Models Ollama has loaded are agents too (ollama.rs); one walks out as soon as Ollama unloads it.
         for id in store.retire("ollama", &keep) {

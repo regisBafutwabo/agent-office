@@ -85,7 +85,7 @@ export function isMerge(tool, input = {}) {
 
 export class Store {
   constructor(read = readTranscript) { this.sessions = new Map(); this.recent = []; this.read = read; this.transcriptChecks = new Map(); this.pendingTasks = new Map();
-    this.ended = new Set(); this.codexIds = new Set(); this.stoppedSubs = new Map();
+    this.ended = new Set(); this.codexIds = new Set(); this.stoppedSubs = new Map(); this.settled = new Map();
     this.showCode = true; }   // off: edited lines are never kept or sent, only file names   // ended logs and imported hooks mustn't bring sessions back
 
   // Imported Claude hooks can report a Codex thread without the tool header. Only an exact
@@ -172,6 +172,15 @@ export class Store {
     return gone;
   }
 
+  // Sessions whose T3 Code thread you settled, archived or deleted (t3.js threadsGone: thread → when) leave now: T3 Code
+  // sends no SessionEnd. Only when that came after the session's last news, so an agent that works on in a thread you
+  // put away earlier stays. Its log can't bring it back until it writes again; its next hook can. Returns their ids.
+  dropSettled(goneAt) {
+    const gone = [...this.sessions.values()].filter(s => goneAt.get(s.t3Thread) > s.lastEventAt);
+    for (const s of gone) { this.settled.set(s.id, goneAt.get(s.t3Thread)); this.sessions.delete(s.id); this.transcriptChecks.delete(s.id); this.pendingTasks.delete(s.id); }
+    return gone.map(s => s.id);
+  }
+
   // A hook-driven session the log can still correct, since a hook never reports these:
   // where it runs (Codex hooks don't say, its log does), and a turn that ended without a Stop hook (a failed run).
   // Only a log written after the last hook can end a turn, so an earlier turn's end never cuts a new one short.
@@ -189,7 +198,7 @@ export class Store {
   adopt(f) {
     if (f.agent === 'claude-code' && this.codexIds.has(f.id)) return null;
     const replacesSessionId = !isHelperDir(f.cwd) ? this.claimCodex(f.agent, f.id) : null;
-    if (this.ended.has(f.id)) return null;
+    if (this.ended.has(f.id) || f.at <= (this.settled.get(f.id) ?? -Infinity)) return null;
     let s = this.sessions.get(f.id), isNew = !s;
     if (s && !s.fromLog && !this.correctFromLog(s, f)) return null;
     if (isNew && isHelperDir(f.cwd)) return null;
@@ -256,7 +265,7 @@ export class Store {
             subagents: {}, tool: null };
       this.sessions.set(sid, s);
     }
-    s.lastEventAt = now; s.fromLog = false;
+    s.lastEventAt = now; s.fromLog = false; this.settled.delete(sid);
     if (p.permission_mode) s.permissionMode = p.permission_mode;
     if (entrypoint && entrypoint !== 'unknown') s.entrypoint = entrypointLabel(entrypoint);
     if (origin.app) s.app = origin.app;
