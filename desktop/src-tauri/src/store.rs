@@ -345,6 +345,8 @@ pub struct Store {
     ended: HashSet<String>,
     /// Thread ids confirmed as Codex by its adapter or log discovery.
     codex_ids: HashSet<String>,
+    /// Sessions sent home because you settled their T3 Code thread → when you did (see drop_settled).
+    settled: HashMap<String, u64>,
     /// (session id, agent id) → when that subagent reported SubagentStop.
     stopped_subs: HashMap<(String, String), u64>,
     /// "Show code" turned off in Customize: edited lines are never kept or sent, only file names.
@@ -375,17 +377,21 @@ impl Store {
         Some(raw.into())
     }
 
+    /// No pruning here: the server's rescan prunes and tells every open page who left. Dropped here, they'd stay on the others.
     pub fn snapshot(&mut self) -> Value {
-        self.prune();
         // recentMax and now let a page tell how far back `recent` reaches, on its own clock.
         json!({ "sessions": self.sessions, "recent": self.recent, "recentMax": RECENT_MAX, "now": now_ms() })
     }
 
-    pub fn prune(&mut self) {
+    /// Returns the ids of the sessions it dropped, for the server to tell the pages.
+    pub fn prune(&mut self) -> Vec<String> {
         let now = now_ms();
         // Found in a log and never heard from: gone once the log goes quiet (it may have been a closed chat).
-        self.sessions.retain(|s| now.saturating_sub(s.last_event_at) <= if s.from_log { FOUND_WINDOW_MS } else { STALE_MS });
+        let quiet = |s: &Session| now.saturating_sub(s.last_event_at) > if s.from_log { FOUND_WINDOW_MS } else { STALE_MS };
+        let gone: Vec<String> = self.sessions.iter().filter(|s| quiet(s)).map(|s| s.id.clone()).collect();
+        self.sessions.retain(|s| !quiet(s));
         self.stopped_subs.retain(|_, at| now.saturating_sub(*at) <= LATE_HOOK_MS);
+        gone
     }
 
     /// Sessions and subagents currently waiting on the user.
@@ -435,6 +441,22 @@ impl Store {
         gone
     }
 
+    /// The T3 Code threads of the sessions in the office, for t3::threads_gone.
+    pub fn t3_threads(&self) -> Vec<String> {
+        self.sessions.iter().filter_map(|s| s.t3_thread.clone()).collect()
+    }
+
+    /// Sessions whose T3 Code thread you settled, archived or deleted (t3::threads_gone: thread → when) leave now: T3 Code
+    /// sends no SessionEnd. Only when that came after the session's last news, so an agent that works on in a thread you
+    /// put away earlier stays. Its log can't bring it back until it writes again; its next hook can. Returns their ids.
+    pub fn drop_settled(&mut self, gone_at: &HashMap<String, u64>) -> Vec<String> {
+        let at = |s: &Session| s.t3_thread.as_ref().and_then(|t| gone_at.get(t)).copied().filter(|at| *at > s.last_event_at);
+        let gone: Vec<(String, u64)> = self.sessions.iter().filter_map(|s| at(s).map(|at| (s.id.clone(), at))).collect();
+        self.sessions.retain(|s| at(s).is_none());
+        self.settled.extend(gone.iter().cloned());
+        gone.into_iter().map(|(id, _)| id).collect()
+    }
+
     /// A chat found in its log (discover.rs): add it, or refresh it while no hook has reported on it.
     /// Subagents a found chat's logs show at work (discover::running_subs) that no hook told us about walk in, and
     /// leave once the logs say they finished. Returns the events to pass on.
@@ -459,7 +481,7 @@ impl Store {
     pub fn adopt(&mut self, f: Found) -> Option<Value> {
         if f.agent == "claude-code" && self.codex_ids.contains(&f.id) { return None; }
         let replaces = if !is_helper_dir(&f.cwd) { self.claim_codex(&f.agent, &f.id) } else { None };
-        if self.ended.contains(&f.id) {
+        if self.ended.contains(&f.id) || self.settled.get(&f.id).is_some_and(|at| f.at <= *at) {
             return None;
         }
         let (idx, new) = match self.sessions.iter().position(|s| s.id == f.id) {
@@ -573,6 +595,7 @@ impl Store {
             let s = &mut self.sessions[idx];
             s.last_event_at = now;
             s.from_log = false;
+            self.settled.remove(&s.id);
             if !pm.is_empty() {
                 s.permission_mode = pm.into();
             }
@@ -1057,6 +1080,32 @@ mod tests {
     }
 
     #[test]
+    fn a_settled_t3_code_thread_sends_its_agent_home_and_its_log_cant_bring_it_back_until_it_writes_again() {
+        fn untitled(_: &str) -> Option<Transcript> { None }
+        let mut st = Store { read: Some(untitled), ..Store::default() };
+        let hook = |st: &mut Store, sid: &str, thread: Option<&str>, kind: &str| {
+            st.ingest_from(&base(json!({ "session_id": sid, "hook_event_name": kind })), Some("t3-code"), None, "claude-code", Origin { t3_thread: thread, ..Origin::default() });
+        };
+        hook(&mut st, "s1", Some("aaaaaaaa-0000-4000-8000-000000000001"), "Stop");
+        hook(&mut st, "s2", Some("thread:delegated-task:x"), "Stop");
+        hook(&mut st, "s3", Some("aaaaaaaa-0000-4000-8000-000000000003"), "Stop");
+        hook(&mut st, "s4", None, "Stop");
+        let last = st.sessions[0].last_event_at;
+        let gone: HashMap<String, u64> = [("aaaaaaaa-0000-4000-8000-000000000001", last + 1000), ("thread:delegated-task:x", last + 1000),
+            ("aaaaaaaa-0000-4000-8000-000000000003", last - 1000)]   // settled before its last news: it works on
+            .into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+        assert_eq!(st.t3_threads().len(), 3);
+        assert_eq!(st.drop_settled(&gone), ["s1", "s2"]);
+        assert_eq!(st.sessions.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["s3", "s4"]);
+        assert!(st.drop_settled(&gone).is_empty());
+        let log = |at: u64| Found { at, entrypoint: Some("t3-code".into()), ..found("s1", "done") };
+        assert!(st.adopt(log(last + 500)).is_none());                       // the log it left behind
+        assert_eq!(st.adopt(log(last + 2000)).unwrap()["type"], "SessionFound");   // it wrote again after you settled
+        hook(&mut st, "s2", Some("thread:delegated-task:x"), "UserPromptSubmit");   // unsettled and picked up again
+        assert!(st.sessions.iter().any(|s| s.id == "s2"));
+    }
+
+    #[test]
     fn names_a_session_after_its_chat_title_or_first_prompt() {
         fn untitled(_: &str) -> Option<Transcript> { None }
         fn titled(_: &str) -> Option<Transcript> { Some(Transcript { title: Some("Fix cart total rounding".into()), messages: vec![], context: None }) }
@@ -1146,6 +1195,18 @@ mod tests {
         st.adopt(old);
         st.prune();
         assert!(st.sessions.is_empty());
+    }
+
+    #[test]
+    fn a_quiet_session_leaves_only_through_prune_which_names_it_never_quietly_in_a_snapshot() {
+        let mut st = Store::default();
+        st.ingest(&base(json!({ "hook_event_name": "UserPromptSubmit", "prompt": "Fix the queue" })), None, None);
+        st.ingest(&base(json!({ "hook_event_name": "UserPromptSubmit", "prompt": "Still going", "session_id": "s2" })), None, None);
+        st.sessions[0].last_event_at = now_ms() - STALE_MS - 1;
+        let ids = |st: &mut Store| st.snapshot()["sessions"].as_array().unwrap().iter().map(|s| s["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(ids(&mut st), ["s1", "s2"]);   // a page that connects now must not be the only one told
+        assert_eq!(st.prune(), ["s1"]);
+        assert_eq!(ids(&mut st), ["s2"]);
     }
 
     #[test]

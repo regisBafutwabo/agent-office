@@ -16,6 +16,7 @@ import { listPacks, packFile, packsFolder, openPacksFolder, PACK_HEADERS } from 
 import { changes, fileDiff, rootOf } from './changes.js';
 import { credentials, dataDir, same, hostOk, originOk, bearer, hookToken, wsToken, redeemLoginCode, WS_PROTOCOL } from './auth.js';
 import { outdatedPlugin } from './upgrade.js';
+import { threadsGone } from './t3.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const WEB = path.join(ROOT, 'web');
@@ -250,9 +251,10 @@ setImmediate(() => rescan());
 function rescan() {
   for (const f of scan()) { const e = store.adopt(f); for (const x of [e, ...store.adoptSubs(f)]) if (x) broadcast({ type: 'event', event: x }); }
   for (const id of store.dropArchived(archivedChats())) broadcast({ type: 'event', event: { type: 'SessionEnd', sessionId: id, at: Date.now(), reason: 'Archived in the Claude app' } });
+  const threads = [...store.sessions.values()].map(s => s.t3Thread).filter(Boolean);
+  for (const id of store.dropSettled(threadsGone(threads))) broadcast({ type: 'event', event: { type: 'SessionEnd', sessionId: id, at: Date.now(), reason: 'Settled in T3 Code' } });
   syncOllama();
-  const before = [...store.sessions.keys()]; store.prune();
-  for (const id of before) if (!store.sessions.has(id)) broadcast({ type: 'event', event: { type: 'SessionEnd', sessionId: id, at: Date.now(), reason: 'No news for a while' } });
+  for (const id of store.prune()) broadcast({ type: 'event', event: { type: 'SessionEnd', sessionId: id, at: Date.now(), reason: 'No news for a while' } });
 }
 // AGENT_OFFICE_SCAN_MS only exists so browser tests can keep this timer out of their way.
 setInterval(rescan, Number(process.env.AGENT_OFFICE_SCAN_MS) || 10_000).unref();
