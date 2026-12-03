@@ -324,10 +324,14 @@ function renderLift() {
   const up = roofAgents();
   const html = `<button class="lift-btn bld${viewMode === 'building' ? ' on' : ''}" data-floor="building"><span class="fl-num">${BUILDING_ICON}</span><span class="fl-name">Whole building</span></button>`
     + `<button class="lift-btn roof${viewMode === 'roof' ? ' on' : ''}" data-floor="roof"><span class="fl-num${isParty() ? ' party' : ''}">${ROOF_ICON}</span><span class="fl-name">${isParty() ? 'Rooftop party' : 'Rooftop terrace'}</span><span class="fl-count">${up.length || ''}</span></button>` + rows;
-  if (html !== el._html) { el.innerHTML = html; el._html = html; liftToCurrent(); }
-  const cur = viewMode === 'building' ? `<span class="fl-num">${BUILDING_ICON}</span>Whole building`
-    : viewMode === 'roof' ? `<span class="fl-num${isParty() ? ' party' : ''}">${ROOF_ICON}</span>Rooftop` : `${floorBadge(curFloor, false)}${esc(curFloor.name)}`;
+  if (html !== el._html) { el.innerHTML = html; el._html = html; liftToCurrent(); uiDirty = true; }
+  const place = viewMode === 'building' ? 'Whole building' : viewMode === 'roof' ? 'Rooftop' : curFloor.name;
+  const badge = viewMode === 'building' ? `<span class="fl-num">${BUILDING_ICON}</span>`
+    : viewMode === 'roof' ? `<span class="fl-num${isParty() ? ' party' : ''}">${ROOF_ICON}</span>` : floorBadge(curFloor, false);
+  const cur = badge + esc(place);
   const ce = $('#lift-current'); if (ce._html !== cur) { ce.innerHTML = cur; ce._html = cur; }
+  const re = $('#roster-location');
+  if (re.textContent !== place) { re.textContent = place; re.title = place; }
   updateMusicBtn();
 }
 
