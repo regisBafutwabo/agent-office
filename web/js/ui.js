@@ -145,7 +145,8 @@ function rosterHtml(mains) {
   return floors.slice().reverse().map(f => {
     const ms = list.filter(m => m.floor === f); if (!ms.length) return '';
     const active = ms.filter(m => m.busy).length;
-    return `<button class="floor-row${f === curFloor ? ' on' : ''}" data-floor="${f.i}"><b>${esc(f.name)}</b>${floorNews(f)}<span class="fl-meta">${active ? `${active} active · ` : ''}Floor ${floorNum(f)}</span></button>`
+    const current = f === curFloor && onFloor() ? ' aria-current="location"' : '';
+    return `<button class="floor-row" data-floor="${f.i}"${current}><b>${esc(f.name)}</b>${floorNews(f)}<span class="fl-meta">${active ? `${active} active · ` : ''}Floor ${floorNum(f)}</span></button>`
       + ms.map(familyRows).join('');
   }).join('');
 }

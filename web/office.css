@@ -137,6 +137,7 @@ button{font:inherit;color:inherit}
 .floor-row:first-child{padding-top:4px}
 .floor-row b{font-weight:600;color:var(--ink-2)}
 .floor-row:hover b{color:var(--ink)}
+.floor-row[aria-current="location"] b{color:var(--accent)}
 .fl-meta{margin-left:auto;font-variant-numeric:tabular-nums}
 .agent-row{display:grid;grid-template-columns:28px minmax(0,1fr) auto;align-items:center;gap:10px;width:100%;min-height:52px;text-align:left;border:0;background:transparent;border-radius:var(--r-md);padding:8px;cursor:pointer;position:relative}
 .agent-row:hover{background:var(--panel-2)}
@@ -413,6 +414,8 @@ body.live .speed-top, body.live .demo-only{display:none}
 .need-age{font:500 var(--fs-caption)/1 var(--font-b);color:var(--muted);font-variant-numeric:tabular-nums;flex:none}
 .need-acts{display:flex;gap:var(--sp-1);flex:none}
 @keyframes pulse{50%{opacity:.35}}
+.roster-location{position:sticky;top:0;z-index:1;display:flex;align-items:baseline;gap:var(--sp-2);margin-bottom:var(--sp-2);padding:var(--sp-1) var(--sp-2);border-radius:var(--r-sm);background:var(--panel-2);color:var(--muted);font-size:var(--fs-body)}
+.roster-location b{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink);font-weight:600}
 .roster-bar{display:flex;align-items:center;gap:var(--sp-2);margin:2px 0 6px}
 .roster-group{margin:0;align-self:flex-start}
 .attn-btn{margin-left:auto;gap:var(--sp-1)}

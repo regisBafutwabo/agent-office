@@ -1,5 +1,31 @@
 import { test, expect, open, row } from './office.mjs';
 
+test('the Agents rail shows the current project in either grouping', async ({ page, office }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  for (const project of ['e2e-alpha', 'e2e-beta']) {
+    await office.hook({ hook_event_name: 'UserPromptSubmit', session_id: project, cwd: `/tmp/${project}`, prompt: `Work on ${project}` });
+  }
+  await open(page, office);
+  const viewing = page.locator('#roster-location');
+  const current = page.locator('#roster [aria-current="location"]');
+  const floors = page.locator('#lift-list');
+  await page.locator('#roster').getByRole('button', { name: /^e2e-beta / }).click();
+  await expect(viewing).toHaveText('e2e-beta');
+  await expect(current).toContainText('e2e-beta');
+
+  await page.getByRole('button', { name: 'By tool' }).click();
+  await floors.getByRole('button', { name: /Floor \d+, e2e-alpha/ }).click();
+  await expect(viewing).toHaveText('e2e-alpha');
+
+  await page.getByRole('button', { name: 'By project' }).click();
+  await expect(current).toContainText('e2e-alpha');
+  await floors.getByRole('button', { name: 'Rooftop terrace' }).click();
+  await expect(viewing).toHaveText('Rooftop');
+  await expect(current).toHaveCount(0);
+  await floors.getByRole('button', { name: 'Whole building' }).click();
+  await expect(viewing).toHaveText('Whole building');
+});
+
 test('2D HUD overlays stay scannable with 11 agents across 4 repos', async ({ page, office }) => {
   const repos = ['/tmp/e2e-alpha', '/tmp/e2e-beta', '/tmp/e2e-gamma', '/tmp/e2e-delta'];
   for (let i = 0; i < 11; i++) {
