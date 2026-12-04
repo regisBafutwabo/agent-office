@@ -158,40 +158,42 @@
       <span class="pill" id="d-pill"></span>
       <button class="icon-btn sm" id="d-close" aria-label="Close agent details"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     </div>
-    <p class="d-activity" id="d-activity"></p>
-    <div class="d-alert" id="d-alert" hidden></div>
-    <div class="d-ctx" id="d-ctx" hidden title="How much of its context window this chat fills. Near the top, Claude Code compacts it and the details get summarized."><span>Memory</span><span class="bar"><i id="d-ctx-bar"></i></span><small id="d-ctx-text"></small></div>
-    <div class="d-chg" id="d-chg" hidden>
-      <div class="chg-top"><b id="chg-n"></b><span><span id="chg-what"></span><small id="chg-since"></small></span><button class="btn sm" id="chg-open">Review</button></div>
-      <div class="chg-edit" id="chg-edit" hidden><header id="chg-edit-head"></header><div class="code" id="chg-edit-code" hidden></div></div>
-      <div class="chg-warn" id="chg-warn" hidden></div>
-    </div>
-    <details class="d-mem" id="d-mem" hidden><summary id="d-mem-sum"></summary><ol id="d-mem-list"></ol></details>
-    <div class="perm" id="d-perm" hidden>
-      <div class="perm-head">Wants to run <b id="d-perm-tool"></b></div>
-      <code id="d-perm-cmd"></code>
-      <div class="perm-actions">
-        <button class="btn primary" id="d-allow">Allow</button>
-        <button class="btn" id="d-deny">Deny</button>
-        <button class="btn ghost" id="d-defer" hidden>Answer in Claude Code</button>
-        <small id="d-perm-timer"></small>
+    <div class="d-body">
+      <p class="d-activity" id="d-activity"></p>
+      <div class="d-alert" id="d-alert" hidden></div>
+      <div class="d-ctx" id="d-ctx" hidden title="How much of its context window this chat fills. Near the top, Claude Code compacts it and the details get summarized."><span>Memory</span><span class="bar"><i id="d-ctx-bar"></i></span><small id="d-ctx-text"></small></div>
+      <div class="d-chg" id="d-chg" hidden>
+        <div class="chg-top"><b id="chg-n"></b><span><span id="chg-what"></span><small id="chg-since"></small></span><button class="btn sm" id="chg-open">Review</button></div>
+        <div class="chg-edit" id="chg-edit" hidden><header id="chg-edit-head"></header><div class="code" id="chg-edit-code" hidden></div></div>
+        <div class="chg-warn" id="chg-warn" hidden></div>
       </div>
-    </div>
-    <p class="d-note" id="d-note" hidden></p>
-    <div class="seg d-tabs" role="tablist" aria-label="Agent details">
-      <button role="tab" id="d-tab-chat" data-tab="chat" aria-controls="d-chat">Chat</button>
-      <button role="tab" id="d-tab-activity" data-tab="activity" aria-controls="d-log">Activity</button>
-    </div>
-    <ol class="chat" id="d-chat" role="tabpanel" aria-labelledby="d-tab-chat"></ol>
-    <ol class="log" id="d-log" role="tabpanel" aria-labelledby="d-tab-activity"></ol>
-    <form class="d-form" id="d-form">
-      <input type="text" id="d-prompt" autocomplete="off" placeholder="Give this agent a task">
-      <button class="btn primary" type="submit">Send</button>
-    </form>
-    <div class="d-actions">
-      <button class="btn primary" id="d-open" hidden>Open in app</button>
-      <button class="btn ghost sm" id="d-follow" aria-pressed="false">Follow</button>
-      <button class="btn ghost sm" id="d-spawn">Spawn a subagent</button>
+      <details class="d-mem" id="d-mem" hidden><summary id="d-mem-sum"></summary><ol id="d-mem-list"></ol></details>
+      <div class="perm" id="d-perm" hidden>
+        <div class="perm-head">Wants to run <b id="d-perm-tool"></b></div>
+        <code id="d-perm-cmd"></code>
+        <div class="perm-actions">
+          <button class="btn primary" id="d-allow">Allow</button>
+          <button class="btn" id="d-deny">Deny</button>
+          <button class="btn ghost" id="d-defer" hidden>Answer in Claude Code</button>
+          <small id="d-perm-timer"></small>
+        </div>
+      </div>
+      <p class="d-note" id="d-note" hidden></p>
+      <div class="seg d-tabs" role="tablist" aria-label="Agent details">
+        <button role="tab" id="d-tab-chat" data-tab="chat" aria-controls="d-chat">Chat</button>
+        <button role="tab" id="d-tab-activity" data-tab="activity" aria-controls="d-log">Activity</button>
+      </div>
+      <ol class="chat" id="d-chat" role="tabpanel" aria-labelledby="d-tab-chat"></ol>
+      <ol class="log" id="d-log" role="tabpanel" aria-labelledby="d-tab-activity"></ol>
+      <form class="d-form" id="d-form">
+        <input type="text" id="d-prompt" autocomplete="off" placeholder="Give this agent a task">
+        <button class="btn primary" type="submit">Send</button>
+      </form>
+      <div class="d-actions">
+        <button class="btn primary" id="d-open" hidden>Open in app</button>
+        <button class="btn ghost sm" id="d-follow" aria-pressed="false">Follow</button>
+        <button class="btn ghost sm" id="d-spawn">Spawn a subagent</button>
+      </div>
     </div>
   </section>
 
