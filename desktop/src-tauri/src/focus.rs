@@ -23,6 +23,7 @@ pub const APPS: &[(&str, &str)] = &[
     ("com.openai.codex", "Codex"),
     ("com.openai.chat", "ChatGPT"),
     ("com.t3tools.t3code", "T3 Code"),
+    ("com.learnharness.LearnHarness", "LearnHarness"),
 ];
 /// Editors that can open the project folder, which focuses that project's window (where its agent chat is).
 const EDITORS: &[&str] = &["com.todesktop.230313mzl4w4u92", "com.microsoft.VSCode", "com.exafunction.windsurf", "dev.zed.Zed"];

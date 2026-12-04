@@ -44,7 +44,7 @@ Building from source, other platforms and troubleshooting are in **[INSTALL.md](
 
 **Make it yours**
 
-- **Day, night and cities:** the light follows your clock, over Seoul, San Francisco or a generic city, with drifting clouds, blinking roof lights and the odd helicopter. [More](docs/features.md#day-night-and-cities)
+- **Day, night and cities:** the light follows your clock, over Seoul, San Francisco or a generic city, with drifting clouds and blinking roof lights. [More](docs/features.md#day-night-and-cities)
 - **Rooftop DJ:** after dark the rooftop parties, to your Spotify or Apple Music if you like. [More](docs/features.md#rooftop-dj)
 - **Model packs:** replace furniture or agents with your own glTF models. [More](docs/features.md#model-packs)
 - **Wall mode:** a full-screen status board for a spare monitor. [More](docs/features.md#everything-that-needs-you)

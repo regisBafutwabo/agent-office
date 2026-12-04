@@ -10,6 +10,7 @@ export const APPS = {
   'net.kovidgoyal.kitty': 'kitty', 'com.github.wez.wezterm': 'WezTerm', 'org.alacritty': 'Alacritty',
   'com.todesktop.230313mzl4w4u92': 'Cursor', 'com.microsoft.VSCode': 'VS Code', 'com.exafunction.windsurf': 'Windsurf', 'dev.zed.Zed': 'Zed',
   'com.anthropic.claudefordesktop': 'Claude', 'com.openai.codex': 'Codex', 'com.openai.chat': 'ChatGPT', 'com.t3tools.t3code': 'T3 Code',
+  'com.learnharness.LearnHarness': 'LearnHarness',
 };
 // T3 Code runs Claude, Codex and Cursor for you; its sessions open their thread in T3 Code, not those tools' own apps.
 const T3_CODE = 'com.t3tools.t3code';
