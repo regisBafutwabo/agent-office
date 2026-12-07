@@ -457,11 +457,11 @@ function buildCustomize() {
         <label class="field">Works at <select id="pref-${a.id}" data-field="pref">${Object.entries(PREFS).map(([k, v]) => `<option value="${k}"${k === a.pref ? ' selected' : ''}>${v}</option>`).join('')}</select></label>
         <p class="field-hint">Takes effect from its next task.</p>
         <span class="lbl">Body</span>${seg(a, 'body', BODIES)}
-        ${uiPrefs.crew === 'pets' ? `<span class="lbl">Animal</span>${seg(a, 'species', ANIMALS)}` : `<span class="lbl">Face</span>${seg(a, 'face', FACE_STYLES)}`}
+        ${uiPrefs.crew === 'pets' ? `<span class="lbl">Animal</span>${seg(a, 'species', ANIMALS)}` : uiPrefs.crew === 'helpers' ? '' : `<span class="lbl">Face</span>${seg(a, 'face', FACE_STYLES)}`}
         <span class="lbl">Color</span>${sw(a, 'color', 'Color', PALETTE, a.color)}
         <span class="lbl">Trim</span>${sw(a, 'trim', 'Trim', TRIM_COLORS, a.look.trim)}
         <span class="lbl">Accessory color</span>${sw(a, 'accent', 'Accessory color', ACCENT_COLORS, a.look.accent)}
-        <span class="lbl">Accessories</span><div class="acc-chips">${Object.entries(ACCESSORIES).map(([k, v]) => `<button type="button" data-look="accessories" data-v="${k}" aria-pressed="${a.look.accessories.includes(k)}">${v}</button>`).join('')}</div>
+        <span class="lbl">Accessories</span><div class="acc-chips">${Object.entries(ACCESSORIES).filter(([k]) => uiPrefs.crew !== 'helpers' || HELPER_GEAR.includes(k)).map(([k, v]) => `<button type="button" data-look="accessories" data-v="${k}" aria-pressed="${a.look.accessories.includes(k)}">${v}</button>`).join('')}</div>
         <div class="cust-actions"><button type="button" class="btn sm" data-act="random">Randomize look</button><button type="button" class="btn sm" data-act="tune">Play done tune</button></div>
       </div></details>`).join('');
 }

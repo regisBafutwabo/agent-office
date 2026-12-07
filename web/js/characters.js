@@ -19,6 +19,9 @@ const FACE_COLORS = { thinking: '#C8BFFF', working: '#8BE9F5', waiting: '#FFC867
 const TOOL_ACCESSORY = { cursor: 'headphones', codex: 'cap', gemini: 'antenna', copilot: 'glasses', factory: 'backpack', qwen: 'beanie',
   goose: 'scarf', kiro: 'antenna', windsurf: 'headphones', cline: 'glasses', opencode: 'cap', amp: 'antenna', ollama: 'mug', antigravity: 'glasses' };
 const LEG = .3;                                  // hip height when standing
+// Helpers: a short capsule that is body and head at once, with one big round eye. The body picker still picks its build.
+const HELPER_BODIES = { round: { R: .44, h: .96, pill: true }, tall: { R: .38, h: 1.08, pill: true }, compact: { R: .48, h: .96, pill: true } };
+const HELPER_GEAR = ['headphones', 'backpack', 'mug'];   // the accessories that fit a capsule with no neck or face plate
 const ANIMALS = { bear: {label:'Bear', fur:'#A57A55', muzzle:'#E5C7A1'}, cat: {label:'Cat', fur:'#DDA66C', muzzle:'#FFE8C8'}, rabbit: {label:'Rabbit', fur:'#C3BBC9', muzzle:'#F7EBEE'}, maltese: {label:'Maltese', fur:'#FFF9EF', muzzle:'#FFFFFF'}, raccoon: {label:'Raccoon', fur:'#9296A2', muzzle:'#E7E5E1'}, duck: {label:'Duck', fur:'#F6DE83', muzzle:'#E9A044'} };
 const petSpecies = a => Object.hasOwn(ANIMALS, a.look.species) ? a.look.species : a.parent ? petSpecies(a.parent) : Object.keys(ANIMALS)[seedHash(a.cwd || a.name) % 6];
 const JOINT = M('#2A3035', { roughness: .5 });
@@ -85,6 +88,7 @@ function laptopAt(a, sp) {
   return { y, z, type: armReach(a.shoulder.sx, a.shoulder.sy, -.2, y + .07, z - .1) };
 }
 function bodyRadius(S, t) {                      // rounded bottom, gentle taper, rounded shoulders
+  if (S.pill) { const y = t * S.h, e = Math.max(0, S.R - y, y - (S.h - S.R)) / S.R; return S.R * Math.sqrt(Math.max(0, 1 - e * e)); }   // a capsule: round at both ends
   const bottom = Math.sqrt(Math.max(0, 1 - Math.pow(1 - Math.min(t / .22, 1), 2)));
   const top = 1 - (1 - S.taper) * Math.pow(Math.max(0, (t - .35) / .65), 1.6);
   const cap = t > .88 ? Math.sqrt(Math.max(0, 1 - Math.pow((t - .88) / .12, 2))) : 1;
@@ -120,7 +124,8 @@ function buildRig(a) {
     a.rig.traverse(o => { if (o.geometry) o.geometry.dispose(); if (o.material && !shared.has(o.material)) owned.add(o.material); });
     owned.forEach(m => m.dispose());
   }
-  const S = BODIES[L.body] || BODIES.round, rig = a.rig = new THREE.Group(); a.g.add(rig);
+  const helper = a.helper = uiPrefs.crew === 'helpers';
+  const S = (helper ? HELPER_BODIES : BODIES)[L.body] || (helper ? HELPER_BODIES : BODIES).round, rig = a.rig = new THREE.Group(); a.g.add(rig);
   const animal = uiPrefs.crew === 'pets' ? ANIMALS[petSpecies(a)] : null;
   if (animal) L.species = petSpecies(a);
   const fur = animal ? M(animal.fur, { roughness: .95 }) : null;
@@ -128,40 +133,46 @@ function buildRig(a) {
   if (L.intern) rig.scale.setScalar(.9);
   const mBody = M(L.color, { roughness: .5 }), mTrim = M(L.trim, { roughness: .45 }), mAcc = M(L.accent, { roughness: .75 });
   const pelvis = a.pivot = new THREE.Group(); pelvis.position.y = a.pelvisY; rig.add(pelvis);
-  const pts = []; for (let i = 0; i <= 24; i++) { const t = i / 24; pts.push(new THREE.Vector2(Math.max(bodyRadius(S, t), .001), t * S.h)); }
+  // A helper's lathe stops where its round top begins: the top is a sphere in the head, so the head turns without a seam.
+  const top = helper ? (S.h - S.R) / S.h : 1;
+  const pts = []; for (let i = 0; i <= 24; i++) { const t = top * i / 24; pts.push(new THREE.Vector2(Math.max(bodyRadius(S, t), .001), t * S.h)); }
   part(new THREE.LatheGeometry(pts, 32), mBody, pelvis);
-  // status light on the chest
-  const zc = bodyRadius(S, .55);
-  const badge = part(new THREE.CylinderGeometry(.085, .085, .03, 20), mTrim, pelvis, 0, S.h * .55, zc - .005); badge.rotation.x = Math.PI / 2;
   a.lightMat = new THREE.MeshBasicMaterial({ color: STATUS[a.state].hex });
-  const light = part(new THREE.CylinderGeometry(.05, .05, .034, 16), a.lightMat, pelvis, 0, S.h * .55, zc + .002, false); light.rotation.x = Math.PI / 2;
+  if (helper) buildHelperBelt(a, S, mTrim, mAcc);   // its status light is the belt buckle
+  else {
+    // status light on the chest
+    const zc = bodyRadius(S, .55);
+    const badge = part(new THREE.CylinderGeometry(.085, .085, .03, 20), mTrim, pelvis, 0, S.h * .55, zc - .005); badge.rotation.x = Math.PI / 2;
+    const light = part(new THREE.CylinderGeometry(.05, .05, .034, 16), a.lightMat, pelvis, 0, S.h * .55, zc + .002, false); light.rotation.x = Math.PI / 2;
+  }
   // legs
   a.hips = [-1, 1].map(s => { const hip = new THREE.Group(); hip.position.set(s * S.R * .42, .06, 0); pelvis.add(hip);
-    part(new THREE.CylinderGeometry(.075, .068, LEG - .06, 12), fur || JOINT, hip, 0, -(LEG - .06) / 2);
-    const foot = part(new THREE.SphereGeometry(animal ? .12 : .095, 14, 10), fur || mTrim, hip, 0, -LEG + .07, .04); foot.scale.set(1, .6, 1.45); return hip; });
+    part(new THREE.CylinderGeometry(helper ? .09 : .075, helper ? .085 : .068, LEG - .06, 12), fur || JOINT, hip, 0, -(LEG - .06) / 2);
+    const foot = part(new THREE.SphereGeometry(animal || helper ? .12 : .095, 14, 10), fur || (helper ? JOINT : mTrim), hip, 0, -LEG + .07, .04); foot.scale.set(1, .6, 1.45); return hip; });   // helpers stand in stubby boots
   // arms (office code drives armL/armR)
-  const sx = bodyRadius(S, .72) + .045;
-  [a.armL, a.armR] = [-1, 1].map(s => { const sh = new THREE.Group(); sh.position.set(s * sx, S.h * .72, 0); sh.rotation.z = s * .12; pelvis.add(sh);
+  const shY = helper ? .5 : .72, sx = bodyRadius(S, shY) + .045;   // a helper's arms come out of its middle; they keep the robots' length to reach the keys
+  [a.armL, a.armR] = [-1, 1].map(s => { const sh = new THREE.Group(); sh.position.set(s * sx, S.h * shY, 0); sh.rotation.z = s * .12; pelvis.add(sh);
     part(new THREE.SphereGeometry(.07, 12, 10), mBody, sh);
     // upper arm, elbow, forearm, hand: office code turns the shoulder (sh) and bends the elbow
     const upper = part(new THREE.CylinderGeometry(.055, .05, UPPER, 10), mBody, sh, 0, -UPPER / 2);
     const elbow = new THREE.Group(); elbow.position.y = -UPPER; sh.add(elbow); part(new THREE.SphereGeometry(.052, 10, 8), mBody, elbow);
     const fore = part(new THREE.CylinderGeometry(.05, .045, FORE, 10), mBody, elbow, 0, -FORE / 2);
-    const hand = new THREE.Group(); hand.position.y = -FORE; elbow.add(hand); part(new THREE.SphereGeometry(animal ? .09 : .072, 12, 10), fur || mTrim, hand);
+    const hand = new THREE.Group(); hand.position.y = -FORE; elbow.add(hand); part(new THREE.SphereGeometry(animal || helper ? .09 : .072, 12, 10), fur || (helper ? JOINT : mTrim), hand);
     Object.assign(sh.userData, { hand, elbow, upper, fore }); return sh; });
-  // neck and screen head
-  part(new THREE.CylinderGeometry(.075, .085, .09, 14), JOINT, pelvis, 0, S.h + .02);
-  const head = a.head = new THREE.Group(); head.position.y = S.h + .07 + .27; pelvis.add(head);
+  // neck and screen head (a helper's head is the round top of its capsule)
+  if (!helper) part(new THREE.CylinderGeometry(.075, .085, .09, 14), JOINT, pelvis, 0, S.h + .02);
+  const head = a.head = new THREE.Group(); head.position.y = helper ? S.h - S.R : S.h + .07 + .27; pelvis.add(head);
   if (animal) buildAnimal(a, animal, fur);
+  else if (helper) buildHelperHead(a, S, mBody, mTrim, mAcc);
   else {
     part(roundedBox(.56, .44, .3, .13, .05), mBody, head);
     const screen = new THREE.Mesh(new THREE.PlaneGeometry(.54, .42), new THREE.MeshBasicMaterial({ map: a.faceTex })); screen.position.z = .204; head.add(screen);
   }
-  const A = L.accessories;
-  if (!animal && !A.includes('headphones')) [-1, 1].forEach(s => { const b = part(new THREE.CylinderGeometry(.05, .05, .05, 14), mTrim, head, s * .34, 0, 0); b.rotation.z = Math.PI / 2; });
+  const A = helper ? L.accessories.filter(k => HELPER_GEAR.includes(k)) : L.accessories;
+  if (!animal && !helper && !A.includes('headphones')) [-1, 1].forEach(s => { const b = part(new THREE.CylinderGeometry(.05, .05, .05, 14), mTrim, head, s * .34, 0, 0); b.rotation.z = Math.PI / 2; });
   a.antennaMat = null;
-  if (A.includes('headphones')) { part(new THREE.TorusGeometry(.37, .03, 8, 24, Math.PI), JOINT, head, 0, .02, 0);
-    [-1, 1].forEach(s => { const cup = part(new THREE.CylinderGeometry(.11, .11, .1, 18), mAcc, head, s * .37, .02, 0); cup.rotation.z = Math.PI / 2; }); }
+  if (A.includes('headphones')) { const hr = helper ? S.R + .03 : .37; part(new THREE.TorusGeometry(hr, .03, 8, 24, Math.PI), JOINT, head, 0, .02, 0);
+    [-1, 1].forEach(s => { const cup = part(new THREE.CylinderGeometry(.11, .11, .1, 18), mAcc, head, s * hr, .02, 0); cup.rotation.z = Math.PI / 2; }); }
   if (A.includes('beanie')) { const d = part(new THREE.SphereGeometry(.36, 20, 10, 0, Math.PI * 2, 0, Math.PI / 2), mAcc, head, 0, .2, 0); d.scale.set(1, .8, 1.02);
     part(new THREE.CylinderGeometry(.37, .375, .1, 20), mAcc, head, 0, .22, 0); part(new THREE.SphereGeometry(.075, 10, 8), mTrim, head, 0, .5, 0); }
   if (A.includes('cap')) { const d = part(new THREE.SphereGeometry(.35, 20, 10, 0, Math.PI * 2, 0, Math.PI / 2), mAcc, head, 0, .24, 0); d.scale.set(1, .6, 1.02);
@@ -183,7 +194,8 @@ function buildRig(a) {
     c.visible = false;
     a.cupDown = c.clone(); pelvis.parent.add(a.cupDown); a.cupSpot = null;   // the same cup, set down (beside the body, so it doesn't lean with it)
   }
-  if (L.intern) { const ly = part(new THREE.TorusGeometry(.13, .012, 6, 20), mAcc, pelvis, 0, S.h - .02, .02); ly.rotation.x = Math.PI / 2 - .35;
+  if (L.intern && helper) part(roundedBox(.1, .12, .02, .02, .008), mats.mug, pelvis, .16, S.R * .75 - .11, bodyRadius(S, (S.R * .75 - .11) / S.h) + .02);   // a badge clipped under the belt
+  else if (L.intern) { const ly = part(new THREE.TorusGeometry(.13, .012, 6, 20), mAcc, pelvis, 0, S.h - .02, .02); ly.rotation.x = Math.PI / 2 - .35;
     part(new THREE.BoxGeometry(.1, .13, .012), mats.mug, pelvis, 0, S.h * .62, bodyRadius(S, .62) + .02);
     part(new THREE.BoxGeometry(.1, .03, .014), mAcc, pelvis, 0, S.h * .62 + .045, bodyRadius(S, .62) + .021); }
   // laptop for working away from the desk, held in front
@@ -196,8 +208,8 @@ function buildRig(a) {
   const ls = new THREE.Mesh(new THREE.PlaneGeometry(.32, .19), a.lapScreen); ls.position.set(0, .115, .007); lid.add(ls);
   a.laptop.visible = false;
   // Where the left arm goes to sip (lid at the lower face) and to type (hand on the near keys); the right arm mirrors it.
-  const sy = S.h * .72, faceY = S.h + .34;   // sx: the shoulders, from the arms above
-  a.reach = { sip: armReach(sx, sy, -.06 - CUP.x, faceY - .12 - CUP.lid, .3 - CUP.z) };
+  const sy = S.h * shY, faceY = helper ? S.h - S.R : S.h + .34, faceZ = helper ? S.R + .1 : .3;   // sx: the shoulders, from the arms above
+  a.reach = { sip: armReach(sx, sy, -.06 - CUP.x, faceY - .12 - CUP.lid, faceZ - CUP.z) };
   a.shoulder = { sx, sy }; a.lap0 = { y: S.h * .5, z: bodyRadius(S, .5) + .135 }; a.lapSpot = null;
   a.lap = laptopAt(a, null);
   // closed laptop carried in the right hand while walking around the office (never on the roof)
@@ -206,12 +218,37 @@ function buildRig(a) {
   a.carry.visible = false;
   // the "needs you" marker floats above the head
   const headTop = animal ? (petSpecies(a) === 'rabbit' ? 1.04 : .72) : .54;
-  a.beaconY = S.h + .07 + headTop + .3 + (A.includes('antenna') || A.includes('beanie') ? .2 : 0);
+  if (helper) a.beaconY = S.h + .22 + .3;   // above the sprout
+  else a.beaconY = S.h + .07 + headTop + .3 + (A.includes('antenna') || A.includes('beanie') ? .2 : 0);
   a.beacon = new THREE.Mesh(new THREE.OctahedronGeometry(.13), new THREE.MeshBasicMaterial({ color: STATUS.waiting.hex })); a.beacon.position.y = a.beaconY; a.beacon.visible = false; pelvis.add(a.beacon);
-  a.topY = (LEG + S.h + .07 + headTop + (A.includes('beanie') || A.includes('antenna') ? .2 : .04)) * (L.intern ? .9 : 1);
+  a.topY = (LEG + (helper ? S.h + .22 : S.h + .07 + headTop + (A.includes('beanie') || A.includes('antenna') ? .2 : .04))) * (L.intern ? .9 : 1);
   a.label.position.y = a.topY + .5;
   a.faceT = 1; updateScreen(a);
   if (packChar) attachCharacter(a);
+}
+
+// The helper's round top: one big lens that shows the status (drawHelperEye), and a little sprout in the accessory color.
+function buildHelperHead(a, S, mBody, mTrim, mAcc) {
+  const R = S.R, er = R * .5, zf = Math.sqrt(R * R - (er + .03) * (er + .03));
+  part(new THREE.SphereGeometry(R, 32, 20), mBody, a.head);
+  // The lens sits high on the dome and looks a little up, so it still shows over a desk's monitor from the usual camera.
+  const face = new THREE.Group(); face.rotation.x = -.42; a.head.add(face);
+  const housing = part(new THREE.CylinderGeometry(er + .03, er + .03, .1, 32), JOINT, face, 0, 0, zf + .02); housing.rotation.x = Math.PI / 2;
+  const lens = new THREE.Mesh(new THREE.CircleGeometry(er, 40), new THREE.MeshBasicMaterial({ map: a.faceTex })); lens.position.z = zf + .071; face.add(lens);
+  part(new THREE.TorusGeometry(er + .02, .026, 10, 40), mTrim, face, 0, 0, zf + .07);
+  const stem = part(new THREE.CylinderGeometry(.016, .022, .16, 8), mAcc, a.head, .02, R + .05, 0); stem.rotation.z = -.15;
+  [-1, 1].forEach(s => { const leaf = part(new THREE.SphereGeometry(1, 12, 8), mAcc, a.head, .035 + s * .055, R + .14, 0); leaf.scale.set(.07, .028, .045); leaf.rotation.z = s * .5; });
+}
+// A tool belt around the middle: a buckle that is the status light, two pouches and a screwdriver.
+function buildHelperBelt(a, S, mTrim, mAcc) {
+  const y = S.R * .75, r = bodyRadius(S, y / S.h) + .012;
+  part(new THREE.CylinderGeometry(r, r + .006, .085, 32), mTrim, a.pivot, 0, y, 0);
+  part(new THREE.BoxGeometry(.13, .1, .03), mTrim, a.pivot, 0, y, r + .01);
+  const light = part(new THREE.CylinderGeometry(.035, .035, .02, 16), a.lightMat, a.pivot, 0, y, r + .027, false); light.rotation.x = Math.PI / 2;
+  [-1, 1].forEach(s => { const ang = s * 1.0, pouch = new THREE.Group(); pouch.position.set(Math.sin(ang) * (r + .03), y - .03, Math.cos(ang) * (r + .03)); pouch.rotation.y = ang; a.pivot.add(pouch);
+    part(roundedBox(.11, .12, .06, .02, .01), mTrim, pouch); part(new THREE.BoxGeometry(.115, .035, .065), mAcc, pouch, 0, .045, 0); });
+  const tool = new THREE.Group(), ang = 2.3; tool.position.set(Math.sin(ang) * (r + .025), y, Math.cos(ang) * (r + .025)); tool.rotation.y = ang; a.pivot.add(tool);
+  part(new THREE.CylinderGeometry(.022, .022, .09, 10), mAcc, tool, 0, .04, 0); part(new THREE.CylinderGeometry(.008, .008, .1, 6), mats.steel, tool, 0, -.05, 0);
 }
 
 function buildAnimal(a, animal, fur) {
@@ -265,8 +302,46 @@ function drawAnimalFace(a) {
 }
 
 function hexA(hex, alpha) { const n = parseInt(hex.slice(1), 16); return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${alpha})`; }
+// One big eye on a round lens. The lens maps the whole canvas onto a circle, so it draws in a square 256 x 256 space.
+function drawHelperEye(a) {
+  const x = a.faceCtx, L = a.look, t = a.animT, st = a.faceErrorUntil > t ? 'error' : a.state, col = FACE_COLORS[st], glow = st === 'error' ? '#E5534B' : STATUS[st].hex;
+  const happy = st === 'done', lost = !!a.stuck && a.busy && st !== 'waiting' && st !== 'error';
+  let look = { x: 0, y: 0 }, open = 1, iris = 52;
+  if (st === 'thinking') look = { x: 22, y: -24 };
+  if (st === 'working') { open = .62; look = { x: Math.sin(t * 1.6) * 26, y: 8 }; }
+  if (st === 'waiting') iris = 62 + 4 * Math.sin(t * 6);
+  if (st === 'idle') { open = .4 + .06 * Math.sin(t * .8); look.y = 10; }
+  if (st === 'error') { open = .78; look = { x: -6, y: 6 }; }
+  if (lost) { look = { x: -24, y: -14 }; open = .9; }
+  if (a.blink > 0 && !happy) open = .08;
+  x.save(); x.fillStyle = '#0C1216'; x.fillRect(0, 0, 256, 200); x.scale(1, 200 / 256);
+  const g = x.createRadialGradient(128, 128, 40, 128, 128, 128); g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, hexA(glow, st === 'waiting' ? .3 + .15 * Math.sin(t * 6) : .22));
+  x.fillStyle = g; x.fillRect(0, 0, 256, 256);
+  x.lineCap = 'round';
+  if (happy) { x.strokeStyle = col; x.lineWidth = 20; x.beginPath(); x.arc(128, 156, 54, Math.PI * 1.15, Math.PI * 1.85); x.stroke(); }
+  else {
+    const cx = 128 + look.x, cy = 128 + look.y;
+    x.fillStyle = col; x.beginPath(); x.arc(cx, cy, iris, 0, 7); x.fill();
+    x.fillStyle = '#0C1216'; x.beginPath(); x.arc(cx + look.x * .2, cy + look.y * .2, iris * .46, 0, 7); x.fill();
+    x.fillStyle = '#FFFFFF'; x.beginPath(); x.arc(cx - iris * .32, cy - iris * .38, iris * .17, 0, 7); x.fill();
+    // The eyelid is the body's own color sliding down; it slants when something went wrong.
+    const edge = 256 * (1 - open), slant = st === 'error' ? 30 : 0;
+    if (edge > 2 || slant) {
+      x.fillStyle = L.color; x.beginPath(); x.moveTo(-4, -4); x.lineTo(260, -4); x.lineTo(260, edge + slant); x.quadraticCurveTo(128, edge + 26, -4, edge - slant); x.closePath(); x.fill();
+      x.strokeStyle = L.trim; x.lineWidth = 8; x.beginPath(); x.moveTo(-4, edge - slant); x.quadraticCurveTo(128, edge + 26, 260, edge + slant); x.stroke();
+    }
+  }
+  x.strokeStyle = hexA(col, st === 'waiting' ? .55 + .4 * Math.sin(t * 8) : .45); x.lineWidth = 8; x.beginPath(); x.arc(128, 128, 118, 0, 7); x.stroke();
+  x.fillStyle = col;
+  if (lost) { x.fillStyle = LOST; x.globalAlpha = .75 + .25 * Math.sin(t * 5); x.font = '700 64px "Bricolage Grotesque", sans-serif'; x.textAlign = 'center'; x.fillText('?', 196, 92); x.textAlign = 'left'; x.globalAlpha = 1; }
+  else if (st === 'thinking') { for (let k = 0; k < 3; k++) { x.globalAlpha = (Math.floor(t * 3) % 3) === k ? 1 : .35; x.beginPath(); x.arc(100 + k * 28, 218, 9, 0, 7); x.fill(); } x.globalAlpha = 1; }
+  else if (st === 'idle') { x.font = '700 30px "IBM Plex Sans", sans-serif'; ['z', 'Z'].forEach((z, k) => { const u = (t * .35 + k * .5) % 1; x.globalAlpha = Math.sin(u * Math.PI); x.fillText(z, 168 + k * 20 + u * 10, 80 - u * 40); }); x.globalAlpha = 1; }
+  else if (st === 'working') { x.fillStyle = hexA(col, .55); for (let k = 0; k < 3; k++) { const w = 24 + ((k * 37 + Math.floor(t * 4) * 13) % 40); x.fillRect(128 - w / 2, 200 + k * 10, w, 5); } }
+  x.restore(); a.faceTex.needsUpdate = true;
+}
 function drawFace(a) {
   if (a.animalEyes) { drawAnimalFace(a); return; }
+  if (a.helper) { drawHelperEye(a); return; }
   const x = a.faceCtx, W = 256, H = 200, L = a.look, t = a.animT;
   const st = a.faceErrorUntil > t ? 'error' : a.state, col = FACE_COLORS[st], glow = st === 'error' ? '#E5534B' : STATUS[st].hex;
   x.fillStyle = '#0C1216'; x.fillRect(0, 0, W, H);

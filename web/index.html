@@ -96,7 +96,7 @@
     <div class="tabpane" id="tab-feed" hidden><ul class="feed" id="feed"></ul></div>
     <div class="tabpane cust" id="tab-custom" hidden>
       <h3>Agents</h3>
-      <div class="seg" id="crew-setting" role="group" aria-label="Agent characters"><button data-crew="pets">Pets</button><button data-crew="robots">Robots</button></div>
+      <div class="seg" id="crew-setting" role="group" aria-label="Agent characters"><button data-crew="pets">Pets</button><button data-crew="robots">Robots</button><button data-crew="helpers">Helpers</button></div>
       <div id="cust-agents"></div>
       <p class="note" id="cust-empty" hidden>Your agents appear here when a coding session starts. Name them and pick their look.</p>
       <h3>Office theme</h3>
@@ -227,6 +227,10 @@
       <button class="crew-choice" data-crew="robots" aria-pressed="true">
         <svg viewBox="0 0 100 100" aria-hidden="true"><path d="M50 25V13" stroke="#647A86" stroke-width="4"/><circle cx="50" cy="11" r="6" fill="#FFB400"/><rect x="13" y="27" width="74" height="60" rx="19" fill="#3FA7D6"/><rect x="20" y="35" width="60" height="44" rx="13" fill="#15212A"/><rect x="31" y="46" width="10" height="18" rx="5" fill="#8BE9F5"/><rect x="59" y="46" width="10" height="18" rx="5" fill="#8BE9F5"/><path d="M43 69q7 6 14 0" fill="none" stroke="#8BE9F5" stroke-width="3" stroke-linecap="round"/></svg>
         <b>Robots</b><span>Expressive screen faces</span>
+      </button>
+      <button class="crew-choice" data-crew="helpers" aria-pressed="false">
+        <svg viewBox="0 0 100 100" aria-hidden="true"><path d="M51 19q-1-7 2-11" fill="none" stroke="#6CB26B" stroke-width="4" stroke-linecap="round"/><ellipse cx="45" cy="8" rx="8" ry="3.5" fill="#6CB26B" transform="rotate(25 45 8)"/><ellipse cx="61" cy="8" rx="8" ry="3.5" fill="#6CB26B" transform="rotate(-25 61 8)"/><rect x="34" y="80" width="12" height="12" rx="5" fill="#2A3035"/><rect x="54" y="80" width="12" height="12" rx="5" fill="#2A3035"/><rect x="25" y="18" width="50" height="68" rx="25" fill="#B16AD9"/><rect x="25" y="64" width="50" height="8" fill="#15212A"/><rect x="44" y="62" width="12" height="12" rx="3" fill="#15212A"/><circle cx="50" cy="68" r="3" fill="#98F1B0"/><circle cx="50" cy="40" r="15" fill="#15212A" stroke="#F4F1EA" stroke-width="4"/><circle cx="50" cy="40" r="8" fill="#8BE9F5"/><circle cx="50" cy="40" r="3.5" fill="#15212A"/><circle cx="46" cy="36" r="2.5" fill="#FFFFFF"/></svg>
+        <b>Helpers</b><span>Small capsule bots with one big eye</span>
       </button>
     </div>
     <p>You can switch crews anytime in Customize.</p>

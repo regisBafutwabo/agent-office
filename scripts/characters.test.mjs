@@ -42,3 +42,15 @@ test('default pets are stable between visits and invalid species fall back to a 
   context.sub = { name: 'Explorer', look: {}, parent: context.a };
   assert.equal(run('petSpecies(sub)'), 'maltese');
 });
+
+test('helper bodies are capsules: round at both ends, full width in the middle, every build shorter than a robot', () => {
+  const context = vm.createContext({});
+  vm.runInContext(source('const HELPER_BODIES =', 'const ANIMALS =') + source('function bodyRadius(', '// The parts that belong'), context);
+  for (const [build, S] of Object.entries(vm.runInContext('HELPER_BODIES', context))) {
+    const r = t => vm.runInContext(`bodyRadius(HELPER_BODIES.${build}, ${t})`, context);
+    assert.equal(r(0), 0, build); assert.ok(r(1) < 1e-6, build);
+    assert.ok(Math.abs(r(.5) - S.R) < 1e-9, build);
+    for (const t of [.1, .2, .3]) assert.ok(Math.abs(r(t) - r(1 - t)) < 1e-9, `${build} is symmetric`);
+    assert.ok(S.h < .78 + .07 + .54, `${build} is shorter than a robot's body and head`);
+  }
+});

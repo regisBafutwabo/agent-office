@@ -48,7 +48,7 @@ Agents are small robots with a screen for a face. The face shows what the agent 
 
 A light on the chest shows the same status color.
 
-- **Crews:** pick **Pets** or **Robots** on your first visit. Pets are a bear, cat, rabbit, Maltese, raccoon and duck. Change crews anytime in **Customize → Agents**.
+- **Crews:** pick **Pets**, **Robots** or **Helpers** on your first visit. Pets are a bear, cat, rabbit, Maltese, raccoon and duck. Helpers are small capsule bots. Each helper has one big round eye that shows the status, a sprout on top and a tool belt. The buckle on the belt shows the status color. Helpers waddle when they walk. Change crews anytime in **Customize → Agents**.
 - **Looks:** customize each agent's animal or face, body shape, colors and accessories (headphones, beanie, cap, glasses, antenna, scarf, backpack, mug). Looks are remembered per project.
 - **Defaults:** subagents look like a smaller "intern" version of their parent. Agents from other tools get an accessory (Cursor wears headphones, Codex a cap, and so on).
 - **Character Lab:** try looks side by side in `prototype/character-lab.html`.

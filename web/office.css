@@ -249,7 +249,7 @@ details.cust-agent[open] summary::after{transform:rotate(180deg)}
 .wn-body p{margin:0 0 10px;color:var(--ink-2);font:inherit}
 .wn-body b{color:var(--ink)}
 .wn-body a{color:inherit}
-.crew-choices{display:grid;grid-template-columns:1fr 1fr;gap:var(--sp-3);margin:20px 0}
+.crew-choices{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--sp-3);margin:20px 0}
 .crew-choice{padding:20px 12px;border:2px solid var(--line);border-radius:var(--r-lg);background:var(--panel-2);cursor:pointer;text-align:center}
 .crew-choice[aria-pressed="true"]{border-color:var(--accent);background:var(--panel-3)}
 .crew-choice svg{display:block;margin:0 auto 12px;width:88px;height:88px}
@@ -264,7 +264,7 @@ details.cust-agent[open] summary::after{transform:rotate(180deg)}
 .guide-target{outline:3px solid var(--accent);outline-offset:4px}
 #guide-tools .note{margin-top:var(--sp-3)}
 .touring #empty{display:none}   /* the tour explains the empty office itself, and the two cards overlap on a phone */
-@media(max-width:760px){.guide{bottom:auto;top:112px;padding:var(--sp-4);max-height:calc(100% - 176px);overflow:auto}.guide[data-detail="true"]{top:auto;bottom:60px;max-height:40%}.crew-choice{padding:16px 8px}}
+@media(max-width:760px){.guide{bottom:auto;top:112px;padding:var(--sp-4);max-height:calc(100% - 176px);overflow:auto}.guide[data-detail="true"]{top:auto;bottom:60px;max-height:40%}.crew-choice{padding:16px 8px}.crew-choice svg{width:64px;height:64px}}
 
 /* detail card */
 .detail{position:absolute;left:16px;bottom:16px;width:360px;max-width:calc(100% - var(--panel-w) - 48px);max-height:calc(56% - 40px);overflow:auto;border-radius:var(--r-lg);padding:16px;z-index:5;display:flex;flex-direction:column;gap:12px}
