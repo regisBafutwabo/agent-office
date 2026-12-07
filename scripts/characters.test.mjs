@@ -43,14 +43,26 @@ test('default pets are stable between visits and invalid species fall back to a 
   assert.equal(run('petSpecies(sub)'), 'maltese');
 });
 
-test('helper bodies are capsules: round at both ends, full width in the middle, every build shorter than a robot', () => {
+test('worker bodies are capsules: round at both ends, full width in the middle, every build shorter than a robot', () => {
   const context = vm.createContext({});
-  vm.runInContext(source('const HELPER_BODIES =', 'const ANIMALS =') + source('function bodyRadius(', '// The parts that belong'), context);
-  for (const [build, S] of Object.entries(vm.runInContext('HELPER_BODIES', context))) {
-    const r = t => vm.runInContext(`bodyRadius(HELPER_BODIES.${build}, ${t})`, context);
+  vm.runInContext(source('const WORKER_BODIES =', 'const ANIMALS =') + source('function bodyRadius(', '// The parts that belong'), context);
+  for (const [build, S] of Object.entries(vm.runInContext('WORKER_BODIES', context))) {
+    const r = t => vm.runInContext(`bodyRadius(WORKER_BODIES.${build}, ${t})`, context);
     assert.equal(r(0), 0, build); assert.ok(r(1) < 1e-6, build);
     assert.ok(Math.abs(r(.5) - S.R) < 1e-9, build);
     for (const t of [.1, .2, .3]) assert.ok(Math.abs(r(t) - r(1 - t)) < 1e-9, `${build} is symmetric`);
     assert.ok(S.h < .78 + .07 + .54, `${build} is shorter than a robot's body and head`);
   }
+});
+
+test('the hard hat\'s rim stays above the status eye on every worker build', () => {
+  const context = vm.createContext({});
+  vm.runInContext(source('const WORKER_BODIES =', 'const ANIMALS ='), context);
+  const { WORKER_BODIES, WORKER_EYE, WORKER_HAT_REACH, WORKER_GEAR } = vm.runInContext('({ WORKER_BODIES, WORKER_EYE, WORKER_HAT_REACH, WORKER_GEAR })', context);
+  for (const [build, { R }] of Object.entries(WORKER_BODIES)) {
+    // The top edge of the eye's bezel (radius er + .03, out to R + .012), after the eye tilts up.
+    const y = (R * WORKER_EYE.size + .03) * Math.cos(WORKER_EYE.tilt) + (R + .012) * Math.sin(WORKER_EYE.tilt);
+    assert.ok(y < (R + .03) * Math.cos(WORKER_HAT_REACH) - .01, `${build}: the brim would cover the eye`);
+  }
+  assert.ok(!WORKER_GEAR.includes('headphones'), 'headphones would go through the hard hat');
 });

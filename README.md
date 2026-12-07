@@ -25,8 +25,8 @@ Building from source, other platforms and troubleshooting are in **[INSTALL.md](
 **Watch your agents**
 
 - **Agents at work:** each session takes a desk, walks to the library to research and raises a hand when it needs you. On a break it chats at the café or plays arcade games, and it sprints back to its desk when you call it. [More](docs/features.md#agents-and-subagents)
-- **Teams:** subagents are smaller teammates. When an agent in T3 Code hands a task to another agent, even in another tool, that agent sits with it as its subagent. [More](docs/features.md#agents-and-subagents)
-- **Characters:** robots, pets or helpers, with a face that shows what each agent is doing. [More](docs/features.md#characters)
+- **Teams:** subagents show up as little yellow workers. When an agent in T3 Code hands a task to another agent, even in another tool, that agent sits with it as its subagent. [More](docs/features.md#agents-and-subagents)
+- **Characters:** robots or pets, with a face that shows what each agent is doing. [More](docs/features.md#characters)
 - **Your own models:** swap the furniture, or the agents themselves, for your own 3D models. [More](docs/features.md#model-packs)
 - **Reactions:** bubbles and confetti for passing and failing commands, and desks that remember merges. [More](docs/features.md#reactions-and-desk-memories)
 

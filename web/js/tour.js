@@ -12,7 +12,7 @@ const GUIDE_STEPS = [
 ];
 const GUIDE_LAST = GUIDE_STEPS.length - 1;
 function setCrew(crew) {
-  if (!['pets', 'robots', 'helpers'].includes(crew)) return;
+  if (!['pets', 'robots'].includes(crew)) return;
   uiPrefs.crew = crew; saveUi();
   // Rebuild avatars in place: switching crews keeps sessions, seats and activity intact.
   for (const a of agents) { buildRig(a); a.labelDirty = true; }

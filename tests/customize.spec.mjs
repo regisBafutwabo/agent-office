@@ -95,25 +95,35 @@ test('picking the city a tab started with again saves it over another tab’s pi
   expect(await page.evaluate(() => cityKey)).toBe('generic');
 });
 
-test('the Helpers crew rebuilds the agents as capsule bots and keeps them at work', async ({ page, office }) => {
+test('subagents show up as small yellow workers in either crew, and their parent keeps its own look', async ({ page, office }) => {
   await office.hook({ hook_event_name: 'SessionStart', session_id: 'c3', cwd });
   await open(page, office);
-  await expect.poll(() => page.evaluate(() => agents.some(x => x.kind === 'main'))).toBe(true);
+  await office.hook({ hook_event_name: 'PreToolUse', session_id: 'c3', agent_id: 'w1', agent_type: 'general-purpose', cwd, tool_name: 'Read', tool_input: { file_path: `${cwd}/a.js` } });
+  await expect.poll(() => page.evaluate(() => agents.some(x => x.kind === 'sub'))).toBe(true);
+  for (const crew of ['robots', 'pets']) {
+    await page.evaluate(c => setCrew(c), crew);
+    const look = await page.evaluate(() => {
+      const sub = agents.find(x => x.kind === 'sub'), main = sub.parent, has = (g, test) => { let found = false; g.traverse(o => { found ||= test(o); }); return found; };
+      const hex = c => new THREE.Color(c).getHexString();
+      return {
+        sub: { worker: sub.worker, hat: !!sub.hat, pet: !!sub.animalEyes, lens: has(sub.head, o => !!o.geometry && o.geometry.type === 'CircleGeometry' && o.material.map === sub.faceTex),
+          parentColor: has(sub.hat, o => !!o.material && o.material.color && o.material.color.getHexString() === hex(main.color)) },
+        main: { worker: main.worker, hat: main.hat, pet: !!main.animalEyes },
+        smaller: sub.scale * sub.rig.scale.y < main.scale * main.rig.scale.y,
+      };
+    });
+    expect(look.sub, crew).toEqual({ worker: true, hat: true, pet: false, lens: true, parentColor: true });   // the hat's ridge is the parent's color
+    expect(look.main, crew).toEqual({ worker: false, hat: null, pet: crew === 'pets' });
+    expect(look.smaller, crew).toBe(true);
+  }
+  // There is no Helpers crew to pick: only Pets and Robots.
   await page.getByRole('tab', { name: 'Customize' }).click();
-  const before = await page.evaluate(() => { const a = agents.find(x => x.kind === 'main'); return { id: a.id, rig: a.rig.uuid }; });
-  await page.locator('#crew-setting').getByRole('button', { name: 'Helpers' }).click();
-  await expect(page.locator('#crew-setting [data-crew="helpers"]')).toHaveAttribute('aria-pressed', 'true');
-  const after = await page.evaluate(() => { const a = agents.find(x => x.kind === 'main');
-    return { id: a.id, rig: a.rig.uuid, helper: a.helper, crew: JSON.parse(localStorage.getItem('agent-office:ui')).crew, lens: (() => { let found = false; a.head.traverse(o => { found ||= !!o.geometry && o.geometry.type === 'CircleGeometry' && o.material.map === a.faceTex; }); return found; })() }; });
-  expect(after).toMatchObject({ id: before.id, helper: true, crew: 'helpers', lens: true });   // the same agent, with a new body and the status eye
-  expect(after.rig).not.toBe(before.rig);
-  // The look editor has no face picker for one big eye, and offers only the gear that fits a capsule.
-  const row = page.locator('details.cust-agent').first();
-  await row.locator('summary').click();
-  await expect(row.locator('summary .av img.av-face')).toHaveCount(1);
-  await expect(row.getByText('Face', { exact: true })).toHaveCount(0);
-  await expect(row.locator('.acc-chips button')).toHaveText(['Headphones', 'Backpack', 'Mug']);
-  await page.locator('#crew-setting').getByRole('button', { name: 'Robots' }).click();
-  expect(await page.evaluate(() => agents.find(x => x.kind === 'main').helper)).toBe(false);
-  await expect(row.getByText('Face', { exact: true })).toHaveCount(1);
+  await expect(page.locator('#crew-setting button')).toHaveText(['Pets', 'Robots']);
+});
+
+test('a saved Helpers crew from an earlier build opens as Robots', async ({ page, office }) => {
+  await page.addInitScript(() => localStorage.setItem('agent-office:ui', JSON.stringify({ guideDone: true, city: 'generic', crew: 'helpers' })));
+  await open(page, office);
+  await page.getByRole('tab', { name: 'Customize' }).click();
+  await expect(page.locator('#crew-setting [data-crew="robots"]')).toHaveAttribute('aria-pressed', 'true');
 });

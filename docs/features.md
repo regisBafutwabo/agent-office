@@ -48,9 +48,10 @@ Agents are small robots with a screen for a face. The face shows what the agent 
 
 A light on the chest shows the same status color.
 
-- **Crews:** pick **Pets**, **Robots** or **Helpers** on your first visit. Pets are a bear, cat, rabbit, Maltese, raccoon and duck. Helpers are small capsule bots. Each helper has one big round eye that shows the status, a sprout on top and a tool belt. The buckle on the belt shows the status color. Helpers waddle when they walk. Change crews anytime in **Customize → Agents**.
+- **Crews:** pick **Pets** or **Robots** on your first visit. Pets are a bear, cat, rabbit, Maltese, raccoon and duck. Change crews anytime in **Customize → Agents**.
 - **Looks:** customize each agent's animal or face, body shape, colors and accessories (headphones, beanie, cap, glasses, antenna, scarf, backpack, mug). Looks are remembered per project.
-- **Defaults:** subagents look like a smaller "intern" version of their parent. Agents from other tools get an accessory (Cursor wears headphones, Codex a cap, and so on).
+- **Subagents:** subagents show up as little yellow workers, in each crew. A worker has a capsule body in a light shade of its agent's color, a yellow hard hat, khaki work trousers, boots and a tool belt. A round screen in the body shows the status. The buckle on the belt shows the status color. The ridge on the hard hat and the pocket have the color of the agent that the worker helps. Workers are smaller than agents, and they waddle when they walk.
+- **Defaults:** agents from other tools get an accessory (Cursor wears headphones, Codex a cap, and so on).
 - **Character Lab:** try looks side by side in `prototype/character-lab.html`.
 
 The first-visit tour shows floors, agent activity, tool connections and permission requests. Skip it, or replay it from **Customize → Getting started**. With no agents running, **Try demo** opens a sample team.
