@@ -22,12 +22,19 @@ const LEG = .3;                                  // hip height when standing
 // Subagents are workers: a short capsule that is body and head at once, with one big round eye. Their build follows the parent's body.
 const WORKER_BODIES = { round: { R: .44, h: .96, pill: true }, tall: { R: .38, h: 1.08, pill: true }, compact: { R: .48, h: .96, pill: true } };
 const WORKER_GEAR = ['backpack', 'mug'];   // the accessories that fit a capsule with a hard hat and no neck (internLook drops both today)
-// Workers dress alike: a yellow hard hat, work trousers and boots. The parent's color is on the hat's ridge and the pocket,
+// Workers dress alike: a yellow hard hat, work trousers and boots. The parent's color is on the hat's badge and the pocket,
 // so you can tell whose worker it is; the body keeps the subagent's own color, a light shade of its parent's.
-const WORKER_WEAR = { hat: '#F2C230', khaki: '#B8A27A', khakiDark: '#9C8862', boot: '#5A3E2B' };
-// The status eye: its size (a share of the body's radius) and how far it looks up. The hat comes down to WORKER_HAT_REACH
-// (radians from the top), which keeps its brim just above the eye.
-const WORKER_EYE = { size: .42, tilt: .2 }, WORKER_HAT_REACH = .8;
+const WORKER_WEAR = { hat: '#FFC20E', band: '#1E2226', khaki: '#B8A27A', khakiDark: '#9C8862', boot: '#5A3E2B' };
+// The status eye: its size (a share of the body's radius) and how far it looks up.
+const WORKER_EYE = { size: .42, tilt: .2 };
+// The hard hat, in shares of the body's radius R: its rim height above the head's center (base), the shell's radius (width)
+// and height. The peak reaches `peak` further out at the front and bends down by `droop` per unit forward; `thick` is the
+// brim's thickness. workerEyeTop and workerPeakUnder let the unit test check that the peak never covers the eye.
+const WORKER_HAT = { base: .87, width: .84, height: .62, peak: .13, droop: .45, thick: .028 };
+const workerEyeTop = R => { const e = R * WORKER_EYE.size + .03, c = Math.cos(WORKER_EYE.tilt), s = Math.sin(WORKER_EYE.tilt);
+  return { y: e * c + (R + .012) * s, z: (R + .012) * c - e * s }; };   // the top edge of the eye's bezel, in the head's frame
+const workerPeakUnder = (R, z) => { const rb = R * WORKER_HAT.width;   // the underside of the brim at depth z
+  return R * WORKER_HAT.base + .012 - WORKER_HAT.thick - Math.max(0, z - rb * .8) * WORKER_HAT.droop; };
 const ANIMALS = { bear: {label:'Bear', fur:'#A57A55', muzzle:'#E5C7A1'}, cat: {label:'Cat', fur:'#DDA66C', muzzle:'#FFE8C8'}, rabbit: {label:'Rabbit', fur:'#C3BBC9', muzzle:'#F7EBEE'}, maltese: {label:'Maltese', fur:'#FFF9EF', muzzle:'#FFFFFF'}, raccoon: {label:'Raccoon', fur:'#9296A2', muzzle:'#E7E5E1'}, duck: {label:'Duck', fur:'#F6DE83', muzzle:'#E9A044'} };
 const petSpecies = a => Object.hasOwn(ANIMALS, a.look.species) ? a.look.species : a.parent ? petSpecies(a.parent) : Object.keys(ANIMALS)[seedHash(a.cwd || a.name) % 6];
 const JOINT = M('#2A3035', { roughness: .5 });
@@ -226,10 +233,10 @@ function buildRig(a) {
   a.carry.visible = false;
   // the "needs you" marker floats above the head
   const headTop = animal ? (petSpecies(a) === 'rabbit' ? 1.04 : .72) : .54;
-  if (worker) a.beaconY = S.h + .1 + .3;   // above the hard hat
+  if (worker) a.beaconY = S.h - S.R + S.R * (WORKER_HAT.base + WORKER_HAT.height) + .05 + .3;   // above the hard hat
   else a.beaconY = S.h + .07 + headTop + .3 + (A.includes('antenna') || A.includes('beanie') ? .2 : 0);
   a.beacon = new THREE.Mesh(new THREE.OctahedronGeometry(.13), new THREE.MeshBasicMaterial({ color: STATUS.waiting.hex })); a.beacon.position.y = a.beaconY; a.beacon.visible = false; pelvis.add(a.beacon);
-  a.topY = (LEG + (worker ? S.h + .1 : S.h + .07 + headTop + (A.includes('beanie') || A.includes('antenna') ? .2 : .04))) * (L.intern ? .9 : 1);
+  a.topY = (LEG + (worker ? S.h - S.R + S.R * (WORKER_HAT.base + WORKER_HAT.height) + .05 : S.h + .07 + headTop + (A.includes('beanie') || A.includes('antenna') ? .2 : .04))) * (L.intern ? .9 : 1);
   a.label.position.y = a.topY + .5;
   a.faceT = 1; updateScreen(a);
   if (packChar) attachCharacter(a);
@@ -245,12 +252,35 @@ function buildWorkerHead(a, S, mBody, mOwner) {
   const bezel = part(new THREE.CylinderGeometry(er + .03, er + .03, R + .012 - zf, 32), mBody, face, 0, 0, (zf + R + .012) / 2); bezel.rotation.x = Math.PI / 2;
   const lens = new THREE.Mesh(new THREE.CircleGeometry(er, 40), new THREE.MeshBasicMaterial({ map: a.faceTex })); lens.position.z = R + .014; face.add(lens);
   part(new THREE.TorusGeometry(er + .015, .02, 10, 40), mBody, face, 0, 0, R + .012);
-  // Hard hat: a shell over the top of the dome, a brim that reaches a little further at the front, and a ridge front to back.
+  buildWorkerHat(a, R, mOwner);
+}
+// A hard hat that stands up from the head: a glossy shell on a dark headband, a brim with a long, bent-down peak at the
+// front and a narrow lip elsewhere, three ridges, and a badge in the parent's color.
+function buildWorkerHat(a, R, mOwner) {
+  const H = WORKER_HAT, yb = R * H.base, rb = R * H.width, hh = R * H.height;
   const hat = a.hat = new THREE.Group(); a.head.add(hat);
-  const mHat = M(WORKER_WEAR.hat, { roughness: .35 }), hr = R + .03;
-  part(new THREE.SphereGeometry(hr, 32, 14, 0, Math.PI * 2, 0, WORKER_HAT_REACH), mHat, hat);
-  const rim = hr * Math.sin(WORKER_HAT_REACH) + .035, brim = part(new THREE.CylinderGeometry(rim, rim, .025, 40), mHat, hat, 0, hr * Math.cos(WORKER_HAT_REACH), .025); brim.scale.z = 1.1;
-  const ridge = part(new THREE.TorusGeometry(hr + .005, .028, 8, 28, 1.7), mOwner, hat); ridge.rotation.set(0, Math.PI / 2, Math.PI / 2 - .85);
+  const mHat = new THREE.MeshPhysicalMaterial({ color: WORKER_WEAR.hat, roughness: .22, metalness: 0, clearcoat: .7, clearcoatRoughness: .12, side: THREE.DoubleSide });
+  const shell = part(new THREE.SphereGeometry(1, 40, 16, 0, Math.PI * 2, 0, Math.PI / 2), mHat, hat, 0, yb, 0); shell.scale.set(rb, hh, rb);
+  part(new THREE.CylinderGeometry(rb * .96, rb * .96, .035, 40, 1, true), M(WORKER_WEAR.band, { roughness: .6, side: THREE.DoubleSide }), hat, 0, yb - .012, 0);
+  // The brim: a ring whose outer edge reaches further at the front (+y in the shape is the front), tucked under the shell.
+  const outline = new THREE.Shape(), N = 64;
+  for (let i = 0; i <= N; i++) { const t = i / N * Math.PI * 2, r = rb + .025 + H.peak * Math.pow(Math.max(0, Math.sin(t)), 2);
+    if (i) outline.lineTo(Math.cos(t) * r, Math.sin(t) * r); else outline.moveTo(Math.cos(t) * r, Math.sin(t) * r); }
+  const hole = new THREE.Path(); hole.absarc(0, 0, rb - .03, 0, Math.PI * 2, true); outline.holes.push(hole);
+  const geo = new THREE.ExtrudeGeometry(outline, { depth: H.thick, bevelEnabled: false, curveSegments: 48 });
+  geo.rotateX(Math.PI / 2);   // the shape's front faces +z; the thickness hangs below the rim
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) { const z = pos.getZ(i); if (z > rb * .8) pos.setY(i, pos.getY(i) - (z - rb * .8) * H.droop); }   // the peak bends down
+  geo.computeVertexNormals();
+  part(geo, mHat, hat, 0, yb + .012, 0);
+  // Ridges: one down the middle and a smaller one each side, laid on the shell's curve.
+  [[0, .065], [-.38, .045], [.38, .045]].forEach(([d, tube]) => {
+    const k = Math.sqrt(1 - d * d), ridge = part(new THREE.TorusGeometry(1, tube, 8, 40, Math.PI), mHat, hat, d * rb, yb, 0);
+    ridge.rotation.y = Math.PI / 2; ridge.scale.set(rb * k, hh * k, rb);
+  });
+  const t = .38, ny = Math.sin(t) / hh, nz = Math.cos(t) / rb, n = Math.hypot(ny, nz);
+  const badge = part(new THREE.CylinderGeometry(.05, .05, .014, 20), mOwner, hat, 0, yb + hh * Math.sin(t) + .022 * ny / n, rb * Math.cos(t) + .022 * nz / n);
+  badge.rotation.x = Math.atan2(nz, ny);
 }
 // Work clothes: khaki trousers over the lower body with a front pocket in the parent's color, and a tool belt whose buckle is the status light.
 function buildWorkerWear(a, S, mTrim, mAcc, mOwner) {

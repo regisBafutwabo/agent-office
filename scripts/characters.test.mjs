@@ -55,14 +55,17 @@ test('worker bodies are capsules: round at both ends, full width in the middle, 
   }
 });
 
-test('the hard hat\'s rim stays above the status eye on every worker build', () => {
+test('the hard hat\'s peak stays above the status eye, and the hat stands up from the head, on every worker build', () => {
   const context = vm.createContext({});
   vm.runInContext(source('const WORKER_BODIES =', 'const ANIMALS ='), context);
-  const { WORKER_BODIES, WORKER_EYE, WORKER_HAT_REACH, WORKER_GEAR } = vm.runInContext('({ WORKER_BODIES, WORKER_EYE, WORKER_HAT_REACH, WORKER_GEAR })', context);
+  const { WORKER_BODIES, WORKER_HAT, WORKER_GEAR } = vm.runInContext('({ WORKER_BODIES, WORKER_HAT, WORKER_GEAR })', context);
   for (const [build, { R }] of Object.entries(WORKER_BODIES)) {
-    // The top edge of the eye's bezel (radius er + .03, out to R + .012), after the eye tilts up.
-    const y = (R * WORKER_EYE.size + .03) * Math.cos(WORKER_EYE.tilt) + (R + .012) * Math.sin(WORKER_EYE.tilt);
-    assert.ok(y < (R + .03) * Math.cos(WORKER_HAT_REACH) - .01, `${build}: the brim would cover the eye`);
+    context.R = R;
+    const eye = vm.runInContext('workerEyeTop(R)', context), under = vm.runInContext(`workerPeakUnder(R, ${eye.z})`, context);
+    assert.ok(under > eye.y + .005, `${build}: the peak would cover the eye`);
+    // The shell is wider than the body where it sits, and its top clears the body's top.
+    assert.ok(R * WORKER_HAT.width > Math.sqrt(R * R - (R * WORKER_HAT.base) ** 2) + .05, `${build}: the shell is not wider than the head`);
+    assert.ok(R * (WORKER_HAT.base + WORKER_HAT.height) > R + .1, `${build}: the hat does not stand up from the head`);
   }
   assert.ok(!WORKER_GEAR.includes('headphones'), 'headphones would go through the hard hat');
 });

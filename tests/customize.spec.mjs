@@ -112,7 +112,7 @@ test('subagents show up as small yellow workers in either crew, and their parent
         smaller: sub.scale * sub.rig.scale.y < main.scale * main.rig.scale.y,
       };
     });
-    expect(look.sub, crew).toEqual({ worker: true, hat: true, pet: false, lens: true, parentColor: true });   // the hat's ridge is the parent's color
+    expect(look.sub, crew).toEqual({ worker: true, hat: true, pet: false, lens: true, parentColor: true });   // the hat's badge is the parent's color
     expect(look.main, crew).toEqual({ worker: false, hat: null, pet: crew === 'pets' });
     expect(look.smaller, crew).toBe(true);
   }
