@@ -389,6 +389,8 @@ function updateAgent(a, dt, sdt) {
   a.tilt += (tilt - a.tilt) * k; a.head.rotation.x = a.tilt; a.head.rotation.y += (headYaw - a.head.rotation.y) * k;
   a.pivot.position.y = a.pelvisY + bob;
   a.lean = (a.lean || 0) + (lean - (a.lean || 0)) * k; a.pivot.rotation.x = a.lean;
+  // Workers waddle: the capsule rocks from foot to foot in time with the steps.
+  if (a.worker || a.roll) { a.roll = (a.roll || 0) + ((a.worker && moving ? -legL * .16 : 0) - (a.roll || 0)) * k; a.pivot.rotation.z = a.roll; }
   a.carry.visible = carrying;
   if (a.cupDown) a.cupDown.visible = cupDown;
   if (a.coffee) { a.coffee.visible = holdsCup;
