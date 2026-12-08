@@ -19,7 +19,7 @@ test('the Agents rail shows the current project in either grouping', async ({ pa
 
   await page.getByRole('button', { name: 'By project' }).click();
   await expect(current).toContainText('e2e-alpha');
-  await floors.getByRole('button', { name: 'Rooftop terrace' }).click();
+  await floors.getByRole('button', { name: /^Rooftop (terrace|party)/ }).click();
   await expect(viewing).toHaveText('Rooftop');
   await expect(current).toHaveCount(0);
   await floors.getByRole('button', { name: 'Whole building' }).click();
