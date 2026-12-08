@@ -37,12 +37,16 @@ canvas.addEventListener('pointermove', e => {
   }
 });
 function endPtr(e) {
-  if (ptrs.size === 1 && moved < 6 && e.type === 'pointerup') { const s = screenAt(e.clientX, e.clientY), a = viewMode === 'screen' ? null : agentAt(e.clientX, e.clientY);
+  if (ptrs.size === 1 && moved < 6 && e.type === 'pointerup' && e.button === 0) {
+    const s = screenAt(e.clientX, e.clientY), a = viewMode === 'screen' ? null : agentAt(e.clientX, e.clientY);
+    const f = !a && !s && viewMode !== 'screen' ? floorAt(e.clientX, e.clientY) : null;
+    if (!a && !detail.hidden) select(null);                         // dismiss on a scene click, while keeping its navigation action
     if (viewMode === 'screen') {                                    // up close: a row opens that agent's changes, anywhere off the screens goes back
       const row = s && s.on === zoom.on && (s.on.rows || []).find(r => s.y >= r.y0 && s.y < r.y1);
       if (!s) unzoom(); else if (s.on !== zoom.on) zoomTo(s.on); else if (row) openReview(row.m);
     } else if (a) select(a, true); else if (s) zoomTo(s.on);
-    else { const f = floorAt(e.clientX, e.clientY); if (f && (f !== curFloor || viewMode === 'building')) flyToFloor(f.i); else select(null); } }
+    else if (f && (f !== curFloor || viewMode === 'building')) flyToFloor(f.i);
+  }
   ptrs.delete(e.pointerId); if (ptrs.size < 2) pinch = null;
 }
 function dropPtrs() { ptrs.clear(); pinch = null; }
@@ -145,7 +149,8 @@ function rosterHtml(mains) {
   return floors.slice().reverse().map(f => {
     const ms = list.filter(m => m.floor === f); if (!ms.length) return '';
     const active = ms.filter(m => m.busy).length;
-    return `<button class="floor-row${f === curFloor ? ' on' : ''}" data-floor="${f.i}"><b>${esc(f.name)}</b>${floorNews(f)}<span class="fl-meta">${active ? `${active} active · ` : ''}Floor ${floorNum(f)}</span></button>`
+    const current = f === curFloor && onFloor() ? ' aria-current="location"' : '';
+    return `<button class="floor-row" data-floor="${f.i}"${current}><b>${esc(f.name)}</b>${floorNews(f)}<span class="fl-meta">${active ? `${active} active · ` : ''}Floor ${floorNum(f)}</span></button>`
       + ms.map(familyRows).join('');
   }).join('');
 }

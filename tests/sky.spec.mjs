@@ -3,20 +3,7 @@ import { test, expect, open } from './office.mjs';
 // Step the scene by hand, so each check sees an exact amount of time pass.
 const run = (page, seconds) => page.evaluate(s => { window.agentOffice.held = true; for (let t = 0; t < s; t += .05) step(.05); }, seconds);
 
-// Fly a whole helicopter route; keep its lowest clearance over the roof under it and whether it was ever on screen.
-const fly = page => page.evaluate(() => {
-  window.agentOffice.held = true; heliFlight.wait = 0; step(.05);
-  const started = heli.visible; let clearance = Infinity, seen = false, steps = 0; const p = new THREE.Vector3();
-  while (heli.visible && steps++ < 2000) {
-    step(.05); if (!heli.visible) break;
-    const c = hCell(heli.position.x, heli.position.z); if (c >= 0) clearance = Math.min(clearance, heli.position.y - HGRID.top[c]);
-    heli.getWorldPosition(p).project(camera); if (Math.abs(p.x) < 1 && Math.abs(p.y) < 1 && p.z < 1) seen = true;
-  }
-  return { started, clearance, seen, gone: !heli.visible };
-});
-
-// One page for all of it: CI draws in software, and every extra page load costs it many seconds.
-test('clouds drift, roof lights blink and a helicopter crosses over the roofs and goes away', async ({ page, office }) => {
+test('clouds drift, roof lights blink and the skyline has no aircraft', async ({ page, office }) => {
   await open(page, office);
   const before = await page.evaluate(() => clouds.rotation.y);
   const glow = [];
@@ -24,21 +11,31 @@ test('clouds drift, roof lights blink and a helicopter crosses over the roofs an
   expect(await page.evaluate(() => clouds.rotation.y)).toBeGreaterThan(before);
   expect(Math.max(...glow) - Math.min(...glow)).toBeGreaterThan(.3);
 
-  for (const city of ['generic', 'sf']) {
-    expect(await page.evaluate(c => setCity(c), city)).toBe(true);
-    const flight = await fly(page);
-    expect(flight, city).toMatchObject({ started: true, seen: true, gone: true });
-    expect(flight.clearance, city).toBeGreaterThan(5);
+  for (const cityId of ['generic', 'sf']) {
+    expect(await page.evaluate(c => setCity(c), cityId)).toBe(true);
+    expect(await page.evaluate(() => city.children.filter(o => o.isGroup).every(o => o === skyline)), cityId).toBe(true);
   }
   expect(await page.evaluate(() => skyline.children.some(o => o.isPoints))).toBe(true);   // lights on San Francisco's tall towers
+});
+
+test('clouds get their color from the material and their shape from an opacity mask', async ({ page, office }) => {
+  await open(page, office);
+  const mask = await page.evaluate(() => {
+    const { map, alphaMap } = clouds.material;
+    const { data } = alphaMap.image;
+    const levels = new Set();
+    for (let i = 1; i < data.length; i += 4) levels.add(data[i]);
+    return { hasColorMap: !!map, usesPixelData: alphaMap.isDataTexture, clear: levels.has(0), dense: Math.max(...levels), shades: levels.size };
+  });
+  expect(mask).toMatchObject({ hasColorMap: false, usesPixelData: true, clear: true });
+  expect(mask.dense).toBeGreaterThan(200);
+  expect(mask.shades).toBeGreaterThan(100);
 });
 
 test('with reduced motion the sky holds still', async ({ page, office }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await open(page, office);
   const before = await page.evaluate(() => clouds.rotation.y);
-  await page.evaluate(() => { heliFlight.wait = 0; });
   await run(page, 3);
   expect(await page.evaluate(() => clouds.rotation.y)).toBe(before);
-  expect(await page.evaluate(() => heli.visible)).toBe(false);
 });
