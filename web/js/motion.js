@@ -263,8 +263,6 @@ function updateAgent(a, dt, sdt) {
     else { g.position.x += dx / d * step; g.position.z += dz / d * step; a.yawT = Math.atan2(dx, dz); }
   } else if (a.spot && a.spot.face) a.yawT = a.chatYaw ?? yawOf(a.spot.face) + (swivel ? Math.sin(a.animT * .8) * .45 : 0);
   a.yaw = lerpAngle(a.yaw, a.yawT ?? a.yaw, 1 - Math.exp(-sdt * (swivel ? 3 : 10))); g.rotation.y = a.yaw;
-  // The chair turns with whoever sits in it. Chairs are shared by every floor, so only the floor on show may move them.
-  if (!a.path.length && a.spot && a.spot.chair && a.floor === curFloor) a.spot.chair.rotation.y = a.yaw;
   const targetAppear = a.leaving ? 0 : 1; a.appear += (targetAppear - a.appear) * (1 - Math.exp(-sdt * 6));
   g.scale.setScalar(a.scale * Math.max(.001, a.appear));
   a.animT += sdt; const t = a.animT; const moving = a.path.length > 0;
@@ -374,8 +372,13 @@ function updateAgent(a, dt, sdt) {
   else if (pacing) { legL = Math.sin(t * 9) * .5 * Math.abs(Math.cos(u)); legR = -legL; }
   else if (seated) legL = legR = -1.45;
   else if (pose === 'shoot') { const u = a.shootU || 0; if (u > .36 && u < .46) legL = legR = -.35; }
-  const seat = seated ? seatAt(a, a.spot) : null, sk = 1 - Math.exp(-dt * 10);
+  const seat = seated ? seatAt(a, a.spot, holdsCup) : null, sk = 1 - Math.exp(-dt * 10);
   a.pelvisY += ((seat ? seat.y : LEG) - a.pelvisY) * sk; a.pelvisZ += ((seat ? seat.z : 0) - a.pelvisZ) * sk;
+  // The chair turns with whoever sits in it and rolls back with a worker (seatAt). Chairs are shared by every floor, so only the floor on show may move them.
+  if (!a.path.length && a.spot && a.spot.chair && a.floor === curFloor) {
+    const c = a.spot.chair, was = c.userData.roll ?? 0, roll = c.userData.roll = was + ((seat ? seat.chair * bodyScale(a) : 0) - was) * sk;
+    c.rotation.y = a.yaw; c.position.set(a.spot.x + Math.sin(a.yaw) * roll, c.position.y, a.spot.z + Math.cos(a.yaw) * roll);
+  }
   const k = 1 - Math.exp(-dt * 12);
   const A = a.arms; A.lz ??= 0; A.ls ??= 1; A.rs ??= 1; A.le ??= ELBOW_REST; A.re ??= ELBOW_REST;
   A.l += (l - A.l) * k; A.r += (r - A.r) * k; A.rz += (rz - A.rz) * k; A.lz += (lz - A.lz) * k; A.ls += (ls - A.ls) * k; A.rs += (rs - A.rs) * k;

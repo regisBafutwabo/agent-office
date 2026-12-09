@@ -188,7 +188,9 @@ function refreshFloorVisuals() {
   curFloor.deskSeats.forEach(s => { s.chairMat.color.set(s.owner ? s.owner.color : sceneT.chair); s.screen.color.set(sceneT.screenOff); });
   agents.forEach(a => { if (a.floor === curFloor) updateScreen(a); });
   screensDirty = true; deskDirty = true;
-  for (const s of Object.values(SPOTS).flat()) if (s.chair) s.chair.rotation.y = yawOf(s.face);   // not how the last floor's sitters left them
+  for (const s of Object.values(SPOTS).flat()) if (s.chair) {   // not how the last floor's sitters left them
+    s.chair.rotation.y = yawOf(s.face); s.chair.position.set(s.x, s.chair.position.y, s.z); s.chair.userData.roll = 0;
+  }
 }
 function goToFloor(i) {
   const f = floors[i]; if (!f) return;
