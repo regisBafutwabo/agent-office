@@ -207,6 +207,17 @@ test('a socket that came through the tunnel closes when the public address chang
   } finally { fs.rmSync(file, { force: true }); }
 });
 
+test('the page\'s files are served only from web/: never through a link out of it', async () => {
+  const web = fileURLToPath(new URL('../web/', import.meta.url)), name = `escape-test-${process.pid}.txt`, link = path.join(web, name);
+  fs.symlinkSync(outside, link);
+  try {
+    const r = await request('GET', `/${name}`);
+    assert.equal(r.status, 403); assert.ok(!r.text.includes('AUDIT_FIXTURE_ONLY'));
+    assert.equal((await request('GET', '/no-such-file.js')).status, 404);
+    assert.equal((await request('GET', '/js/core.js')).status, 200, 'files really in web/ are still served');
+  } finally { fs.rmSync(link, { force: true }); }
+});
+
 test('the page itself is public, carries no key, and cannot be framed', async () => {
   const r = await request('GET', '/');
   assert.equal(r.status, 200);

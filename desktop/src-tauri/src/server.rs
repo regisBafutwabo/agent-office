@@ -749,9 +749,24 @@ fn page_policy(html: &[u8], socket: &str) -> String {
     ].join("; ")
 }
 
+/// Whether `path` is a link out of web/. A release build holds web/ inside the app, so nothing on disk is read. A debug
+/// build reads web/ from disk, and rust-embed follows links there wherever they point, so those are refused, as
+/// bridge/server.js refuses them.
+fn link_out_of_web(path: &str) -> bool {
+    if !cfg!(debug_assertions) { return false; }
+    let web = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web");
+    match (web.join(path).canonicalize(), web.canonicalize()) {
+        (Ok(file), Ok(web)) => !file.starts_with(web),
+        _ => false,
+    }
+}
+
 async fn asset(Extension(via): Extension<Via>, uri: Uri, headers: HeaderMap) -> Response {
     let path = uri.path().trim_start_matches('/');
     let path = if path.is_empty() { "index.html" } else { path };
+    if link_out_of_web(path) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     match Web::get(path) {
         Some(file) => {
             let mime = mime_guess::from_path(path).first_or_octet_stream();
@@ -1339,6 +1354,25 @@ mod tests {
             assert!(!state["sessions"].to_string().contains("old-hook"));
         }).await.unwrap();
         assert_eq!(seen.lock().unwrap().len(), 3, "the app hears of each kind once");
+    }
+
+    /// A release build holds web/ inside the app. A debug build reads it from disk, where a link in web/ could point
+    /// anywhere: only files that really lie in web/ are served. bridge/server.js checks the same.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_pages_files_are_served_only_from_web_never_through_a_link_out_of_it() {
+        let outside = std::env::temp_dir().join(format!("office-outside-{}-{}.txt", std::process::id(), auth::random_hex()));
+        std::fs::write(&outside, "AUDIT_FIXTURE_ONLY outside web").unwrap();
+        let name = format!("escape-test-rs-{}.txt", std::process::id());
+        let link = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web").join(&name);
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        let port = serve().await;
+        let (escape, inside) = tokio::task::spawn_blocking(move || (request(port, "GET", &format!("/{name}"), &[], b""), request(port, "GET", "/js/core.js", &[], b"").0)).await.unwrap();
+        let _ = std::fs::remove_file(&link);
+        let _ = std::fs::remove_file(&outside);
+        assert_eq!(escape.0, 403);
+        assert!(!escape.2.contains("AUDIT_FIXTURE_ONLY"));
+        assert_eq!(inside, 200, "files really in web/ are still served");
     }
 
     #[tokio::test(flavor = "multi_thread")]

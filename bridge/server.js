@@ -19,6 +19,7 @@ import { outdatedPlugin } from './upgrade.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const WEB = path.join(ROOT, 'web');
+const realWeb = fs.promises.realpath(WEB);                         // where web/ really is, if the checkout's path has a link in it
 const THREE_JS = path.join(ROOT, 'node_modules', 'three', 'build', 'three.min.js');
 const THREE_EXAMPLES = path.join(ROOT, 'node_modules', 'three', 'examples', 'js');
 const VENDOR = { '/vendor/GLTFLoader.js': path.join(THREE_EXAMPLES, 'loaders', 'GLTFLoader.js'), '/vendor/SkeletonUtils.js': path.join(THREE_EXAMPLES, 'utils', 'SkeletonUtils.js') };
@@ -257,7 +258,10 @@ async function handle(req, res) {
   const rel = url.pathname === '/' ? 'index.html' : decodeURIComponent(url.pathname).replace(/^\/+/, '');
   const file = path.resolve(WEB, rel);
   if (!file.startsWith(WEB + path.sep)) { res.writeHead(403); res.end(); return; }
-  sendFile(res, file, {}, `${via === 'public' ? 'wss' : 'ws'}://${req.headers.host}`);
+  // A link inside web/ could point anywhere, so only a file that really lies in web/ is served, as with packs (packs.js).
+  let real; try { real = await fs.promises.realpath(file); } catch { res.writeHead(404); res.end('Not found'); return; }
+  if (!real.startsWith(await realWeb + path.sep)) { res.writeHead(403); res.end(); return; }
+  sendFile(res, real, {}, `${via === 'public' ? 'wss' : 'ws'}://${req.headers.host}`);
 }
 
 // The page offers its key as a subprotocol (browsers can't set headers on a WebSocket); hooks' key doesn't open it.
