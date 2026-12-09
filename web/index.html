@@ -1,6 +1,15 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Agent Office</title>
+<!-- Saved to the home screen of a phone or tablet, the office opens full screen with its own icon and name. -->
+<link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Agent Office">
+<meta name="theme-color" content="#E6ECEE" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0B1114" media="(prefers-color-scheme: dark)">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=Bangers&display=swap">
@@ -22,7 +31,7 @@
       <div><h1>Agent Office</h1><p id="mode-line">Starting…</p></div>
     </div>
     <div class="stats glass" id="stats"></div>
-    <div class="spacer"></div>
+    <div class="spacer wall-keep"></div>
     <div class="seg glass" role="group" aria-label="View">
       <button id="view-3d" aria-pressed="true">3D</button>
       <button id="view-plan" aria-pressed="false">Plan</button>
@@ -40,11 +49,16 @@
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
       <span class="bell-count" id="recap-count">0</span>
     </button>
+    <button class="btn glass mute-btn wall-keep" id="mute-btn" aria-pressed="false" aria-label="Mute sounds" title="Mute sounds  M">
+      <svg class="snd-on" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 5a10 10 0 0 1 0 14"/></svg>
+      <svg class="snd-off" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="m22 9-6 6"/><path d="m16 9 6 6"/></svg>
+    </button>
     <button class="btn glass wall-btn" id="wall-btn" aria-pressed="false" title="Wall mode: full screen, big status lights">Wall</button>
     <button class="btn vr-btn glass" id="vr-btn" aria-label="Enter VR (experimental)" title="Enter VR. Experimental: not yet tried on a real headset.">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 8.5A2.5 2.5 0 0 1 5.5 6h13A2.5 2.5 0 0 1 21 8.5v6a2.5 2.5 0 0 1-2.5 2.5h-3l-2-2.5h-3L8.5 17h-3A2.5 2.5 0 0 1 3 14.5z"/><circle cx="8" cy="11.5" r="1.5"/><circle cx="16" cy="11.5" r="1.5"/></svg>
       <span>Enter VR <small>beta</small></span>
     </button>
+    <button class="btn glass wall-exit wall-keep" id="wall-exit" hidden>Exit wall mode</button>
   </header>
 
   <div class="tops" id="tops">
@@ -63,7 +77,6 @@
     </section>
   </div>
   <div class="wall-bar" id="wall-bar" aria-label="Every agent"></div>
-  <button class="btn glass wall-exit" id="wall-exit" hidden>Exit wall mode</button>
 
   <nav class="lift glass" id="lift" aria-label="Floors">
     <div class="lift-head">
@@ -86,6 +99,7 @@
     <button class="icon-btn sm" id="panel-hide" aria-label="Hide panel" title="Hide panel  ]"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>
     </div>
     <div class="tabpane" id="tab-agents">
+      <div class="roster-location" role="status"><span>Viewing</span><b id="roster-location"></b></div>
       <div class="roster-bar">
         <div class="seg roster-group" id="roster-group" role="group" aria-label="Group agents"><button data-group="project">By project</button><button data-group="tool">By tool</button></div>
         <button class="btn sm attn-btn" id="roster-attention" aria-pressed="false" hidden>Attention <span class="count" id="attn-count">0</span></button>
@@ -129,11 +143,38 @@
       <h3>Sounds</h3>
       <div class="toggles">
         <label><input type="checkbox" id="opt-sound" checked> Chime when an agent finishes or needs you</label>
+        <label><input type="checkbox" id="opt-hear" checked> Hear the selected agent at work</label>
       </div>
-      <p class="note">Every agent hums its own little tune when it's done, so you can tell who finished without looking. When one needs you, it knocks.</p>
+      <div class="try-sounds" role="group" aria-labelledby="try-sounds-title">
+        <span id="try-sounds-title">Try the sounds</span>
+        <button type="button" class="btn sm" data-try="typing">Typing</button>
+        <button type="button" class="btn sm" data-try="walking">Walking</button>
+        <button type="button" class="btn sm" data-try="rug">On a rug</button>
+        <button type="button" class="btn sm" data-try="running">Running</button>
+        <button type="button" class="btn sm" data-try="page">Page turn</button>
+        <button type="button" class="btn sm" data-try="cup">Cup</button>
+        <button type="button" class="btn sm" data-try="door">Door</button>
+        <button type="button" class="btn sm" data-try="coffee">Coffee</button>
+        <button type="button" class="btn sm" data-try="sofa">Sofa</button>
+        <button type="button" class="btn sm" data-try="beanbag">Beanbag</button>
+        <button type="button" class="btn sm" data-try="basketball">Basketball</button>
+        <button type="button" class="btn sm" data-try="arcade">Arcade</button>
+        <button type="button" class="btn sm" data-try="waiting">Waiting</button>
+        <button type="button" class="btn sm" data-try="stuck">Stuck</button>
+        <button type="button" class="btn sm" data-try="cheer">Cheer</button>
+        <button type="button" class="btn sm" data-try="sip">Sip</button>
+        <button type="button" class="btn sm" data-try="chime">Chime</button>
+      </div>
+      <p class="note" id="try-muted" hidden>Sounds are muted. Use the speaker button at the top to hear them again.</p>
+      <p class="note">Every agent hums its own little tune when it's done, so you can tell who finished without looking. When one needs you, it knocks. Pick an agent to hear it at work: keys as it types, steps as it walks.</p>
       <h3>Privacy</h3>
       <div class="toggles">
         <label title="Off: the office keeps and shows file names only, never the lines an agent changed."><input type="checkbox" id="opt-code" checked> Show code in agent cards and reviews</label>
+      </div>
+      <h3 class="live-only" id="devices-title" hidden>Other devices</h3>
+      <div class="devices live-only" id="devices" hidden>
+        <p>See this office on your phone, tablet or TV, from anywhere.</p>
+        <button class="btn sm" id="pair-open">Connect a device</button>
       </div>
       <h3 id="connect-title" hidden>Connect agents</h3>
       <div class="connect-list" id="connect-list" hidden></div>
@@ -157,40 +198,42 @@
       <span class="pill" id="d-pill"></span>
       <button class="icon-btn sm" id="d-close" aria-label="Close agent details"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     </div>
-    <p class="d-activity" id="d-activity"></p>
-    <div class="d-alert" id="d-alert" hidden></div>
-    <div class="d-ctx" id="d-ctx" hidden title="How much of its context window this chat fills. Near the top, Claude Code compacts it and the details get summarized."><span>Memory</span><span class="bar"><i id="d-ctx-bar"></i></span><small id="d-ctx-text"></small></div>
-    <div class="d-chg" id="d-chg" hidden>
-      <div class="chg-top"><b id="chg-n"></b><span><span id="chg-what"></span><small id="chg-since"></small></span><button class="btn sm" id="chg-open">Review</button></div>
-      <div class="chg-edit" id="chg-edit" hidden><header id="chg-edit-head"></header><div class="code" id="chg-edit-code" hidden></div></div>
-      <div class="chg-warn" id="chg-warn" hidden></div>
-    </div>
-    <details class="d-mem" id="d-mem" hidden><summary id="d-mem-sum"></summary><ol id="d-mem-list"></ol></details>
-    <div class="perm" id="d-perm" hidden>
-      <div class="perm-head">Wants to run <b id="d-perm-tool"></b></div>
-      <code id="d-perm-cmd"></code>
-      <div class="perm-actions">
-        <button class="btn primary" id="d-allow">Allow</button>
-        <button class="btn" id="d-deny">Deny</button>
-        <button class="btn ghost" id="d-defer" hidden>Answer in Claude Code</button>
-        <small id="d-perm-timer"></small>
+    <div class="d-body">
+      <p class="d-activity" id="d-activity"></p>
+      <div class="d-alert" id="d-alert" hidden></div>
+      <div class="d-ctx" id="d-ctx" hidden title="How much of its context window this chat fills. Near the top, Claude Code compacts it and the details get summarized."><span>Memory</span><span class="bar"><i id="d-ctx-bar"></i></span><small id="d-ctx-text"></small></div>
+      <div class="d-chg" id="d-chg" hidden>
+        <div class="chg-top"><b id="chg-n"></b><span><span id="chg-what"></span><small id="chg-since"></small></span><button class="btn sm" id="chg-open">Review</button></div>
+        <div class="chg-edit" id="chg-edit" hidden><header id="chg-edit-head"></header><div class="code" id="chg-edit-code" hidden></div></div>
+        <div class="chg-warn" id="chg-warn" hidden></div>
       </div>
-    </div>
-    <p class="d-note" id="d-note" hidden></p>
-    <div class="seg d-tabs" role="tablist" aria-label="Agent details">
-      <button role="tab" id="d-tab-chat" data-tab="chat" aria-controls="d-chat">Chat</button>
-      <button role="tab" id="d-tab-activity" data-tab="activity" aria-controls="d-log">Activity</button>
-    </div>
-    <ol class="chat" id="d-chat" role="tabpanel" aria-labelledby="d-tab-chat"></ol>
-    <ol class="log" id="d-log" role="tabpanel" aria-labelledby="d-tab-activity"></ol>
-    <form class="d-form" id="d-form">
-      <input type="text" id="d-prompt" autocomplete="off" placeholder="Give this agent a task">
-      <button class="btn primary" type="submit">Send</button>
-    </form>
-    <div class="d-actions">
-      <button class="btn primary" id="d-open" hidden>Open in app</button>
-      <button class="btn ghost sm" id="d-follow" aria-pressed="false">Follow</button>
-      <button class="btn ghost sm" id="d-spawn">Spawn a subagent</button>
+      <details class="d-mem" id="d-mem" hidden><summary id="d-mem-sum"></summary><ol id="d-mem-list"></ol></details>
+      <div class="perm" id="d-perm" hidden>
+        <div class="perm-head">Wants to run <b id="d-perm-tool"></b></div>
+        <code id="d-perm-cmd"></code>
+        <div class="perm-actions">
+          <button class="btn primary" id="d-allow">Allow</button>
+          <button class="btn" id="d-deny">Deny</button>
+          <button class="btn ghost" id="d-defer" hidden>Answer in Claude Code</button>
+          <small id="d-perm-timer"></small>
+        </div>
+      </div>
+      <p class="d-note" id="d-note" hidden></p>
+      <div class="seg d-tabs" role="tablist" aria-label="Agent details">
+        <button role="tab" id="d-tab-chat" data-tab="chat" aria-controls="d-chat">Chat</button>
+        <button role="tab" id="d-tab-activity" data-tab="activity" aria-controls="d-log">Activity</button>
+      </div>
+      <ol class="chat" id="d-chat" role="tabpanel" aria-labelledby="d-tab-chat"></ol>
+      <ol class="log" id="d-log" role="tabpanel" aria-labelledby="d-tab-activity"></ol>
+      <form class="d-form" id="d-form">
+        <input type="text" id="d-prompt" autocomplete="off" placeholder="Give this agent a task">
+        <button class="btn primary" type="submit">Send</button>
+      </form>
+      <div class="d-actions">
+        <button class="btn primary" id="d-open" hidden>Open in app</button>
+        <button class="btn ghost sm" id="d-follow" aria-pressed="false">Follow</button>
+        <button class="btn ghost sm" id="d-spawn">Spawn a subagent</button>
+      </div>
     </div>
   </section>
 
@@ -249,6 +292,34 @@
     <div class="wn-body" id="wn-body"></div>
     <div class="guide-actions"><button class="btn ghost" id="wn-later">Later</button><button class="btn primary" id="wn-go">Restart to update</button></div>
   </dialog>
+  <dialog class="city-picker pair" id="pair" aria-labelledby="pair-title">
+    <h2 id="pair-title">Connect a device</h2>
+    <form id="pair-ask" hidden>
+      <p>A phone, tablet or TV reaches this office through its own address on the internet, such as a Cloudflare Tunnel to this computer. Type that address.</p>
+      <label class="field">Address <input id="pair-address" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://office.example.com" required></label>
+      <p class="pair-error" id="pair-address-error" role="alert" hidden></p>
+      <p><a href="https://github.com/regisBafutwabo/agent-office/blob/main/docs/remote-access.md" target="_blank" rel="noopener">How to set up an address ↗</a></p>
+      <div class="guide-actions"><button type="button" class="btn ghost" id="pair-cancel">Cancel</button><button class="btn primary" id="pair-save">Save</button></div>
+    </form>
+    <div id="pair-show" hidden>
+      <p>On the other device, go to <b id="pair-host"></b> and type this code.</p>
+      <output class="pair-code" id="pair-code" aria-live="polite"></output>
+      <p class="pair-timer" id="pair-timer"></p>
+      <div class="pair-scan" id="pair-scan"><svg class="pair-qr" id="pair-qr" role="img" aria-label="QR code that opens the office on the other device"></svg><p>Or scan this with the camera of a phone or tablet.</p></div>
+      <div class="pair-link"><code id="pair-link"></code><button type="button" class="btn sm" id="pair-copy">Copy link</button></div>
+      <p class="pair-note">Or send the link to the device. It opens the office there, once.</p>
+      <div class="guide-actions"><button type="button" class="btn ghost" id="pair-change">Change address</button><button type="button" class="btn" id="pair-new">New code</button><button type="button" class="btn primary" id="pair-done">Done</button></div>
+    </div>
+  </dialog>
+  <dialog class="city-picker signin" id="signin" aria-labelledby="signin-title" aria-describedby="signin-description">
+    <form id="signin-form">
+      <h2 id="signin-title">Connect this device</h2>
+      <p id="signin-description">On your computer, open Agent Office, go to Customize and click <b>Connect a device</b>. Type the code it shows.</p>
+      <input class="signin-code" id="signin-code" aria-label="Code from your computer" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" maxlength="12" placeholder="ABCD-EFGH" enterkeyhint="go" required>
+      <p class="pair-error" id="signin-error" role="alert" hidden>That code didn’t work. It can be mistyped, used already or more than 5 minutes old. Make a new one on your computer.</p>
+      <div class="guide-actions"><button type="button" class="btn ghost" id="signin-later">Not now</button><button class="btn primary" id="signin-go">Connect</button></div>
+    </form>
+  </dialog>
   <dialog class="city-picker" id="city-picker" aria-labelledby="city-title" aria-describedby="city-description">
     <h2 id="city-title">Pick your city</h2>
     <p id="city-description">Choose the view outside. You can change it in Customize.</p>
@@ -274,11 +345,15 @@
 <script src="js/vr.js"></script>
 <script src="js/live.js"></script>
 <script src="js/watchdogs.js"></script>
+<script src="js/foley.js"></script>
+<script src="js/hear.js"></script>
 <script src="js/outcomes.js"></script>
 <script src="js/changes.js"></script>
 <script src="js/events.js"></script>
 <script src="js/recap.js"></script>
 <script src="js/update.js"></script>
+<script src="vendor/qrcode.js"></script>
+<script src="js/devices.js"></script>
 <script src="js/tour.js"></script>
 <script src="js/connection.js"></script>
 <script src="js/boot.js"></script>

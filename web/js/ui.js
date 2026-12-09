@@ -37,12 +37,16 @@ canvas.addEventListener('pointermove', e => {
   }
 });
 function endPtr(e) {
-  if (ptrs.size === 1 && moved < 6 && e.type === 'pointerup') { const s = screenAt(e.clientX, e.clientY), a = viewMode === 'screen' ? null : agentAt(e.clientX, e.clientY);
+  if (ptrs.size === 1 && moved < 6 && e.type === 'pointerup' && e.button === 0) {
+    const s = screenAt(e.clientX, e.clientY), a = viewMode === 'screen' ? null : agentAt(e.clientX, e.clientY);
+    const f = !a && !s && viewMode !== 'screen' ? floorAt(e.clientX, e.clientY) : null;
+    if (!a && !detail.hidden) select(null);                         // dismiss on a scene click, while keeping its navigation action
     if (viewMode === 'screen') {                                    // up close: a row opens that agent's changes, anywhere off the screens goes back
       const row = s && s.on === zoom.on && (s.on.rows || []).find(r => s.y >= r.y0 && s.y < r.y1);
       if (!s) unzoom(); else if (s.on !== zoom.on) zoomTo(s.on); else if (row) openReview(row.m);
     } else if (a) select(a, true); else if (s) zoomTo(s.on);
-    else { const f = floorAt(e.clientX, e.clientY); if (f && (f !== curFloor || viewMode === 'building')) flyToFloor(f.i); else select(null); } }
+    else if (f && (f !== curFloor || viewMode === 'building')) flyToFloor(f.i);
+  }
   ptrs.delete(e.pointerId); if (ptrs.size < 2) pinch = null;
 }
 function dropPtrs() { ptrs.clear(); pinch = null; }
@@ -59,6 +63,7 @@ addEventListener('keydown', e => {
   }
   if (e.key === '[') setLiftOpen(liftEl.classList.contains('collapsed'));
   if (e.key === ']') setPanelOpen(!panelOpen());
+  if ((e.key === 'm' || e.key === 'M') && !e.metaKey && !e.ctrlKey && !e.altKey && !e.repeat) setMuted(!soundMuted());
   if (e.key === '\\') { const show = liftEl.classList.contains('collapsed') && !panelOpen(); setLiftOpen(show); setPanelOpen(show); }
   if (e.target.closest('.panel,.detail,.lift,.toasts,[role=tablist]')) return;   // let focused lists scroll and tabs take arrows
   if (e.key === 'PageUp') { goToFloor(Math.min(floors.length - 1, curFloor.i + 1)); e.preventDefault(); }
@@ -123,7 +128,7 @@ function toolGroup(a) {
   const s = a.parent || a;
   if (viaT3(s)) return 'T3 Code';
   if (AGENT_NAMES[s.agentName]) return AGENT_NAMES[s.agentName];
-  return { desktop: 'Claude app', terminal: 'Claude Code · terminal', sdk: 'Claude Code · SDK' }[s.entrypoint] || 'Claude Code';
+  return { desktop: 'Claude app', terminal: 'Claude Code · terminal', sdk: 'Claude Code · SDK', multica: 'Multica' }[s.entrypoint] || 'Claude Code';
 }
 const groupBy = () => uiPrefs.group === 'tool' ? 'tool' : 'project';
 let attentionOnly = false;
@@ -145,7 +150,8 @@ function rosterHtml(mains) {
   return floors.slice().reverse().map(f => {
     const ms = list.filter(m => m.floor === f); if (!ms.length) return '';
     const active = ms.filter(m => m.busy).length;
-    return `<button class="floor-row${f === curFloor ? ' on' : ''}" data-floor="${f.i}"><b>${esc(f.name)}</b>${floorNews(f)}<span class="fl-meta">${active ? `${active} active · ` : ''}Floor ${floorNum(f)}</span></button>`
+    const current = f === curFloor && onFloor() ? ' aria-current="location"' : '';
+    return `<button class="floor-row" data-floor="${f.i}"${current}><b>${esc(f.name)}</b>${floorNews(f)}<span class="fl-meta">${active ? `${active} active · ` : ''}Floor ${floorNum(f)}</span></button>`
       + ms.map(familyRows).join('');
   }).join('');
 }
@@ -329,7 +335,7 @@ function renderDetail() {
   // While a held request shows Allow/Deny, the note would only contradict it.
   const note = $('#d-note'); note.hidden = !a.live || !!(a.approval && a.approval.live);
   if (!note.hidden) { const w = a.state === 'waiting'; note.classList.toggle('warn', w);
-    const src = a.parent || a, app = viaT3(a) ? 'T3 Code' : AGENT_NAMES[src.agentName] || `Claude Code (${(ENTRY[src.entrypoint] || 'Claude Code').toLowerCase()})`;
+    const src = a.parent || a, app = viaT3(a) ? 'T3 Code' : src.entrypoint === 'multica' ? 'Multica' : AGENT_NAMES[src.agentName] || `Claude Code (${(ENTRY[src.entrypoint] || 'Claude Code').toLowerCase()})`;
     note.textContent = w ? `Answer this in ${app}.` : `Watching this session live. Reply to it in ${app}.`; }
 }
 // The card shows the agent's chat; its hook events sit one tab over, under Activity.

@@ -11,9 +11,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
+import { issueCode, codeFile } from './auth.js';
 
 const SERVER = fileURLToPath(new URL('./server.js', import.meta.url));
-let root, data, port, child, ui, hook, repo, outside;
+let root, data, port, child, ui, hook, repo, outside, started;
 
 const freePort = () => new Promise(resolve => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); }); });
 function request(method, url, { headers = {}, body } = {}) {
@@ -30,8 +31,10 @@ const page = (h = {}) => ({ authorization: `Bearer ${ui}`, ...h });
 const hookHeaders = (h = {}) => ({ 'x-agent-office-token': hook, 'content-type': 'application/json', ...h });
 const sendHook = (payload, h) => request('POST', '/hook', { headers: hookHeaders(h), body: JSON.stringify(payload) });
 const alive = async () => assert.equal((await request('GET', '/api/auth', { headers: page() })).status, 204);
-function socket({ key = ui, origin, host } = {}) {
-  const headers = { host: host || `127.0.0.1:${port}` }; if (origin) headers.origin = origin;
+// What Cloudflare adds to each request it sends through the tunnel: the visitor came over https.
+const TUNNEL = { 'x-forwarded-proto': 'https', 'cf-visitor': '{"scheme":"https"}' };
+function socket({ key = ui, origin, host, headers: extra = {} } = {}) {
+  const headers = { ...extra, host: host || `127.0.0.1:${port}` }; if (origin) headers.origin = origin;
   const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`, key ? ['agent-office', `agent-office.token.${key}`] : ['agent-office'], { headers });
   const messages = []; ws.on('message', m => messages.push(JSON.parse(m)));
   const opened = new Promise(resolve => { ws.on('open', () => resolve({ ok: true })); ws.on('unexpected-response', (_, res) => resolve({ ok: false, status: res.statusCode })); ws.on('error', () => resolve({ ok: false })); });
@@ -69,13 +72,26 @@ before(async () => {
   const home = path.join(root, 'home'); fs.mkdirSync(home);
   child = spawn(process.execPath, [SERVER], { env: { ...process.env, HOME: home, AGENT_OFFICE_DATA: data, AGENT_OFFICE_PACKS: path.join(root, 'packs'), AGENT_OFFICE_PORT: String(port), AGENT_OFFICE_HOST: '127.0.0.1' }, stdio: ['ignore', 'pipe', 'pipe'] });
   let out = ''; child.stdout.on('data', d => { out += d; }); child.stderr.on('data', d => { out += d; });
-  for (let i = 0; i < 100 && !/#k=/.test(out); i++) await new Promise(r => setTimeout(r, 50));
+  for (let i = 0; i < 100 && !/Waiting for/.test(out); i++) await new Promise(r => setTimeout(r, 50));
   ui = fs.readFileSync(path.join(data, 'ui-token'), 'utf8').trim();
   hook = fs.readFileSync(path.join(data, 'hook-token'), 'utf8').trim().split(': ')[1];
-  assert.ok(out.includes(`#k=${ui}`), out);
+  started = out;
   assert.equal((await sendHook({ hook_event_name: 'SessionStart', session_id: 'sec-test', cwd: repo })).status, 204);
 });
 after(() => { child?.kill(); fs.rmSync(root, { recursive: true, force: true }); });
+
+test('the office prints a one-time link, never its key: it works once, on this computer only', async () => {
+  assert.ok(!started.includes(ui) && !started.includes(hook), started);
+  const code = new RegExp(`http://127\\.0\\.0\\.1:${port}/#code=([0-9a-f]{64})`).exec(started)?.[1];
+  assert.ok(code, started);
+  const login = h => request('POST', '/api/login', { headers: { 'content-type': 'application/json', ...h }, body: JSON.stringify({ code }) });
+  const file = path.join(data, 'public-url');
+  fs.writeFileSync(file, 'https://office.example.com\n');
+  try { assert.equal((await login({ ...TUNNEL, host: 'office.example.com' })).status, 401, 'not through the tunnel'); } finally { fs.rmSync(file, { force: true }); }
+  const r = await login({});
+  assert.equal(r.status, 200); assert.equal(r.json().token, ui);
+  assert.equal((await login({})).status, 401, 'once');
+});
 
 test('reading the office needs the page key; the hook key and no key are refused', async () => {
   assert.equal((await request('GET', '/api/state')).status, 401);
@@ -107,6 +123,117 @@ test('a foreign Host or Origin is refused even with the key', async () => {
     assert.equal((await request('GET', '/api/state', { headers: page({ origin }) })).status, 403, origin);
   assert.equal((await request('GET', '/api/state', { headers: page({ host: `localhost:${port}`, origin: `http://localhost:${port}` }) })).status, 200);
   assert.equal((await request('GET', '/api/state', { headers: page({ host: `192.168.7.7:${port}` }) })).status, 200);   // a phone on the LAN
+});
+
+test('through a tunnel, the office answers at its public address, and only there', async () => {
+  const pub = 'office.example.com', file = path.join(data, 'public-url'), state = h => request('GET', '/api/state', { headers: page({ ...TUNNEL, ...h }) });
+  try {
+    assert.equal((await state({ host: pub })).status, 403, 'no public address set: refused');
+    fs.writeFileSync(file, 'https://office.example.com\n');   // what the page saves; read on each request, no restart
+    assert.equal((await state({ host: pub })).status, 200);
+    assert.equal((await state({ host: pub, origin: 'https://office.example.com' })).status, 200);
+    for (const h of [{ host: pub, origin: 'http://office.example.com' }, { host: pub, origin: 'https://evil.example' }, { host: 'evil.example' }, { host: `${pub}:${port}` }, { host: 'evil.example', origin: 'https://office.example.com' }])
+      assert.equal((await state(h)).status, 403, JSON.stringify(h));
+    assert.equal((await request('GET', '/api/state', { headers: { ...TUNNEL, host: pub } })).status, 401, 'the key is still needed');
+    const r = await request('GET', '/', { headers: { ...TUNNEL, host: pub } });
+    assert.equal(r.status, 200);
+    assert.ok(r.headers['content-security-policy'].includes(`connect-src 'self' wss://${pub} `), r.headers['content-security-policy']);
+    const s = socket({ host: pub, origin: 'https://office.example.com', headers: TUNNEL });
+    assert.equal((await s.opened).ok, true, 'the live socket opens through the tunnel');
+    assert.ok(Array.isArray((await s.next('snapshot')).sessions)); s.ws.close();
+    const plain = socket({ host: pub, origin: 'http://office.example.com', headers: TUNNEL }); assert.equal((await plain.opened).ok, false); plain.ws.terminate();
+    // Hooks run on this computer: the internet can't report events, even with the hook key, or make the office say hooks are outdated.
+    assert.equal((await sendHook({ hook_event_name: 'SessionStart', session_id: 'from-afar', cwd: repo }, { ...TUNNEL, host: pub })).status, 403);
+    assert.equal((await request('POST', '/permission', { headers: hookHeaders({ ...TUNNEL, host: pub }), body: '{}' })).status, 403);
+    // App icons: keyless on this computer, as <img> tags; through the tunnel each new one would ask macOS, so the key.
+    const icon = h => request('GET', '/api/app-icon/nope.png', { headers: h });
+    assert.equal((await icon({ ...TUNNEL, host: pub })).status, 401);
+    const looked = await icon(page({ ...TUNNEL, host: pub }));
+    assert.equal(looked.status, 404, 'with the key it is looked up: no such app');
+    assert.equal(looked.headers['cache-control'], 'no-store', 'nothing on the way keeps an answer through the tunnel');
+    assert.equal((await icon({})).status, 404, 'on this computer no key is needed');
+    if (process.platform === 'darwin') {                               // a real icon, where macOS can look one up
+      const finder = h => request('GET', '/api/app-icon/com.apple.finder.png', { headers: h }), here = await finder({});
+      if (here.status === 200) {
+        assert.equal(here.headers['cache-control'], 'max-age=86400', 'this computer keeps icons a day');
+        const far = await finder(page({ ...TUNNEL, host: pub }));
+        assert.deepEqual([far.status, far.headers['cache-control']], [200, 'no-store']);
+      }
+    }
+    fs.writeFileSync(file, 'http://office.example.com\n');
+    assert.equal((await state({ host: pub })).status, 403, 'an http address is ignored');
+  } finally { fs.rmSync(file, { force: true }); }
+  assert.equal((await state({ host: pub })).status, 403, 'removing the address closes it again');
+  assert.equal((await state()).status, 200);
+});
+
+// A phone saves the office to its home screen without the key: iOS fetches the icon with no cookie or key at all.
+test('the home-screen icons and manifest load without the key, here and through the tunnel', async () => {
+  const file = path.join(data, 'public-url'), files = { '/manifest.webmanifest': 'application/manifest+json', '/icons/apple-touch-icon.png': 'image/png',
+    '/icons/icon-192.png': 'image/png', '/icons/icon-512.png': 'image/png', '/icons/maskable-512.png': 'image/png', '/icons/favicon-32.png': 'image/png' };
+  fs.writeFileSync(file, 'https://office.example.com\n');
+  try {
+    for (const h of [{}, { ...TUNNEL, host: 'office.example.com' }]) for (const [url, type] of Object.entries(files)) {
+      const r = await request('GET', url, { headers: h });
+      assert.equal(r.status, 200, `${url} ${JSON.stringify(h)}`);
+      assert.equal(r.headers['content-type'], type, url);
+    }
+    const manifest = (await request('GET', '/manifest.webmanifest')).json();
+    assert.equal(manifest.name, 'Agent Office'); assert.equal(manifest.display, 'standalone');
+    for (const icon of manifest.icons) assert.equal((await request('GET', '/' + icon.src)).status, 200, icon.src);
+    assert.equal((await request('GET', '/api/state', { headers: { ...TUNNEL, host: 'office.example.com' } })).status, 401, 'the rest still needs the key');
+  } finally { fs.rmSync(file, { force: true }); }
+});
+
+test('through a tunnel, a visitor who reached Cloudflare over plain http is refused, even with the key', async () => {
+  const file = path.join(data, 'public-url'), state = h => request('GET', '/api/state', { headers: page({ host: 'office.example.com', ...h }) });
+  fs.writeFileSync(file, 'https://office.example.com\n');
+  try {
+    for (const h of [{}, { 'x-forwarded-proto': 'http' }, { 'cf-visitor': '{"scheme":"http"}' }, { 'cf-visitor': 'https' }, { 'x-forwarded-proto': 'http', 'cf-visitor': '{"scheme":"http"}' }])
+      assert.equal((await state(h)).status, 403, JSON.stringify(h));
+    for (const h of [{ 'x-forwarded-proto': 'https' }, { 'x-forwarded-proto': 'HTTPS' }, { 'cf-visitor': '{"scheme":"https"}' }])
+      assert.equal((await state(h)).status, 200, JSON.stringify(h));
+    const login = await request('POST', '/api/login', { headers: { host: 'office.example.com', 'x-forwarded-proto': 'http', 'content-type': 'application/json' }, body: JSON.stringify({ code: 'ABCD-EFGH' }) });
+    assert.equal(login.status, 403, 'a pairing code typed over http is refused');
+    const s = socket({ host: 'office.example.com', origin: 'https://office.example.com', headers: { 'x-forwarded-proto': 'http' } });
+    assert.equal((await s.opened).ok, false, 'and so is the live socket'); s.ws.terminate();
+    assert.equal((await state({ host: `127.0.0.1:${port}` })).status, 200, 'this computer needs no such header');
+  } finally { fs.rmSync(file, { force: true }); }
+});
+
+test('a socket that came through the tunnel closes when the public address changes or goes; one on this computer stays', async () => {
+  const file = path.join(data, 'public-url'), OPEN = 1;
+  const closes = (s, ms, why) => Promise.race([new Promise(r => s.ws.on('close', r)), new Promise((_, reject) => setTimeout(() => reject(new Error(why)), ms))]);
+  const through = async () => {
+    const s = socket({ host: 'office.example.com', origin: 'https://office.example.com', headers: TUNNEL });
+    assert.equal((await s.opened).ok, true); await s.next('snapshot'); return s;
+  };
+  fs.writeFileSync(file, 'https://office.example.com\n');
+  try {
+    const here = socket(); await here.opened;
+    const first = await through();
+    await new Promise(r => setTimeout(r, 1500));
+    assert.equal(first.ws.readyState, OPEN, 'the same address keeps it open');
+    fs.writeFileSync(file, 'https://elsewhere.example.com\n');
+    await closes(first, 5000, 'a new address did not close it');
+    fs.writeFileSync(file, 'https://office.example.com\n');
+    const second = await through();
+    fs.rmSync(file);
+    await closes(second, 5000, 'removing the address did not close it');
+    assert.equal(here.ws.readyState, OPEN, 'a socket on this computer stays');
+    here.ws.close();
+  } finally { fs.rmSync(file, { force: true }); }
+});
+
+test('the page\'s files are served only from web/: never through a link out of it', async () => {
+  const web = fileURLToPath(new URL('../web/', import.meta.url)), name = `escape-test-${process.pid}.txt`, link = path.join(web, name);
+  fs.symlinkSync(outside, link);
+  try {
+    const r = await request('GET', `/${name}`);
+    assert.equal(r.status, 403); assert.ok(!r.text.includes('AUDIT_FIXTURE_ONLY'));
+    assert.equal((await request('GET', '/no-such-file.js')).status, 404);
+    assert.equal((await request('GET', '/js/core.js')).status, 200, 'files really in web/ are still served');
+  } finally { fs.rmSync(link, { force: true }); }
 });
 
 test('the page itself is public, carries no key, and cannot be framed', async () => {
@@ -169,6 +296,33 @@ test('malformed URLs, bodies and socket messages are refused without stopping th
   await alive();
 });
 
+test('a page that falls too far behind is closed with 4000, so it connects again for a fresh snapshot', async () => {
+  const slow = socket(); await slow.opened; await slow.next('snapshot');
+  slow.ws.send(JSON.stringify({ type: 'presence', visible: true }));
+  await new Promise(r => setTimeout(r, 100));
+  slow.ws._socket.pause();                                             // it reads nothing more
+  const closed = new Promise(r => slow.ws.on('close', code => r(code)));
+  // While the slow page counts as watching, a permission request waits for it; once it is closed, none does.
+  const watched = () => new Promise(resolve => {
+    const req = http.request({ host: '127.0.0.1', port, method: 'POST', path: '/permission', headers: hookHeaders({ host: `127.0.0.1:${port}` }) }, res => { res.resume(); resolve(res.statusCode !== 204); });
+    req.setTimeout(300, () => { req.destroy(); resolve(true); });
+    req.on('error', () => resolve(true));
+    req.end(JSON.stringify({ hook_event_name: 'PermissionRequest', session_id: 'slow', cwd: repo, tool_name: 'Bash', tool_input: { command: 'ls' } }));
+  });
+  const write = i => sendHook({ hook_event_name: 'PostToolUse', session_id: 'slow', cwd: repo, tool_name: 'Write', tool_input: { file_path: `${repo}/f${i}.txt`, content: Array.from({ length: 6 }, (_, l) => `${i}-${l} ${'x'.repeat(150)}`).join('\n') }, tool_response: {} });
+  let sent = 0;
+  while (await watched()) {
+    assert.ok(sent < 40_000, 'the slow page was never closed');
+    await Promise.all(Array.from({ length: 250 }, () => write(sent++)));
+  }
+  slow.ws._socket.resume();
+  assert.equal(await closed, 4000);
+  const again = socket(); await again.opened;
+  assert.ok(Array.isArray((await again.next('snapshot')).sessions), 'a new connection starts from a fresh snapshot');
+  again.ws.close();
+  await alive();
+});
+
 test('a diff is only for a file the card lists: not unchanged, ignored, or a symlink out of the checkout', async () => {
   const diff = async p => (await request('GET', `/api/changes/diff?session=sec-test&path=${encodeURIComponent(p)}`, { headers: page() })).json();
   const ok = await diff('changed.txt');
@@ -197,6 +351,19 @@ test('packs serve models and textures only, inert, and never through a symlink o
   assert.equal((await request('GET', '/api/packs', { headers: page() })).json()[0].id, 'kit');
 });
 
+test('through the tunnel, pack files need the page key; on this computer they need none', async () => {
+  const file = path.join(data, 'public-url'), glb = h => request('GET', '/packs/kit/sofa.glb', { headers: h });
+  fs.writeFileSync(file, 'https://office.example.com\n');
+  try {
+    const pub = { ...TUNNEL, host: 'office.example.com' };
+    assert.equal((await glb(pub)).status, 401);
+    assert.equal((await glb({ ...pub, authorization: `Bearer ${hook}` })).status, 401, 'the hook key is not the page key');
+    const ok = await glb(page(pub));
+    assert.equal(ok.status, 200); assert.equal(ok.text, 'glTF-fixture');
+    assert.equal((await glb({})).status, 200, 'on this computer no key is needed');
+  } finally { fs.rmSync(file, { force: true }); }
+});
+
 test('a one-time code from the desktop app signs a browser in here too, once', async () => {
   // The desktop app's format (desktop/src-tauri/src/auth.rs): an empty 0600 file named by the code's SHA-256.
   const code = crypto.randomBytes(32).toString('hex');
@@ -214,6 +381,137 @@ test('a one-time code from the desktop app signs a browser in here too, once', a
   assert.equal((await login(late)).status, 401, 'an expired code is refused');
   assert.equal((await login(code)).status, 401);
   assert.equal((await request('POST', '/api/login', { headers: { host: 'evil.example:' + port }, body: JSON.stringify({ code }) })).status, 403);
+});
+
+test('through the tunnel only a pairing code signs in: a launch code is refused there, and still works on this computer', async () => {
+  const file = path.join(data, 'public-url'), code = issueCode('login', data);
+  const login = h => request('POST', '/api/login', { headers: { 'content-type': 'application/json', ...h }, body: JSON.stringify({ code }) });
+  fs.writeFileSync(file, 'https://office.example.com\n');
+  try {
+    assert.equal((await login({ ...TUNNEL, host: 'office.example.com', origin: 'https://office.example.com' })).status, 401);
+    const r = await login({});
+    assert.equal(r.status, 200, 'the refused code was not used up');
+    assert.equal(r.json().token, ui);
+  } finally { fs.rmSync(file, { force: true }); }
+});
+
+test('a pairing code signs a device in through the tunnel, once', async () => {
+  const file = path.join(data, 'public-url'), pub = 'office.example.com';
+  const login = (code, h = {}) => request('POST', '/api/login', { headers: { 'content-type': 'application/json', ...TUNNEL, ...h }, body: JSON.stringify({ code }) });
+  fs.writeFileSync(file, 'https://office.example.com\n');
+  try {
+    const a = issueCode('pair', data);                                 // as the desktop app or this office makes them
+    const r = await login(`${a.slice(0, 4).toLowerCase()}-${a.slice(4)}`, { host: pub, origin: `https://${pub}` });
+    assert.equal(r.status, 200);
+    assert.equal(r.json().token, ui);
+    assert.equal(r.headers['cache-control'], 'no-store');
+    assert.equal((await login(a, { host: pub })).status, 401, 'a code works once');
+  } finally { fs.rmSync(file, { force: true }); }
+});
+
+test('five wrong pairing codes make that device wait a minute and keep the codes; other devices and this computer still sign in', async () => {
+  // An office of its own: the pauses would hold up the other tests' pairing codes.
+  const dir = path.join(root, 'data-paused'), p = await freePort();
+  fs.mkdirSync(dir, { mode: 0o700 }); fs.writeFileSync(path.join(dir, 'public-url'), 'https://office.example.com\n');
+  const office = spawn(process.execPath, [SERVER], { env: { ...process.env, HOME: path.join(root, 'home'), AGENT_OFFICE_DATA: dir, AGENT_OFFICE_PORT: String(p), AGENT_OFFICE_HOST: '127.0.0.1' }, stdio: ['ignore', 'pipe', 'pipe'] });
+  let out = ''; office.stdout.on('data', d => { out += d; }); office.stderr.on('data', d => { out += d; });
+  try {
+    for (let i = 0; i < 100 && !/Waiting for/.test(out); i++) await new Promise(r => setTimeout(r, 50));
+    const key = fs.readFileSync(path.join(dir, 'ui-token'), 'utf8').trim();
+    // ip: the visitor's address, as Cloudflare names it in Cf-Connecting-IP; null for this computer.
+    const login = (body, ip) => new Promise((resolve, reject) => {
+      const headers = ip === null ? { host: `127.0.0.1:${p}` } : { ...TUNNEL, host: 'office.example.com', ...(ip ? { 'cf-connecting-ip': ip } : {}) };
+      const req = http.request({ host: '127.0.0.1', port: p, method: 'POST', path: '/api/login', headers: { ...headers, 'content-type': 'application/json' } }, res => { res.resume(); res.on('end', () => resolve(res)); });
+      req.on('error', reject); req.end(body);
+    });
+    const code = c => JSON.stringify({ code: c });
+    const watcher = new WebSocket(`ws://127.0.0.1:${p}/ws`, ['agent-office', `agent-office.token.${key}`], { headers: { host: `127.0.0.1:${p}` } });
+    const notices = []; watcher.on('message', m => { const n = JSON.parse(m); if (n.type === 'pairing-paused') notices.push(n.who); });
+    await new Promise(r => watcher.on('open', r));
+    const a = issueCode('pair', dir), b = issueCode('pair', dir), launch = issueCode('login', dir);
+    for (const body of ['{', 'null', '{"code":5}', '{"code":"nope"}', code(launch), code('0'.repeat(64))])
+      for (let i = 0; i < 2; i++) assert.equal((await login(body, '203.0.113.7')).statusCode, 401, body);   // twelve refusals that are not pairing guesses
+    for (let i = 0; i < 5; i++) assert.equal((await login(code('ZZZZ-ZZZZ'), '203.0.113.7')).statusCode, 401);
+    const paused = await login(code(a), '203.0.113.7');
+    assert.equal(paused.statusCode, 429, 'even the right code waits');
+    assert.ok(Number(paused.headers['retry-after']) > 55 && Number(paused.headers['retry-after']) <= 60, paused.headers['retry-after']);
+    assert.ok(fs.existsSync(codeFile('pair', a, dir)), 'the code is kept for after the pause');
+    assert.ok(fs.existsSync(codeFile('login', launch, dir)), 'a launch code refused through the tunnel is kept too');
+    assert.equal((await login(code(b), '198.51.100.2')).statusCode, 200, 'another device still signs in');
+    assert.equal((await login(code(issueCode('login', dir)), null)).statusCode, 200, 'and so does this computer');
+    for (let i = 0; i < 50 && !notices.includes('client'); i++) await new Promise(r => setTimeout(r, 20));
+    assert.deepEqual(notices, ['client'], 'the office pages are told that one device waits');
+    assert.match(out, /A device typed 5 wrong pairing codes/);
+
+    // Many addresses, one wrong code each: with the five above, 50 through the tunnel pause the tunnel.
+    for (let i = 0; i < 44; i++) assert.equal((await login(code('ZZZZ-ZZZZ'), `10.0.0.${i}`)).statusCode, 401, i);
+    assert.equal((await login(code('ZZZZ-ZZZZ'), '10.0.1.1')).statusCode, 401);
+    const c = issueCode('pair', dir);
+    assert.equal((await login(code(c), '192.0.2.50')).statusCode, 429, 'a new address waits too');
+    assert.equal((await login(code(c))).statusCode, 429, 'and so does a visitor Cloudflare named no address for');
+    assert.equal((await login(code(c), null)).statusCode, 200, 'this computer is never paused by the tunnel');
+    for (let i = 0; i < 50 && !notices.includes('tunnel'); i++) await new Promise(r => setTimeout(r, 20));
+    assert.deepEqual(notices, ['client', 'tunnel']);
+    assert.match(out, /Devices typed 50 wrong pairing codes through the tunnel/);
+    watcher.close();
+  } finally { office.kill(); }
+});
+
+test('this Mac saves the public address and makes pairing codes; a device that came through the tunnel cannot', async () => {
+  const file = path.join(data, 'public-url'), pub = { ...TUNNEL, host: 'office.example.com', origin: 'https://office.example.com' };
+  const pair = (h = {}) => request('POST', '/api/pair', { headers: page(h) });
+  const save = (url, h = page()) => request('PUT', '/api/public-url', { headers: { 'content-type': 'application/json', ...h }, body: JSON.stringify({ url }) });
+  try {
+    assert.equal((await pair()).status, 409, 'no public address yet: the page asks for one');
+    assert.equal((await save('https://office.example.com', {})).status, 401, 'the page key is needed');
+    for (const bad of ['http://office.example.com', 'office.example.com', 'https://office.example.com/office', ''])
+      assert.equal((await save(bad)).status, 400, bad);
+    for (const mine of [`https://127.0.0.1:${port}`, `https://localhost:${port}`]) {   // this computer's own address: a visitor would pass for you
+      const r = await save(mine);
+      assert.equal(r.status, 400, mine);
+      assert.match(r.json().message, /^That is an address of this computer, not of your tunnel\./);
+    }
+    assert.ok(!fs.existsSync(file));
+    fs.writeFileSync(file, `https://127.0.0.1:${port}\n`);                           // or set by hand: ignored all the same
+    assert.equal((await pair()).status, 409);
+    assert.equal((await request('GET', '/api/state', { headers: page({ ...TUNNEL, origin: `https://127.0.0.1:${port}` }) })).status, 403);
+    fs.rmSync(file);
+    const saved = await save('https://Office.Example.com/');
+    assert.equal(saved.status, 200);
+    assert.deepEqual(saved.json(), { address: 'https://office.example.com' });
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+
+    const r = await pair();
+    assert.equal(r.status, 200);
+    assert.equal(r.headers['cache-control'], 'no-store');
+    const { code, link, address, expiresIn } = r.json();
+    assert.match(code, /^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+    assert.equal(link, `https://office.example.com/#code=${code.replace('-', '')}`);
+    assert.deepEqual([address, expiresIn], ['https://office.example.com', 300]);
+    const login = await request('POST', '/api/login', { headers: { ...pub, 'content-type': 'application/json' }, body: JSON.stringify({ code }) });
+    assert.equal(login.json().token, ui, 'the code signs the device in through the tunnel');
+
+    assert.equal((await pair(pub)).status, 403, 'a device that came through the tunnel cannot let in more');
+    assert.equal((await save('https://elsewhere.example.com', page(pub))).status, 403);
+    assert.equal(fs.readFileSync(file, 'utf8'), 'https://office.example.com\n');
+  } finally { fs.rmSync(file, { force: true }); }
+});
+
+test('AGENT_OFFICE_PUBLIC_URL sets the public address, and the page cannot change it', async () => {
+  const p = await freePort(), env = { ...process.env, HOME: path.join(root, 'home'), AGENT_OFFICE_DATA: data, AGENT_OFFICE_PORT: String(p), AGENT_OFFICE_HOST: '127.0.0.1', AGENT_OFFICE_PUBLIC_URL: 'https://office.example.com' };
+  const office = spawn(process.execPath, [SERVER], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  try {
+    let out = ''; office.stdout.on('data', d => { out += d; });
+    for (let i = 0; i < 100 && !/Waiting for/.test(out); i++) await new Promise(r => setTimeout(r, 50));
+    assert.match(out, /Also open through your tunnel at https:\/\/office\.example\.com/);
+    const call = (method, url, headers, body) => new Promise((resolve, reject) => {
+      const req = http.request({ host: '127.0.0.1', port: p, method, path: url, headers: { host: `127.0.0.1:${p}`, authorization: `Bearer ${ui}`, ...headers } }, res => { res.resume(); res.on('end', () => resolve(res.statusCode)); });
+      req.on('error', reject); req.end(body);
+    });
+    assert.equal(await call('PUT', '/api/public-url', { 'content-type': 'application/json' }, JSON.stringify({ url: 'https://elsewhere.example.com' })), 409);
+    assert.equal(await call('GET', '/api/state', { ...TUNNEL, host: 'office.example.com' }), 200);
+    assert.equal(await call('POST', '/api/pair'), 200);
+  } finally { office.kill(); }
 });
 
 test('hooks without the key are refused with an empty body, and the office says they need updating', async () => {
@@ -236,6 +534,15 @@ test('hooks without the key are refused with an empty body, and the office says 
   assert.ok(!state.sessions.some(s => s.id === 'old-hook'));
   assert.equal(state.approvals.length, 0, 'nothing was held for a refused request');
   watcher.ws.close();
+});
+
+test('the real hook names a Multica task after its agent, even outside plain ASCII', async () => {
+  const workdir = path.join(root, 'multica_workspaces_test', 'shop-0123456789ab', 'che-200-67e3209151d1', 'workdir');
+  const env = { ...process.env, AGENT_OFFICE_DATA: data, AGENT_OFFICE_PORT: String(port), CLAUDE_CODE_ENTRYPOINT: 'sdk-cli', CLAUDE_PROJECT_DIR: workdir, MULTICA_AGENT_NAME: 'Réviseur' };
+  for (const k of ['CODEX_THREAD_ID', 'CODEX_SESSION_ID', 'CODEX_APP_TOOLS_PIPE_PATH']) delete env[k];
+  execFileSync('sh', [fileURLToPath(new URL('../plugin/hooks/send.sh', import.meta.url))], { env, input: JSON.stringify({ hook_event_name: 'SessionStart', session_id: 'multica-1', cwd: workdir }) });
+  const s = (await request('GET', '/api/state', { headers: page() })).json().sessions.find(x => x.id === 'multica-1');
+  assert.deepEqual([s.project, s.title, s.entrypoint], ['shop', 'Réviseur · CHE-200', 'multica']);
 });
 
 test('the real permission hook with a stale key prints nothing, so Claude Code asks as usual', async () => {
@@ -267,6 +574,10 @@ test('the page runs only its own scripts: inline ones by hash, files from this o
   assert.ok(!/<script[^>]*\bsrc=["']?https?:/i.test(r.text.replace(/document\.write\([^)]*\)/g, '')), 'no external script tags');
   assert.ok(!/\son[a-z]+=["']/i.test(r.text), 'no inline event handlers, which the policy would block');
   for (const d of ["object-src 'none'", "base-uri 'none'", "frame-ancestors 'none'", `connect-src 'self' ws://127.0.0.1:${port}`]) assert.ok(csp.includes(d), d);
+  for (const [, src] of r.text.matchAll(/<script src="([^"]+)"><\/script>/g)) {   // and this office serves every one it names
+    const js = await request('GET', `/${src}`);
+    assert.equal(js.status, 200, src); assert.match(js.headers['content-type'], /javascript/, src);
+  }
 });
 
 test('the bridge refuses to listen beyond this computer', async () => {

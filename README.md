@@ -25,7 +25,7 @@ Building from source, other platforms and troubleshooting are in **[INSTALL.md](
 **Watch your agents**
 
 - **Agents at work:** each session takes a desk, walks to the library to research and raises a hand when it needs you. On a break it chats at the café or plays arcade games, and it sprints back to its desk when you call it. [More](docs/features.md#agents-and-subagents)
-- **Teams:** subagents are smaller teammates. When an agent in T3 Code hands a task to another agent, even in another tool, that agent sits with it as its subagent. [More](docs/features.md#agents-and-subagents)
+- **Teams:** subagents show up as little yellow workers. When an agent in T3 Code hands a task to another agent, even in another tool, that agent sits with it as its subagent. [More](docs/features.md#agents-and-subagents)
 - **Characters:** robots or pets, with a face that shows what each agent is doing. [More](docs/features.md#characters)
 - **Your own models:** swap the furniture, or the agents themselves, for your own 3D models. [More](docs/features.md#model-packs)
 - **Reactions:** bubbles and confetti for passing and failing commands, and desks that remember merges. [More](docs/features.md#reactions-and-desk-memories)
@@ -44,10 +44,11 @@ Building from source, other platforms and troubleshooting are in **[INSTALL.md](
 
 **Make it yours**
 
-- **Day, night and cities:** the light follows your clock, over Seoul, San Francisco or a generic city, with drifting clouds, blinking roof lights and the odd helicopter. [More](docs/features.md#day-night-and-cities)
+- **Day, night and cities:** the light follows your clock, over Seoul, San Francisco or a generic city, with drifting clouds and blinking roof lights. [More](docs/features.md#day-night-and-cities)
 - **Rooftop DJ:** after dark the rooftop parties, to your Spotify or Apple Music if you like. [More](docs/features.md#rooftop-dj)
 - **Model packs:** replace furniture or agents with your own glTF models. [More](docs/features.md#model-packs)
 - **Wall mode:** a full-screen status board for a spare monitor. [More](docs/features.md#everything-that-needs-you)
+- **Other devices:** see the office on your phone, tablet or TV, from anywhere, through a Cloudflare Tunnel. [More](docs/remote-access.md)
 - **Experimental VR:** walk through the office in a Meta Quest. [More](docs/vr.md)
 
 ## Desktop app (macOS)
@@ -65,7 +66,7 @@ The app is signed and notarized by Apple. To build it yourself, see [INSTALL.md]
 
 ## Privacy and security
 
-- Everything stays on your computer: the office listens only on `127.0.0.1`.
+- Everything stays on your computer: the office listens only on `127.0.0.1`. If you open it through a tunnel, the tunnel's provider can see the traffic ([Other devices](docs/remote-access.md#before-you-start-privacy)).
 - Hooks never block or change what an agent does.
 - Two keys keep other accounts and web pages out.
 
@@ -76,7 +77,8 @@ Details are in [How it works](docs/how-it-works.md). To report a problem, see [S
 | Setting | Default | What it does |
 |---|---|---|
 | `AGENT_OFFICE_PORT` | `4747` | Port for the office. If you change it, set it for your agents too, since the hooks read it. |
-| `AGENT_OFFICE_HOST` | `127.0.0.1` | Interface to listen on: `127.0.0.1`, `::1` or `localhost` only. To use the office from another device, forward the port over SSH (`ssh -L 4747:127.0.0.1:4747 your-mac`). |
+| `AGENT_OFFICE_HOST` | `127.0.0.1` | Interface to listen on: `127.0.0.1`, `::1` or `localhost` only. To use the office from another device, open it through a tunnel ([Other devices](docs/remote-access.md)), or forward the port over SSH (`ssh -L 4747:127.0.0.1:4747 your-mac`). |
+| `AGENT_OFFICE_PUBLIC_URL` | | The office's `https://` address through a tunnel, such as `https://office.example.com`. You can also set it in the office. See [Other devices](docs/remote-access.md). |
 | `AGENT_OFFICE_ALLOWED_HOSTS` | | Extra host names that may address the office, comma-separated (say `my-mac.local`). |
 | `AGENT_OFFICE_DATA` | see [How it works](docs/how-it-works.md#keys) | Folder for the keys. Set it for your agents too, since the hooks read it. |
 | `?demo` | | Simulated agents instead of live sessions. |

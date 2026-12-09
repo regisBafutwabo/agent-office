@@ -19,8 +19,10 @@ web/              ── the 3D office (Three.js): index.html, office.css and th
 ## Privacy
 
 - The office listens only on `127.0.0.1`, so nothing leaves your machine.
+- If you open the office through a tunnel, the tunnel's provider can see the traffic. See [Other devices](remote-access.md#before-you-start-privacy).
 - Prompts and file names are shown in the office, so treat it like your terminal.
 - To keep code out of the office, turn off **Customize → Show code in agent cards and reviews**.
+- To know when you settle a T3 Code thread, the office reads T3 Code's state file (`~/.t3/userdata/statev2.sqlite`, or the `userdata` folder in `T3CODE_HOME`). It opens the file as read-only, and reads only the threads of agents that are in the office. It never writes to the file. The Node server needs Node 22.13 or later for this.
 
 ## Keys
 
@@ -36,7 +38,8 @@ Two keys guard the office. Each is a file only you can read, in the data folder:
 
 ## Other protections
 
-- **DNS rebinding:** the office refuses requests whose `Host` isn't `localhost`, an IP address, or a name you allow with `AGENT_OFFICE_ALLOWED_HOSTS`.
+- **DNS rebinding:** the office refuses requests whose `Host` isn't `localhost`, an IP address, a name you allow with `AGENT_OFFICE_ALLOWED_HOSTS`, or its public address ([Other devices](remote-access.md)).
+- **Through a tunnel:** a device needs a one-time code from this computer to get the page key. Hooks, new codes and the public address can't be reached through the tunnel.
 - **Page scripts:** the office page runs only its own scripts, and other sites can't frame it.
 - **Model packs:** a pack can serve only model and texture files (`.glb`, `.gltf`, `.bin`, `.png`, `.jpg`, `.webp`, `.ktx2`), never pages or scripts, and never a file a symlink points to outside the pack.
 - **Review window:** it shows only the files the agent's card lists.

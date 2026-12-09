@@ -74,8 +74,10 @@ function stepWorld(dt) {
   stepFlight(dt); if (!flight || flight.landing) skyDome.position.y = 0;
   yOff += (yOffTarget - yOff) * (reduced ? 1 : 1 - Math.exp(-dt * 5)); building.position.y = city.position.y = yOff;
   floorGlow();
-  updateCafe(sdt); for (const a of agents.slice()) updateAgent(a, dt, sdt);
+  updateCafe(sdt); chairSitterMap = null; inFrame = true; for (const a of agents.slice()) updateAgent(a, dt, sdt); inFrame = false;
   updateHoops(dt); updateArcade(dt); updateParty(dt); updateClashes(); updateFx(dt); updateDust(sdt); updateSkyLife(dt); if (deskDirty) drawDesks();
+  const atLift = agents.filter(a => a.floor === curFloor && !a.onRoof && Math.hypot(a.g.position.x - 12.6, a.g.position.z + 1.8) < 1.9);
+  hearSelected(dt, sdt, atLift);                                   // the doors' sounds start as they do
 }
 // Each part eases by 1 - e^(-dt·k) or moves by speed·dt, so one long dt ends in the same place as several short ones.
 function stepView(dt) {
@@ -111,9 +113,8 @@ if (POWER_SAVE) for (const ev of ['pointerdown', 'pointermove', 'wheel', 'keydow
   addEventListener(ev, () => { busyUntil = performance.now() + 1500; }, { capture: true, passive: true });
 function officeStill() {
   // The night lights, the clouds, the rooftop party's lights and DJ and the rest of the scenery move all the time, so they
-  // draw at 5 frames a second like everything else (an agent who dances keeps 30, by its pose). The helicopter is the exception: it crosses the sky in a few seconds, once in a
-  // few minutes, and at 5 frames it would jump. heliFlight can be missing (a build without the helicopter), hence typeof.
-  if (fx.some(p => !p.steady) || dust.length || (typeof heliFlight !== 'undefined' && heliFlight.on) || Math.abs(yOffTarget - yOff) > .001) return false;
+  // draw at 5 frames a second like everything else (an agent who dances keeps 30, by its pose).
+  if (fx.some(p => !p.steady) || dust.length || Math.abs(yOffTarget - yOff) > .001) return false;
   if (Math.abs(vo.x - vo.tx) > .3 || Math.abs(vo.y - vo.ty) > .3 || camMoved()) return false;
   // An agent that comes, goes or changes what it does wakes the office too. Remembering the last state and pose on each
   // agent finds that without building a string every frame.

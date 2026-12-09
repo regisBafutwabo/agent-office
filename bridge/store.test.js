@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Store, summarizeTool, entrypointLabel, projectName, mainCheckout } from './store.js';
+import { Store, summarizeTool, entrypointLabel, projectName, mainCheckout, multicaTask } from './store.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -297,6 +297,16 @@ test('ended chats stay gone and unheard ones leave when their log goes quiet', (
   assert.equal(st.sessions.size, 0);
 });
 
+test('a session gone quiet leaves only through prune, which names it, never quietly in a snapshot', () => {
+  const st = new Store(() => null);
+  st.ingest({ ...base, hook_event_name: 'UserPromptSubmit', prompt: 'Fix the queue' });
+  st.ingest({ ...base, session_id: 's2', hook_event_name: 'UserPromptSubmit', prompt: 'Still going' });
+  st.sessions.get('s1').lastEventAt = Date.now() - 7 * 60 * 60 * 1000;
+  assert.deepEqual(st.snapshot().sessions.map(s => s.id), ['s1', 's2']);   // a page that connects now must not be the only one told
+  assert.deepEqual(st.prune(), ['s1']);
+  assert.deepEqual(st.snapshot().sessions.map(s => s.id), ['s2']);
+});
+
 test('chats archived in the desktop app leave, but come back with their next hook', () => {
   const st = new Store();
   st.ingest({ ...base, hook_event_name: 'SessionStart' }); st.ingest({ ...base, session_id: 's2', hook_event_name: 'SessionStart' });
@@ -360,4 +370,37 @@ test('a session T3 Code handed a task to names the thread that handed it over', 
   assert.equal(e.session.delegatedBy, '18f504af-284e-4ee6-823f-f44f9cb7dd8c');
   assert.equal(e.session.t3Thread, 'thread:delegated-task:abc');   // its own thread, kept so the tasks it hands on find it
   assert.equal(e.session.title, 'Count the lines.');
+});
+
+test('reads the workspace and the issue from a Multica task folder, and nothing from other folders', () => {
+  const ws = '/Users/me/multica_workspaces_desktop-api.multica.ai/cheiron-loc-f6128da23f02';
+  assert.deepEqual(multicaTask(`${ws}/che-200-67e3209151d1/workdir`), { home: ws, workspace: 'cheiron-loc', issue: 'CHE-200' });
+  assert.deepEqual(multicaTask(`${ws}/task-08bf8150ee8e/workdir/`), { home: ws, workspace: 'cheiron-loc', issue: null });
+  assert.deepEqual(multicaTask('C:\\Users\\me\\multica_workspaces\\shop-0123456789ab\\web-7-aaaaaaaaaaaa\\workdir'),
+    { home: 'C:\\Users\\me\\multica_workspaces\\shop-0123456789ab', workspace: 'shop', issue: 'WEB-7' });
+  for (const cwd of [`${ws}/che-200-67e3209151d1`, `${ws}/che-200-67e3209151d1/workdir/src`, `${ws}/che-200-67E3209151D1/workdir`,
+                     '/Users/me/code/shop-0123456789ab/che-1-0123456789ab/workdir', '', undefined]) assert.equal(multicaTask(cwd), null, cwd);
+});
+
+test('Multica tasks share their workspace floor and are named after the agent and the issue, never the system prompt', () => {
+  const st = new Store(() => null), ws = '/Users/me/multica_workspaces_x/shop-0123456789ab';
+  const prompt = 'You are running as a local coding agent for a Multica workspace.';
+  const run = (sid, folder, agent) => {
+    const dir = `${ws}/${folder}/workdir`;
+    st.ingest({ hook_event_name: 'SessionStart', session_id: sid, cwd: dir }, 'sdk-cli', dir, 'claude-code', { multicaAgent: agent });
+    return st.ingest({ hook_event_name: 'UserPromptSubmit', session_id: sid, cwd: dir, prompt }, 'sdk-cli', dir).session;
+  };
+  const a = run('m1', 'che-200-67e3209151d1', 'Reviewer'), b = run('m2', 'task-08bf8150ee8e', 'Builder'), c = run('m3', 'che-7-aaaaaaaaaaaa', ''), d = run('m4', 'task-bbbbbbbbbbbb', undefined);
+  assert.deepEqual([a, b, c, d].map(s => [s.home, s.project, s.title, s.entrypoint]), [
+    [ws, 'shop', 'Reviewer · CHE-200', 'multica'], [ws, 'shop', 'Builder', 'multica'], [ws, 'shop', 'CHE-7', 'multica'], [ws, 'shop', 'Multica task', 'multica']]);
+  assert.equal(a.cwd, `${ws}/che-200-67e3209151d1/workdir`, 'keeps its own folder');
+  // Its prompt is Multica's own: the robot only says a task began.
+  const started = st.recent.filter(e => e.sessionId === 'm1' && e.type === 'UserPromptSubmit').at(-1);
+  assert.deepEqual([started.prompt, started.message, a.activity], [undefined, 'New task', 'New task']);
+  // A Multica agent somewhere else still gets its name and label; its folder stays its floor.
+  const e = st.ingest({ ...base, session_id: 'm5', hook_event_name: 'SessionStart' }, 'sdk-cli', null, 'claude-code', { multicaAgent: '  Reviewer\t2 ' }).session;
+  assert.deepEqual([e.project, e.title, e.entrypoint], ['shop', 'Reviewer 2', 'multica']);
+  // Everyone else is unchanged.
+  const f = st.ingest({ ...base, session_id: 'm6', hook_event_name: 'UserPromptSubmit', prompt: 'Fix the cart' }, 'sdk-cli').session;
+  assert.deepEqual([f.project, f.title, f.entrypoint, f.activity], ['shop', 'Fix the cart', 'sdk', 'Fix the cart']);
 });

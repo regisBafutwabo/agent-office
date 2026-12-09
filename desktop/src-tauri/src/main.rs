@@ -14,6 +14,7 @@ mod packs;
 mod server;
 mod setup;
 mod store;
+mod t3;
 mod transcript;
 mod update;
 
@@ -59,7 +60,7 @@ fn window_url() -> String {
 /// code the page trades for the key. The code is a file in the data folder, so `npm start`'s bridge redeems it too
 /// when it holds the port. If the folder can't be written, the page opens without a key and says how to sign in.
 fn browser_url() -> String {
-    match auth::launch_code(&credentials().dir) {
+    match auth::issue(&credentials().dir, auth::CodeKind::Login) {
         Ok(code) => format!("{}#code={code}", office_url()),
         Err(err) => {
             eprintln!("Could not make a sign-in code ({err}); the browser opens without the office's key.");

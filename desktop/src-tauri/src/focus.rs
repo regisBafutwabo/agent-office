@@ -23,6 +23,7 @@ pub const APPS: &[(&str, &str)] = &[
     ("com.openai.codex", "Codex"),
     ("com.openai.chat", "ChatGPT"),
     ("com.t3tools.t3code", "T3 Code"),
+    ("com.learnharness.LearnHarness", "LearnHarness"),
 ];
 /// Editors that can open the project folder, which focuses that project's window (where its agent chat is).
 const EDITORS: &[&str] = &["com.todesktop.230313mzl4w4u92", "com.microsoft.VSCode", "com.exafunction.windsurf", "dev.zed.Zed"];
@@ -187,19 +188,47 @@ pub fn valid_bundle(id: &str) -> bool {
 /// A 128px PNG of an installed app's icon, straight from macOS, so the office shows the real, current logos
 /// without shipping anyone's artwork. None if the app isn't installed. Cached for the life of the app.
 pub fn app_icon(bundle: &str) -> Option<Vec<u8>> {
-    static CACHE: OnceLock<Mutex<HashMap<String, Option<Vec<u8>>>>> = OnceLock::new();
+    cached_icon(bundle, mac_icon)
+}
+
+/// Every icon found is kept: only installed apps have one. Of the apps that aren't installed, only the last
+/// MISSES are remembered, since a page can ask for any name. bridge/focus.js keeps the same.
+#[derive(Default)]
+struct Icons {
+    found: HashMap<String, Vec<u8>>,
+    missing: std::collections::VecDeque<String>,
+}
+const MISSES: usize = 64;
+
+fn cached_icon(bundle: &str, lookup: impl FnOnce(&str) -> Option<Vec<u8>>) -> Option<Vec<u8>> {
+    static CACHE: OnceLock<Mutex<Icons>> = OnceLock::new();
     if !valid_bundle(bundle) { return None; }
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(hit) = cache.lock().unwrap().get(bundle) { return hit.clone(); }
+    let cache = CACHE.get_or_init(Mutex::default);
+    {
+        let icons = cache.lock().unwrap();
+        if let Some(png) = icons.found.get(bundle) { return Some(png.clone()); }
+        if icons.missing.iter().any(|m| m == bundle) { return None; }
+    }
+    let png = lookup(bundle);
+    let mut icons = cache.lock().unwrap();
+    match &png {
+        Some(p) => { icons.found.insert(bundle.to_string(), p.clone()); }
+        None => {
+            icons.missing.push_back(bundle.to_string());
+            if icons.missing.len() > MISSES { icons.missing.pop_front(); }
+        }
+    }
+    png
+}
+
+fn mac_icon(bundle: &str) -> Option<Vec<u8>> {
     let dir = std::env::temp_dir().join("agent-office-icons");
     let _ = std::fs::create_dir_all(&dir);
     let (full, small) = (dir.join(format!("{bundle}-full.png")), dir.join(format!("{bundle}.png")));
     let ok = Command::new("osascript").args(["-l", "JavaScript", "-e", ICON_SCRIPT, bundle]).arg(&full).output()
         .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "ok").unwrap_or(false)
         && Command::new("sips").args(["-Z", "128"]).arg(&full).arg("--out").arg(&small).output().map(|o| o.status.success()).unwrap_or(false);
-    let png = if ok { std::fs::read(&small).ok() } else { None };
-    cache.lock().unwrap().insert(bundle.to_string(), png.clone());
-    png
+    if ok { std::fs::read(&small).ok() } else { None }
 }
 
 #[cfg(test)]
@@ -246,6 +275,21 @@ mod tests {
         assert!(valid_bundle("com.openai.codex"));
         assert!(!valid_bundle("../../etc/passwd"));
         assert!(!valid_bundle("a'); doShellScript('x"));
+    }
+
+    #[test]
+    fn app_icons_found_are_kept_and_only_the_last_64_missing_apps_are_remembered() {
+        let calls = std::cell::Cell::new(0);
+        let look = |b: &str| { calls.set(calls.get() + 1); (b == "test.found.app").then(|| vec![1, 2, 3]) };
+        assert_eq!(cached_icon("test.found.app", look), Some(vec![1, 2, 3]));
+        for i in 0..100 { assert_eq!(cached_icon(&format!("test.missing.app{i}"), look), None); }
+        calls.set(0);
+        assert_eq!(cached_icon("test.found.app", look), Some(vec![1, 2, 3]));
+        assert_eq!(calls.get(), 0, "an icon found is kept");
+        assert_eq!(cached_icon("test.missing.app99", look), None);
+        assert_eq!(calls.get(), 0, "a recent miss is remembered");
+        assert_eq!(cached_icon("test.missing.app0", look), None);
+        assert_eq!(calls.get(), 1, "an old miss was forgotten, so the cache stays small");
     }
 
     #[test]

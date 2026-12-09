@@ -234,9 +234,25 @@ function removeAgent(a) {
 }
 
 /* ---------- per-frame agent update ---------- */
+// Who sits in each chair (not walking, its spot has the chair). Each agent asks this for every chair it raised, so
+// during a frame it is worked out once, on the first ask (step() turns inFrame on); outside a frame, such as a test
+// that moves one agent by hand, it is worked out again on each ask.
+let inFrame = false, chairSitterMap = null;
+function sittersOf(c) {
+  if (!inFrame || !chairSitterMap) {
+    chairSitterMap = new Map();
+    for (const o of agents) if (!o.path.length && o.spot && o.spot.chair) { const l = chairSitterMap.get(o.spot.chair); if (l) l.push(o); else chairSitterMap.set(o.spot.chair, [o]); }
+  }
+  return chairSitterMap.get(c) || [];
+}
 const lerpAngle = (a, b, t) => { let d = ((b - a + Math.PI) % (Math.PI * 2)) - Math.PI; if (d < -Math.PI) d += Math.PI * 2; return a + d * t; };
 const ELBOW_REST = -.15;                                           // arms hang with a slight bend
+const PACE_RATE = .9, PACE_HALF = .5, PACE_BACK = -.75;            // pacing: how fast, how far to each side, how far behind the seat
+const STRIDE = { walk: 9, run: 15 };                               // how fast the legs swing, in radians a second: hear.js steps in time with them
+const LIMB_EASE = 12;                                              // how fast arms and legs catch up with their pose (hear.js allows for the lag)
+const ARCADE_TAP = 13;                                             // how fast the hand on the arcade buttons bobs: hear.js clicks in time
 const COFFEE_MS = 2 * 60 * 1000;                                   // how long a coffee from the bar lasts
+const BREW_MS = 5000;                                              // at the bar the machine runs (hear.js plays its 4.8 s), then the cup comes out
 const sipTip = new THREE.Quaternion(), X_AXIS = new THREE.Vector3(1, 0, 0);
 function animationPose(a, moving) {
   if (moving) return 'walk';
@@ -262,8 +278,6 @@ function updateAgent(a, dt, sdt) {
     else { g.position.x += dx / d * step; g.position.z += dz / d * step; a.yawT = Math.atan2(dx, dz); }
   } else if (a.spot && a.spot.face) a.yawT = a.chatYaw ?? yawOf(a.spot.face) + (swivel ? Math.sin(a.animT * .8) * .45 : 0);
   a.yaw = lerpAngle(a.yaw, a.yawT ?? a.yaw, 1 - Math.exp(-sdt * (swivel ? 3 : 10))); g.rotation.y = a.yaw;
-  // The chair turns with whoever sits in it. Chairs are shared by every floor, so only the floor on show may move them.
-  if (!a.path.length && a.spot && a.spot.chair && a.floor === curFloor) a.spot.chair.rotation.y = a.yaw;
   const targetAppear = a.leaving ? 0 : 1; a.appear += (targetAppear - a.appear) * (1 - Math.exp(-sdt * 6));
   g.scale.setScalar(a.scale * Math.max(.001, a.appear));
   a.animT += sdt; const t = a.animT; const moving = a.path.length > 0;
@@ -274,13 +288,17 @@ function updateAgent(a, dt, sdt) {
     case 'walk':
       if (a.sprint && a.sprint.hold > 0) { l = -.7; r = .7; le = re = -1.4; bob = -.08; lean = .25; }   // crouched to go
       else if (a.sprint && a.sprint.skid) { l = r = .8; le = re = -.3; tilt = -.15; bob = -.05; lean = -.3; }   // skidding: leaning back, arms flung behind
-      else if (a.sprint) { bob = Math.abs(Math.sin(t * 15)) * .1; l = Math.sin(t * 15) * 1.15; r = carrying ? -l * .3 : -l; le = re = -1.4; tilt = -.12; lean = .38; }   // head down, elbows bent, arms pumping
-      else { bob = Math.abs(Math.sin(t * 9)) * .06; l = Math.sin(t * 9) * .6; r = carrying ? -l * .3 : -l; }   // the laptop arm swings less
+      else if (a.sprint) { bob = Math.abs(Math.sin(t * STRIDE.run)) * .1; l = Math.sin(t * STRIDE.run) * 1.15; r = carrying ? -l * .3 : -l; le = re = -1.4; tilt = -.12; lean = .38; }   // head down, elbows bent, arms pumping
+      else { bob = Math.abs(Math.sin(t * STRIDE.walk)) * .06; l = Math.sin(t * STRIDE.walk) * .6; r = carrying ? -l * .3 : -l; }   // the laptop arm swings less
       break;
     case 'type': l = -1.15 + Math.sin(t * 17) * .13; r = -1.15 + Math.sin(t * 17 + 1.7) * .13; tilt = .12; break;
     case 'think': tilt = Math.sin(t * 1.4) * .12 - .05; r = -2.1; l = -.15; bob = Math.sin(t * 2) * .015; break;
     case 'read': l = r = -.95; tilt = .28; bob = Math.sin(t * 1.5) * .01; break;
     case 'raise': r = -2.95; rz = Math.sin(t * 8) * .35; bob = Math.abs(Math.sin(t * 4)) * .05; tilt = -.1; break;
+    case 'frazzled': { const q = Math.sin(t * 22) * .06;   // hands thrown up beside its head, trembling: the same call failed again
+      l = -2.7 + q; r = -2.7 - q; le = re = -2.1; lz = -.35; rz = .35; tilt = .1 + Math.sin(t * 2.6) * .05; bob = Math.sin(t * 5) * .012; break; }
+    case 'pace': { const c = Math.abs(Math.cos(t * PACE_RATE));   // one hand up by its head, the other swinging, walking slower at each turn
+      bob = Math.abs(Math.sin(t * STRIDE.walk)) * .05 * c; l = Math.sin(t * STRIDE.walk) * .5 * c; r = -2.7; re = -2.1; rz = .35; tilt = .14; break; }
     case 'shoot': { const u = a.shootU || 0;                  // synced with the machine's shot cycle
       if (u < .12) l = r = -.9 - 1.2 * (u / .12);
       else if (u < .38) { const k = (u - .12) / .26; l = r = -2.1 - .7 * k; bob = .02 * k; }
@@ -291,7 +309,7 @@ function updateAgent(a, dt, sdt) {
       bob = Math.abs(Math.sin(b)) * .16; l = r = -2.9 + Math.sin(b) * .18; rz = Math.sin(b) * .2; tilt = -.15; break; }
     case 'dance': { const b = partyBeat() * Math.PI;             // on the beat with the DJ: bounce, arms up
       bob = Math.abs(Math.sin(b)) * .09; l = -2.5 + Math.sin(b) * .5; r = -2.5 - Math.sin(b) * .5; rz = Math.sin(b / 2) * .4; tilt = Math.sin(b) * .08; break; }
-    case 'arcade': l = -1.05 + Math.abs(Math.sin(t * 13)) * .14; r = -1.0; rz = Math.sin(t * 7) * .22; tilt = .1 + Math.sin(t * 1.3) * .04;   // stick in one hand, buttons with the other
+    case 'arcade': l = -1.05 + Math.abs(Math.sin(t * ARCADE_TAP)) * .14; r = -1.0; rz = Math.sin(t * 7) * .22; tilt = .1 + Math.sin(t * 1.3) * .04;   // stick in one hand, buttons with the other
       bob = Math.sin(t * 2.4) * .012; break;
     case 'play': r = -1.2 + Math.sin(t * 5.5) * .7; rz = Math.sin(t * 5.5) * .5; l = -.3; bob = Math.abs(Math.sin(t * 5.5)) * .04; break;
     default: bob = Math.sin(t * 2) * .015; l = r = -.06;
@@ -304,19 +322,21 @@ function updateAgent(a, dt, sdt) {
     l = T.x + j; r = T.x + k2; lz = T.z + .12; rz = -T.z - .12; ls = rs = T.s; le = re = T.e;
     if (!onLaptop) lean = LEAN;                             // at a desk: lean in over the keyboard
   }
-  // Coffee: picked up at the coffee bar and held for a while after, sipped while idling or thinking; put down to type or read.
-  const now = performance.now();
-  if (!moving && a.spot && a.spot.type === 'coffee' && !a.onRoof) a.coffeeUntil = now + COFFEE_MS;
-  const hasCoffee = !!a.coffee && !a.onRoof && now < (a.coffeeUntil || 0);
-  const holdsCup = hasCoffee && !['type', 'read', 'raise', 'shoot', 'cheer', 'dance', 'arcade', 'play'].includes(pose);
+  // Coffee: made at the coffee bar and held for a while after, sipped while idling or thinking; put down to type or read.
+  // The hands stay free while the machine runs, and the cup comes out at the end. Called away before that, no coffee.
+  const now = performance.now(), atBar = !moving && !!a.spot && a.spot.type === 'coffee' && !a.onRoof;
+  a.brewing = atBar && now - (a.arrivedAt || 0) < BREW_MS;
+  if (atBar && !a.brewing) a.coffeeUntil = now + COFFEE_MS;
+  const hasCoffee = !!a.coffee && !a.onRoof && !a.brewing && now < (a.coffeeUntil || 0);
+  const holdsCup = hasCoffee && !['type', 'read', 'raise', 'frazzled', 'pace', 'shoot', 'cheer', 'dance', 'arcade', 'play'].includes(pose);
   // Hands busy: set the cup down on the table (or the seat) and pick it up again after.
   let cupDown = false;
   if (hasCoffee && !holdsCup && !moving && a.spot) {
     if (a.cupSpot !== a.spot) { a.cupSpot = a.spot; const at = cupDownAt(a, a.spot); a.cupDownAt = at;
-      if (at) a.cupDown.position.set(at.x - CUP.x, at.y + .05 + a.spot.y + .29, at.z - CUP.z); }   // the cup's bottom sits .05 below its group; the body sits at the seat
+      if (at) { const S = seatAt(a, a.spot); a.cupDown.position.set(at.x - CUP.x, at.y + .05 + S.y, at.z + S.z - CUP.z); } }   // the cup's bottom sits .05 below its group; the body sits at the seat
     cupDown = !!a.cupDownAt;
   }
-  if (holdsCup) { l = moving ? -.5 + Math.sin(t * 9) * .08 : -.45; le = -1.1; }   // forearm up, the cup in front
+  if (holdsCup) { l = moving ? -.5 + Math.sin(t * STRIDE.walk) * .08 : -.45; le = -1.1; }   // forearm up, the cup in front
   if (a.chat && !moving && !reduced) {                         // chatting at the counter: the speaker talks with a hand, the others nod along
     if (a.chat === 'talk') { r = -1.3 + Math.sin(t * 5) * .3; rz = .2 + Math.sin(t * 2.5) * .25; re = -.9; tilt += Math.sin(t * 6) * .06; bob += Math.abs(Math.sin(t * 6)) * .012; }
     else if (a.nodT != null && a.nodT < 1.2) { a.nodT += sdt; tilt += Math.sin(a.nodT * Math.PI * 2.5) * .14 * (1 - a.nodT / 1.2); }
@@ -352,15 +372,41 @@ function updateAgent(a, dt, sdt) {
       }
     }
   }
-  // legs swing when walking and point forward when sitting; the body rests on the seat
-  const seated = !moving && !!a.spot && a.spot.y > 0;
+  if (pose === 'frazzled' || pose === 'pace') headYaw = Math.sin(t * 4.5) * .3;   // shaking its head
+  // Pacing: the body walks back and forth behind its seat while the agent keeps its spot, so the office still knows where it sits.
+  const pacing = pose === 'pace', u = t * PACE_RATE;
+  a.paceW = (a.paceW || 0) + ((pacing ? 1 : 0) - (a.paceW || 0)) * (1 - Math.exp(-sdt * 4));
+  if (a.paceW > .002 || a.rig.position.z) {
+    const w = a.paceW < .002 ? 0 : a.paceW;
+    a.rig.position.set(Math.sin(u) * PACE_HALF * w, 0, PACE_BACK * w);
+    a.rig.rotation.y = w ? lerpAngle(a.rig.rotation.y, pacing ? (Math.cos(u) > 0 ? 1 : -1) * Math.PI / 2 : 0, 1 - Math.exp(-sdt * 6)) : 0;
+  }
+  // legs swing when walking and point forward when sitting (or hang from a raised chair); the body rests on the seat
+  const seated = !moving && !pacing && !!a.spot && a.spot.y > 0;
+  const seat = seated ? seatAt(a, a.spot, holdsCup) : null, sk = 1 - Math.exp(-dt * 10);
   let legL = 0, legR = 0;
   if (moving && a.sprint && (a.sprint.skid || a.sprint.hold > 0)) { legL = -.75 * (a.sprint.skid ? 1 : .5); legR = .35; }   // front foot planted ahead
-  else if (moving) { legL = Math.sin(t * (a.sprint ? 15 : 9)) * (a.sprint ? .95 : .55); legR = -legL; }
-  else if (seated) legL = legR = -1.45;
+  else if (moving) { legL = Math.sin(t * (a.sprint ? STRIDE.run : STRIDE.walk)) * (a.sprint ? .95 : .55); legR = -legL; }
+  else if (pacing) { legL = Math.sin(t * STRIDE.walk) * .5 * Math.abs(Math.cos(u)); legR = -legL; }
+  else if (seated && !seat.up) legL = legR = -1.45;   // from a raised chair, a worker's legs hang straight down, under the table
   else if (pose === 'shoot') { const u = a.shootU || 0; if (u > .36 && u < .46) legL = legR = -.35; }
-  a.pelvisY += ((seated ? a.spot.y + .29 : LEG) - a.pelvisY) * (1 - Math.exp(-dt * 10));
-  const k = 1 - Math.exp(-dt * 12);
+  a.pelvisY += ((seat ? seat.y : LEG) - a.pelvisY) * sk; a.pelvisZ += ((seat ? seat.z : 0) - a.pelvisZ) * sk;
+  // The chair turns with whoever sits in it, and goes up or rolls back for a worker (seatAt). Chairs are shared by every
+  // floor, so only the floor on show may move them.
+  const chair = !a.path.length && a.spot && a.spot.chair && a.floor === curFloor ? a.spot.chair : null;
+  if (chair) {
+    const c = chair, was = c.userData.roll ?? 0, roll = c.userData.roll = was + ((seat ? seat.chair * bodyScale(a) : 0) - was) * sk;
+    c.rotation.y = a.yaw; c.position.set(a.spot.x + Math.sin(a.yaw) * roll, c.position.y, a.spot.z + Math.cos(a.yaw) * roll);
+    const up = c.userData.up + ((seat ? seat.up : 0) - c.userData.up) * sk; c.userData.setUp(up);
+    if (up) (a.raised ??= new Set()).add(c);
+  }
+  // Once it gets up, a chair it raised goes back down, unless someone else sits in it by then.
+  for (const c of a.raised || []) if (c !== chair) {
+    const left = a.floor === curFloor && !sittersOf(c).some(o => o !== a);
+    if (left) c.userData.setUp(c.userData.up > 1e-3 ? c.userData.up * (1 - sk) : 0);
+    if (!left || !c.userData.up) a.raised.delete(c);
+  }
+  const k = 1 - Math.exp(-dt * LIMB_EASE);
   const A = a.arms; A.lz ??= 0; A.ls ??= 1; A.rs ??= 1; A.le ??= ELBOW_REST; A.re ??= ELBOW_REST;
   A.l += (l - A.l) * k; A.r += (r - A.r) * k; A.rz += (rz - A.rz) * k; A.lz += (lz - A.lz) * k; A.ls += (ls - A.ls) * k; A.rs += (rs - A.rs) * k;
   A.le += (le - A.le) * k; A.re += (re - A.re) * k;
@@ -372,13 +418,15 @@ function updateAgent(a, dt, sdt) {
   }
   a.legs.l += (legL - a.legs.l) * k; a.legs.r += (legR - a.legs.r) * k; a.hips[0].rotation.x = a.legs.l; a.hips[1].rotation.x = a.legs.r;
   a.tilt += (tilt - a.tilt) * k; a.head.rotation.x = a.tilt; a.head.rotation.y += (headYaw - a.head.rotation.y) * k;
-  a.pivot.position.y = a.pelvisY + bob;
+  a.pivot.position.y = a.pelvisY + bob; a.pivot.position.z = a.pelvisZ;
   a.lean = (a.lean || 0) + (lean - (a.lean || 0)) * k; a.pivot.rotation.x = a.lean;
+  // Workers waddle: the capsule rocks from foot to foot in time with the steps.
+  if (a.worker || a.roll) { a.roll = (a.roll || 0) + ((a.worker && moving ? -legL * .16 : 0) - (a.roll || 0)) * k; a.pivot.rotation.z = a.roll; }
   a.carry.visible = carrying;
   if (a.cupDown) a.cupDown.visible = cupDown;
   if (a.coffee) { a.coffee.visible = holdsCup;
     if (holdsCup) a.coffee.quaternion.copy(a.armL.quaternion).multiply(a.armL.userData.elbow.quaternion).invert().multiply(sipTip.setFromAxisAngle(X_AXIS, -.7 * sipW)); }   // upright, tipped toward the face to sip
-  a.laptop.visible = !moving && a.busy && !!a.spot && !!a.spot.laptop && pose !== 'raise' && pose !== 'read';
+  a.laptop.visible = !moving && a.busy && !!a.spot && !!a.spot.laptop && !['raise', 'read', 'frazzled', 'pace'].includes(pose);
   a.ring.material.color.set(STATUS[a.state].hex);
   const waiting = a.state === 'waiting', lost = !waiting && !!a.stuck && a.busy;
   a.beacon.visible = waiting || lost;

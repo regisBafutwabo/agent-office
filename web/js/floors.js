@@ -76,23 +76,27 @@ const tmpV3 = new THREE.Vector3();
 const worldPos = a => a.g.getWorldPosition(tmpV3);
 
 /* ---------- app logos ---------- */
-// Real icons of the apps installed on this Mac, served by the local office (/api/app-icon/<bundle id>.png).
-// Tools with no app installed, and the claude.ai preview, get a lettered badge instead.
+// Real icons of the apps installed on this Mac, served by the local office (/api/app-icon/<bundle id>.png). Through
+// the tunnel (https) the office wants its key for them, which an <img> can't send: the page fetches each one with the
+// key and shows a copy. Tools with no app installed, and the claude.ai preview, get a lettered badge instead.
 const TOOL_ICON = { 'claude-code': 'com.anthropic.claudefordesktop', codex: 'com.openai.codex', cursor: 'com.todesktop.230313mzl4w4u92',
   windsurf: 'com.exafunction.windsurf', copilot: 'com.microsoft.VSCode', cline: 'com.microsoft.VSCode', ollama: 'com.electron.ollama',
-  antigravity: 'com.google.antigravity' };
+  antigravity: 'com.google.antigravity', learnharness: 'com.learnharness.LearnHarness' };
 const TOOL_LETTER = { 'claude-code': 'C', codex: 'X', cursor: 'Cu', gemini: 'G', copilot: 'Co', factory: 'F', qwen: 'Q', goose: 'Go',
-  kiro: 'K', windsurf: 'W', cline: 'Cl', opencode: 'O', amp: 'A', ollama: 'Ol', antigravity: 'Ag' };
+  kiro: 'K', windsurf: 'W', cline: 'Cl', opencode: 'O', amp: 'A', ollama: 'Ol', antigravity: 'Ag', learnharness: 'Lh' };
 const LOCAL_OFFICE = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(location.host);
 const iconState = {}, iconImg = {};
 function iconFor(bundle) {
-  if (!bundle || !LOCAL_OFFICE || STATIC_WEB) return null;
+  // The office answers this computer over http and its public address only over https (devices.js).
+  const tunnel = location.protocol === 'https:' && document.body.classList.contains('live');
+  if (!bundle || STATIC_WEB || !(LOCAL_OFFICE || tunnel)) return null;
   if (!iconState[bundle]) {
     iconState[bundle] = 'loading';
-    const img = new Image();
+    const img = new Image(), src = `/api/app-icon/${encodeURIComponent(bundle)}.png`, missing = () => { iconState[bundle] = 'missing'; };
     img.onload = () => { iconState[bundle] = 'ok'; iconImg[bundle] = img; uiDirty = true; detailDirty = true; buildCustomize(); floors.forEach(f => drawSign(f, true)); };
-    img.onerror = () => { iconState[bundle] = 'missing'; };
-    img.src = `/api/app-icon/${encodeURIComponent(bundle)}.png`;
+    img.onerror = missing;
+    if (!tunnel) img.src = src;
+    else officeAuth.fetch(src).then(r => r.ok ? r.blob() : null).then(b => { if (b) img.src = URL.createObjectURL(b); else missing(); }, missing);
   }
   return iconState[bundle] === 'ok' ? iconImg[bundle] : null;
 }
@@ -188,7 +192,9 @@ function refreshFloorVisuals() {
   curFloor.deskSeats.forEach(s => { s.chairMat.color.set(s.owner ? s.owner.color : sceneT.chair); s.screen.color.set(sceneT.screenOff); });
   agents.forEach(a => { if (a.floor === curFloor) updateScreen(a); });
   screensDirty = true; deskDirty = true;
-  for (const s of Object.values(SPOTS).flat()) if (s.chair) s.chair.rotation.y = yawOf(s.face);   // not how the last floor's sitters left them
+  for (const s of Object.values(SPOTS).flat()) if (s.chair) {   // not how the last floor's sitters left them
+    s.chair.rotation.y = yawOf(s.face); s.chair.position.set(s.x, s.chair.position.y, s.z); s.chair.userData.roll = 0; s.chair.userData.setUp(0);
+  }
 }
 function goToFloor(i) {
   const f = floors[i]; if (!f) return;
@@ -324,10 +330,14 @@ function renderLift() {
   const up = roofAgents();
   const html = `<button class="lift-btn bld${viewMode === 'building' ? ' on' : ''}" data-floor="building"><span class="fl-num">${BUILDING_ICON}</span><span class="fl-name">Whole building</span></button>`
     + `<button class="lift-btn roof${viewMode === 'roof' ? ' on' : ''}" data-floor="roof"><span class="fl-num${isParty() ? ' party' : ''}">${ROOF_ICON}</span><span class="fl-name">${isParty() ? 'Rooftop party' : 'Rooftop terrace'}</span><span class="fl-count">${up.length || ''}</span></button>` + rows;
-  if (html !== el._html) { el.innerHTML = html; el._html = html; liftToCurrent(); }
-  const cur = viewMode === 'building' ? `<span class="fl-num">${BUILDING_ICON}</span>Whole building`
-    : viewMode === 'roof' ? `<span class="fl-num${isParty() ? ' party' : ''}">${ROOF_ICON}</span>Rooftop` : `${floorBadge(curFloor, false)}${esc(curFloor.name)}`;
+  if (html !== el._html) { el.innerHTML = html; el._html = html; liftToCurrent(); uiDirty = true; }
+  const place = viewMode === 'building' ? 'Whole building' : viewMode === 'roof' ? 'Rooftop' : curFloor.name;
+  const badge = viewMode === 'building' ? `<span class="fl-num">${BUILDING_ICON}</span>`
+    : viewMode === 'roof' ? `<span class="fl-num${isParty() ? ' party' : ''}">${ROOF_ICON}</span>` : floorBadge(curFloor, false);
+  const cur = badge + esc(place);
   const ce = $('#lift-current'); if (ce._html !== cur) { ce.innerHTML = cur; ce._html = cur; }
+  const re = $('#roster-location');
+  if (re.textContent !== place) { re.textContent = place; re.title = place; }
   updateMusicBtn();
 }
 
