@@ -206,7 +206,7 @@ test('a tab in the background is quiet, and picks up again when you come back', 
   await expect.poll(async () => count((await listen(page, 1)).cues, 'keyStroke')).toBeGreaterThan(0);
   const away = hidden => page.evaluate(h => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => h }); document.dispatchEvent(new Event('visibilitychange')); }, hidden);
   await away(true);
-  expect((await listen(page, 2)).cues).toEqual([]);
+  expect(await listen(page, 2)).toMatchObject({ cues: [], sources: 0 });
   await away(false);
   expect(count((await listen(page, 3)).cues, 'keyStroke')).toBeGreaterThan(0);
 });
@@ -324,7 +324,7 @@ test('the speaker button fits a phone’s top bar, and stays at hand in wall mod
   await expect(mute).toHaveAttribute('aria-pressed', 'false');
 });
 
-test('Customize plays each sound to try, one at a time, and the speaker button mutes them too', async ({ page, office }) => {
+test('Customize plays each sound to try, one at a time, and none while the speaker button mutes them', async ({ page, office }) => {
   await office.hook({ hook_event_name: 'SessionStart', session_id: 'h1', cwd });
   await open(page, office);
   await page.getByRole('tab', { name: 'Customize' }).click();
@@ -368,9 +368,58 @@ test('Customize plays each sound to try, one at a time, and the speaker button m
   await expect(page.locator('#try-muted')).toBeHidden();
   await page.getByRole('button', { name: 'Mute sounds' }).click();
   await expect(page.getByText('Sounds are muted.')).toBeVisible();
-  await sounds.getByRole('button', { name: 'Typing', exact: true }).click();
-  expect(await page.evaluate(() => wires.some(([from, to]) => from === soundTrial && to === hearMaster) && wires.some(([from, to]) => from === hearMaster && to === soundOut))).toBe(true);
   await expect.poll(() => speakers(page)).toEqual({ onlyThroughMute: true, level: 0 });
+  const tried = () => page.evaluate(() => ({ cues: heard.length, sources: started - before.started }));
+  await page.evaluate(() => { heard.length = 0; window.before = { started }; });
+  await sounds.getByRole('button', { name: 'Typing', exact: true }).click();
+  await sounds.getByRole('button', { name: 'Chime', exact: true }).click();
+  expect(await tried()).toEqual({ cues: 0, sources: 0 });
+  await page.getByRole('button', { name: 'Mute sounds' }).click();   // pressed again: sounds back on
+  await expect(page.locator('#try-muted')).toBeHidden();
+  await sounds.getByRole('button', { name: 'Typing', exact: true }).click();
+  expect((await tried()).sources).toBeGreaterThan(0);
+  await expect.poll(() => speakers(page)).toEqual({ onlyThroughMute: true, level: 1 });
+});
+
+// Muted, the office plays nothing at all rather than playing it silently: no agent's sounds, no chimes, and after a
+// few seconds the audio itself stops running. Turned back on, it picks up from now, each agent as near as it should be.
+test('muted, nothing is played and the audio stops; turned back on, it picks up from now, each agent where it was', async ({ page, office }) => {
+  for (const id of ['h1', 'h2']) {
+    await office.hook({ hook_event_name: 'SessionStart', session_id: id, cwd });
+    await office.hook({ hook_event_name: 'UserPromptSubmit', session_id: id, cwd, prompt: `Task ${id}` });
+    await edit(office, `${id}.js`, id);
+  }
+  await open(page, office);
+  await expect.poll(() => page.evaluate(() => agents.filter(x => x.kind === 'main').length)).toBe(2);
+  await page.evaluate(() => { agentOffice.held = true; goToFloor(agents[0].floor.i); });
+  await settle(page);
+  const a = await selectWithAClick(page, 0), b = await selectWithAClick(page, 1);
+  await expect.poll(async () => count((await listen(page, 1)).cues, 'keyStroke')).toBeGreaterThan(0);
+
+  await page.getByRole('button', { name: 'Mute sounds' }).click();
+  expect(await listen(page, 4)).toMatchObject({ cues: [], sources: 0 });
+  const chimed = await page.evaluate(() => { const n = started; chime('needs', agents.find(x => x.kind === 'main')); chime('done', agents.find(x => x.kind === 'main'), true); return started - n; });
+  expect(chimed, 'no chimes, a preview neither').toBe(0);
+  await expect.poll(() => page.evaluate(() => actx.state), { timeout: 12000 }).toBe('suspended');
+  // In real time too, with the office running on its own frames, nothing starts.
+  expect(await page.evaluate(async () => { const n = started; agentOffice.held = false; await new Promise(r => setTimeout(r, 2000)); agentOffice.held = true; return started - n; })).toBe(0);
+
+  // Picked while muted: the change is made, so it's in place when the sounds come back.
+  await page.locator('#roster .agent-row').nth(0).click();
+  await expect.poll(() => page.evaluate(() => selected?.id)).toBe(a);
+  expect(await listen(page, 6)).toMatchObject({ cues: [], sources: 0 });   // a long while typing, muted
+  expect(await page.evaluate(() => Object.fromEntries(listening.map(s => [s.a.id, s.state])))).toEqual({ [a]: 'focused', [b]: 'background' });
+
+  await page.getByRole('button', { name: 'Mute sounds' }).click();   // pressed again: sounds back on
+  await expect.poll(() => page.evaluate(() => actx.state)).toBe('running');
+  const first = await listen(page, .1);
+  expect(count(first.cues, 'keyStroke'), 'no keys saved up from while it was muted').toBeLessThanOrEqual(4);
+  const back = await listen(page, 3);
+  expect(count(back.cues, 'keyStroke')).toBeGreaterThan(6);
+  expect(back.sources).toBeGreaterThan(0);
+  await expect.poll(() => levels(page, a)).toMatchObject({ state: 'focused', gain: expect.closeTo(1, 2), hz: expect.closeTo(16000, -2) });
+  await expect.poll(() => levels(page, b)).toMatchObject({ state: 'background', gain: expect.closeTo(.15, 2), hz: expect.closeTo(700, -1) });
+  await expect.poll(() => speakers(page)).toEqual({ onlyThroughMute: true, level: 1 });
 });
 
 // The lift doors' cues as they're called: where the doors are (0 shut, 1 open), how loud and how open the filter of what
