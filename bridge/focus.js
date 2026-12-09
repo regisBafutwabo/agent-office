@@ -100,13 +100,12 @@ const icons = new Map(), missed = new Set(), MISSES = 64;
 export function appIcon(bundle, lookup = macIcon) {
   if (!validBundle(bundle)) return Promise.resolve(null);
   if (!icons.has(bundle)) {
-    const png = lookup(bundle);
-    icons.set(bundle, png);
-    png.then(found => {
-      if (found) return;
+    const png = lookup(bundle), miss = () => {
       missed.add(bundle);
       if (missed.size > MISSES) { const oldest = missed.values().next().value; missed.delete(oldest); icons.delete(oldest); }
-    });
+    };
+    icons.set(bundle, png);
+    png.then(found => { if (!found) miss(); }, miss);   // a lookup that failed is a miss too, and never an unhandled rejection
   }
   return icons.get(bundle);
 }

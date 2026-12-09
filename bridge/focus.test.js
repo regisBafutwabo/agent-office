@@ -17,3 +17,10 @@ test('app icons found are kept, and only the last 64 apps that are not installed
   assert.equal(await appIcon('../../etc/passwd', look), null);
   assert.equal(calls, 1, 'only app ids reach the lookup');
 });
+
+test('an icon lookup that fails is a miss, and does not stop the office', async () => {
+  const failed = appIcon('test.broken.app', () => Promise.reject(new Error('no temp folder')));
+  await assert.rejects(failed);
+  await new Promise(r => setImmediate(r));                              // an unhandled rejection would fail this test file
+});
+
