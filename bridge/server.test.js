@@ -274,26 +274,50 @@ test('through the tunnel only a pairing code signs in: a launch code is refused 
   } finally { fs.rmSync(file, { force: true }); }
 });
 
-test('a pairing code signs a device in through the tunnel, once; the fifth wrong code deletes the ones waiting', async () => {
+test('a pairing code signs a device in through the tunnel, once', async () => {
   const file = path.join(data, 'public-url'), pub = 'office.example.com';
   const login = (code, h = {}) => request('POST', '/api/login', { headers: { 'content-type': 'application/json', ...TUNNEL, ...h }, body: JSON.stringify({ code }) });
   fs.writeFileSync(file, 'https://office.example.com\n');
   try {
-    const probe = issueCode('pair', data);                             // earlier tests typed wrong codes too: count up to a deletion, then start over
-    for (let i = 0; i < 5 && fs.existsSync(codeFile('pair', probe, data)); i++) await login('ZZZZ-ZZZZ');
-    assert.ok(!fs.existsSync(codeFile('pair', probe, data)), 'at most five wrong codes delete the waiting ones');
-    const a = issueCode('pair', data), b = issueCode('pair', data), c = issueCode('pair', data);   // as the desktop app or this office makes them
+    const a = issueCode('pair', data);                                 // as the desktop app or this office makes them
     const r = await login(`${a.slice(0, 4).toLowerCase()}-${a.slice(4)}`, { host: pub, origin: `https://${pub}` });
     assert.equal(r.status, 200);
     assert.equal(r.json().token, ui);
     assert.equal(r.headers['cache-control'], 'no-store');
     assert.equal((await login(a, { host: pub })).status, 401, 'a code works once');
-    for (let i = 0; i < 3; i++) assert.equal((await login('ZZZZ-ZZZZ', { host: pub })).status, 401);
-    assert.equal((await login(b, { host: pub })).status, 200, 'four wrong codes leave the others working');
-    assert.equal((await login('ZZZZ-ZZZZ', { host: pub })).status, 401);
-    assert.equal((await login(c, { host: pub })).status, 401, 'the fifth wrong code deleted it');
-    assert.deepEqual(fs.readdirSync(path.join(data, 'pair-codes')), []);
   } finally { fs.rmSync(file, { force: true }); }
+});
+
+test('five wrong pairing codes pause pairing for a minute and keep the codes; nothing else counts', async () => {
+  // An office of its own: the pause would hold up the other tests' pairing codes.
+  const dir = path.join(root, 'data-paused'), p = await freePort();
+  fs.mkdirSync(dir, { mode: 0o700 }); fs.writeFileSync(path.join(dir, 'public-url'), 'https://office.example.com\n');
+  const office = spawn(process.execPath, [SERVER], { env: { ...process.env, HOME: path.join(root, 'home'), AGENT_OFFICE_DATA: dir, AGENT_OFFICE_PORT: String(p), AGENT_OFFICE_HOST: '127.0.0.1' }, stdio: ['ignore', 'pipe', 'pipe'] });
+  let out = ''; office.stdout.on('data', d => { out += d; }); office.stderr.on('data', d => { out += d; });
+  try {
+    for (let i = 0; i < 100 && !/Waiting for/.test(out); i++) await new Promise(r => setTimeout(r, 50));
+    const key = fs.readFileSync(path.join(dir, 'ui-token'), 'utf8').trim();
+    const login = body => new Promise((resolve, reject) => {
+      const req = http.request({ host: '127.0.0.1', port: p, method: 'POST', path: '/api/login', headers: { ...TUNNEL, host: 'office.example.com', 'content-type': 'application/json' } }, res => { res.resume(); res.on('end', () => resolve(res)); });
+      req.on('error', reject); req.end(body);
+    });
+    const watcher = new WebSocket(`ws://127.0.0.1:${p}/ws`, ['agent-office', `agent-office.token.${key}`], { headers: { host: `127.0.0.1:${p}` } });
+    const notices = []; watcher.on('message', m => notices.push(JSON.parse(m).type));
+    await new Promise(r => watcher.on('open', r));
+    const a = issueCode('pair', dir), launch = issueCode('login', dir);
+    for (const body of ['{', 'null', '{"code":5}', '{"code":"nope"}', JSON.stringify({ code: launch }), JSON.stringify({ code: '0'.repeat(64) })])
+      for (let i = 0; i < 2; i++) assert.equal((await login(body)).statusCode, 401, body);   // twelve refusals that are not pairing guesses
+    for (let i = 0; i < 5; i++) assert.equal((await login(JSON.stringify({ code: 'ZZZZ-ZZZZ' }))).statusCode, 401);
+    const paused = await login(JSON.stringify({ code: a }));
+    assert.equal(paused.statusCode, 429, 'even the right code waits');
+    assert.ok(Number(paused.headers['retry-after']) > 55 && Number(paused.headers['retry-after']) <= 60, paused.headers['retry-after']);
+    assert.ok(fs.existsSync(codeFile('pair', a, dir)), 'the code is kept for after the pause');
+    assert.ok(fs.existsSync(codeFile('login', launch, dir)), 'a launch code refused through the tunnel is kept too');
+    for (let i = 0; i < 50 && !notices.includes('pairing-paused'); i++) await new Promise(r => setTimeout(r, 20));
+    assert.ok(notices.includes('pairing-paused'), 'the office pages are told');
+    assert.match(out, /Someone typed 5 wrong pairing codes/);
+    watcher.close();
+  } finally { office.kill(); }
 });
 
 test('this Mac saves the public address and makes pairing codes; a device that came through the tunnel cannot', async () => {

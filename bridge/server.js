@@ -14,7 +14,7 @@ import { scan, archivedChats } from './discover.js';
 import { pollOllama } from './ollama.js';
 import { listPacks, packFile, packsFolder, openPacksFolder, PACK_HEADERS } from './packs.js';
 import { changes, fileDiff, rootOf } from './changes.js';
-import { credentials, dataDir, same, hostOk, originOk, parsePublicUrl, publicUrl, savePublicUrl, publicOk, visitorHttps, bearer, hookToken, wsToken, CODES, codeKind, issueCode, redeemCode, forgetCodes, WS_PROTOCOL } from './auth.js';
+import { credentials, dataDir, same, hostOk, originOk, parsePublicUrl, publicUrl, savePublicUrl, publicOk, visitorHttps, bearer, hookToken, wsToken, CODES, codeKind, issueCode, redeemCode, wrongCodes, WS_PROTOCOL } from './auth.js';
 import { outdatedPlugin } from './upgrade.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -115,15 +115,8 @@ function readBody(req) {
   });
 }
 
-// Pairing codes are short enough to guess, so wrong codes are counted: the fifth within a pairing code's life deletes
-// every pairing code waiting, and the person makes a new one. The count is kept in memory: only the office holding the
-// port sees the guesses, and 5 tries at 31^8 codes leave a guesser no real chance.
-const WRONG_CODES = 5;
-let wrongCodes = [];
-function wrongCode(now = Date.now()) {
-  wrongCodes = [...wrongCodes.filter(t => now - t < CODES.pair.lifeMs), now];
-  if (wrongCodes.length >= WRONG_CODES) { forgetCodes('pair', DATA); wrongCodes = []; }
-}
+// Pairing codes are short enough to guess, so wrong ones pause pairing for a minute (auth.js).
+const pairing = wrongCodes();
 
 // Pending permission requests, keyed by id: { approval, resolve }.
 const pending = new Map();
@@ -190,9 +183,16 @@ async function handle(req, res) {
   // works: launch codes are for this computer. The kind is checked first, so a code of the wrong kind isn't used up.
   if (req.method === 'POST' && url.pathname === '/api/login') {
     let code; try { code = JSON.parse(await readBody(req))?.code; } catch {}
-    const kind = codeKind(code);
-    if (!kind || (via === 'public' && kind !== 'pair') || !redeemCode(code, DATA)) { wrongCode(); res.writeHead(401); res.end(); return; }
-    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify({ token: CREDS.ui })); return;
+    const kind = codeKind(code), wait = kind === 'pair' ? pairing.paused() : 0;
+    if (wait) { res.writeHead(429, { 'Retry-After': String(Math.ceil(wait / 1000)) }); res.end(); return; }
+    if (kind && (via === 'local' || kind === 'pair') && redeemCode(code, DATA)) {
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify({ token: CREDS.ui })); return;
+    }
+    if (kind === 'pair' && pairing.add()) {
+      console.warn(`[office] Someone typed 5 wrong pairing codes. For a minute no device can connect with a code; the codes waiting work again after that. If it wasn't you, protect the public address with Cloudflare Access (docs/remote-access.md).`);
+      broadcast({ type: 'pairing-paused', seconds: pairing.pauseMs / 1000 });
+    }
+    res.writeHead(401); res.end(); return;
   }
   // Everything else under /api/ but app icons (plain <img> tags, nothing private) needs the page's key.
   if (url.pathname.startsWith('/api/') && !url.pathname.startsWith('/api/app-icon/') && !isPage(req)) return deny(req, res, 401);

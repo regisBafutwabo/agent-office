@@ -74,8 +74,8 @@ struct Shared {
     /// Kinds of hooks refused for a missing or wrong key ({agent, reason, count, at}), so the office can say they
     /// need updating instead of silently showing no sessions.
     outdated: Mutex<Vec<Value>>,
-    /// When recent wrong codes were typed at /api/login (see login).
-    wrong_codes: Mutex<Vec<Instant>>,
+    /// Wrong pairing codes typed at /api/login, which pause pairing for a minute (auth::WrongCodes).
+    wrong_codes: Mutex<auth::WrongCodes>,
 }
 type AppState = Arc<Shared>;
 
@@ -115,7 +115,7 @@ pub fn router(port: u16, creds: Credentials, on_change: OnChange) -> Router {
         music: Mutex::new(Value::Null),
         music_listeners: AtomicUsize::new(0),
         outdated: Mutex::new(Vec::new()),
-        wrong_codes: Mutex::new(Vec::new()),
+        wrong_codes: Mutex::new(auth::WrongCodes::default()),
     });
     // Chats that were already running move in from watch_logs' first scan, right after the office starts listening.
     // Reading project folders can wait on a macOS permission prompt (Documents, Desktop…); the office must open anyway.
@@ -365,28 +365,26 @@ fn refused_hook(st: &Shared, h: &HeaderMap, query: Option<&str>) {
     (st.on_change)(&store, &json!({ "type": "HooksOutdated", "agent": agent, "reason": reason }));
 }
 
-/// Pairing codes are short enough to guess, so wrong codes are counted: the fifth within a pairing code's life deletes
-/// every pairing code waiting, and the person makes a new one. The count is kept in memory: only the office holding
-/// the port sees the guesses, and 5 tries at 31^8 codes leave a guesser no real chance. bridge/server.js does the same.
-const WRONG_CODES: usize = 5;
-
 /// A one-time code (auth::issue) trades for the page's key: the "Open in browser" link, or the pairing code a phone,
 /// tablet or TV was given. Any office holding the port redeems them. Through the tunnel only a pairing code works:
-/// launch codes are for this computer. The kind is checked first, so a code of the wrong kind isn't used up.
+/// launch codes are for this computer. The kind is checked first, so a code of the wrong kind isn't used up. Pairing
+/// codes are short enough to guess, so wrong ones pause pairing for a minute (auth::WrongCodes). bridge/server.js
+/// answers the same.
 async fn login(State(st): State<AppState>, Extension(via): Extension<Via>, body: Bytes) -> Response {
     let code = serde_json::from_slice::<Value>(&body).ok().and_then(|v| v["code"].as_str().map(String::from));
     let kind = code.as_deref().and_then(auth::CodeKind::of);
+    let pair = kind == Some(auth::CodeKind::Pair);
+    if let Some(wait) = st.wrong_codes.lock().unwrap().paused(Instant::now()).filter(|_| pair) {
+        let secs = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
+        return (StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER, secs.to_string())]).into_response();
+    }
     let allowed = kind.is_some_and(|k| via == Via::Local || k == auth::CodeKind::Pair);
     if allowed && code.is_some_and(|c| auth::redeem(&st.creds.dir, &c).is_some()) {
         return ([(header::CACHE_CONTROL, "no-store")], Json(json!({ "token": st.creds.ui }))).into_response();
     }
-    let mut wrong = st.wrong_codes.lock().unwrap();
-    let now = Instant::now();
-    wrong.retain(|t| now.duration_since(*t) < auth::CodeKind::Pair.life());
-    wrong.push(now);
-    if wrong.len() >= WRONG_CODES {
-        let _ = auth::forget(&st.creds.dir, auth::CodeKind::Pair, Duration::ZERO);
-        wrong.clear();
+    if pair && st.wrong_codes.lock().unwrap().add(Instant::now()) {
+        eprintln!("Someone typed 5 wrong pairing codes. For a minute no device can connect with a code; the codes waiting work again after that. If it wasn't you, protect the public address with Cloudflare Access (docs/remote-access.md).");
+        broadcast(&st, json!({ "type": "pairing-paused", "seconds": auth::WrongCodes::PAUSE.as_secs() }));
     }
     StatusCode::UNAUTHORIZED.into_response()
 }
@@ -1124,25 +1122,37 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_pairing_code_signs_a_device_in_through_the_tunnel_once_and_the_fifth_wrong_code_deletes_the_rest() {
+    async fn a_pairing_code_signs_a_device_in_through_the_tunnel_once_and_five_wrong_ones_pause_pairing_but_keep_the_codes() {
         let dir = std::env::temp_dir().join(format!("office-pair-login-{}-{}", std::process::id(), auth::random_hex()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("public-url"), "https://office.example.com\n").unwrap();
         let port = serve_with(dir.clone(), Box::new(|_, _| {})).await;
         tokio::task::spawn_blocking(move || {
-            let login = |c: &str| request(port, "POST", "/api/login", &[&[("Host", "office.example.com"), ("Origin", "https://office.example.com"), ("Content-Type", "application/json")], &TUNNEL[..]].concat(), json!({ "code": c }).to_string().as_bytes());
+            let send = |body: &str| request(port, "POST", "/api/login", &[&[("Host", "office.example.com"), ("Origin", "https://office.example.com"), ("Content-Type", "application/json")], &TUNNEL[..]].concat(), body.as_bytes());
+            let login = |c: &str| send(&json!({ "code": c }).to_string());
             let issue = || auth::issue(&dir, auth::CodeKind::Pair).unwrap();
-            let (a, b, c) = (issue(), issue(), issue());
+            let (a, b) = (issue(), issue());
             let (status, head, body) = login(&format!("{}-{}", a[..4].to_ascii_lowercase(), &a[4..]));
             assert_eq!(status, 200);
             assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["token"], UI);
             assert!(head.to_lowercase().contains("cache-control: no-store"), "{head}");
             assert_eq!(login(&a).0, 401, "a code works once");
-            for _ in 0..3 { assert_eq!(login("ZZZZ-ZZZZ").0, 401); }
-            assert_eq!(login(&b).0, 200, "four wrong codes leave the others working");
-            assert_eq!(login("ZZZZ-ZZZZ").0, 401);
-            assert_eq!(login(&c).0, 401, "the fifth wrong code deleted it");
-            assert_eq!(std::fs::read_dir(dir.join("pair-codes")).unwrap().count(), 0);
+
+            let mut watcher = page_ws(port);
+            watcher.next("snapshot").unwrap();
+            let launch = auth::issue(&dir, auth::CodeKind::Login).unwrap();
+            let launch_body = json!({ "code": launch }).to_string();
+            for body in ["{", "null", r#"{"code":5}"#, r#"{"code":"nope"}"#, launch_body.as_str(), &json!({ "code": "0".repeat(64) }).to_string()] {
+                for _ in 0..2 { assert_eq!(send(body).0, 401, "{body}"); } // twelve refusals that are not pairing guesses
+            }
+            for _ in 0..4 { assert_eq!(login("ZZZZ-ZZZZ").0, 401); }  // with the one used twice above: five wrong pairing codes
+            let (status, head, _) = login(&b);
+            assert_eq!(status, 429, "even the right code waits");
+            let wait: u64 = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("retry-after: ").map(|v| v.trim().parse().unwrap())).expect(&head);
+            assert!((56..=60).contains(&wait), "{wait}");
+            assert!(auth::code_file(&dir, auth::CodeKind::Pair, &b).exists(), "the code is kept for after the pause");
+            assert!(auth::code_file(&dir, auth::CodeKind::Login, &launch).exists(), "a launch code refused through the tunnel is kept too");
+            assert_eq!(watcher.next("pairing-paused").unwrap()["seconds"], 60, "the office pages are told");
             let _ = std::fs::remove_dir_all(&dir);
         }).await.unwrap();
     }

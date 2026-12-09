@@ -91,6 +91,26 @@ export function issueCode(kind, dir = dataDir()) {
   fs.closeSync(fs.openSync(codeFile(kind, code, dir), fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600));
   return code;
 }
+// Wrong pairing codes typed at /api/login. Five within a code's life pause every pairing code for a minute (429). The
+// codes are kept, so a stranger who guesses can't wipe the one a person is about to type. Only well-formed pairing
+// codes count: a garbled request or a launch code says nothing about guessing. Kept in memory, which is enough: only
+// the office holding the port sees the guesses, resetting the count means restarting the office on this computer, and
+// 5 guesses a minute against 31^8 codes that each live 5 minutes leave a guesser no real chance.
+export function wrongCodes({ limit = 5, windowMs = CODES.pair.lifeMs, pauseMs = 60_000 } = {}) {
+  let times = [], until = 0;
+  return {
+    pauseMs,
+    // How long until pairing codes work again, in milliseconds; 0 when they work now.
+    paused: (now = Date.now()) => Math.max(0, until - now),
+    // Counts one wrong pairing code; true when it starts a pause.
+    add(now = Date.now()) {
+      times = [...times.filter(t => now - t < windowMs), now];
+      if (times.length < limit) return false;
+      times = []; until = now + pauseMs;
+      return true;
+    },
+  };
+}
 // The kind of code `given` looks like, without touching any file, so a caller can refuse a kind before using it up.
 export const codeKind = given => typeof given === 'string' && Object.keys(CODES).find(kind => CODES[kind].read(given)) || null;
 // The kind of code this was, once; null for anything else.

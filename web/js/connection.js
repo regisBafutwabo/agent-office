@@ -15,7 +15,8 @@ function connectLive() {
     else if (msg.type === 'music') music = musicOn && msg.music || null;
     else if (msg.type === 'setup') loadSetup();
     else if (msg.type === 'rescanned') rescanned();
-    else if (msg.type === 'approval') onApproval(msg.approval, true); else if (msg.type === 'approval-resolved') onApprovalResolved(msg); else if (msg.type === 'hooks-outdated') onOutdatedHooks(msg.hooks); };
+    else if (msg.type === 'approval') onApproval(msg.approval, true); else if (msg.type === 'approval-resolved') onApprovalResolved(msg); else if (msg.type === 'hooks-outdated') onOutdatedHooks(msg.hooks);
+    else if (msg.type === 'pairing-paused') onPairingPaused(); };
   ws.onclose = () => {
     clearTimeout(fallback);
     if (!live.everConnected) { explainLocked(); startDemo(); return; }

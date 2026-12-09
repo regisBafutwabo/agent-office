@@ -69,11 +69,18 @@ function askForCode() {
   if (!d.open) d.showModal();
   $('#signin-code').focus();
 }
+const SIGNIN_WRONG = $('#signin-error').textContent;
 $('#signin-form').onsubmit = async e => {
   e.preventDefault();
   const go = $('#signin-go'); go.disabled = true; go.textContent = 'Connecting…';
-  if (await officeAuth.redeem($('#signin-code').value)) { location.reload(); return; }
+  const result = await officeAuth.redeem($('#signin-code').value);
+  if (result === 'ok') { location.reload(); return; }
   go.disabled = false; go.textContent = 'Connect';
+  $('#signin-error').textContent = result === 'wait' ? 'Too many wrong codes. Wait a minute and try again.' : SIGNIN_WRONG;
   $('#signin-error').hidden = false; $('#signin-code').select();
 };
+// Wrong codes paused pairing (bridge/auth.js): tell the person on the computer, who may not be the one typing them.
+function onPairingPaused() {
+  if (LOCAL_PAGE) toast({ title: 'No device can connect for a minute', detail: 'Someone typed 5 wrong pairing codes. If it wasn’t you, protect the address with Cloudflare Access.', ms: 15000 });
+}
 $('#signin-later').onclick = () => $('#signin').close();

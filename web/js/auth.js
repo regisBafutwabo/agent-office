@@ -11,8 +11,10 @@ const officeAuth = (() => {
   // A link pasted into an office tab that is already open changes only the fragment; start over to use it.
   addEventListener('hashchange', () => { if (/(^|&)(k|code)=/.test(location.hash.slice(1))) location.reload(); });
   if (given) keep(given);
+  // 'ok', 'wait' when wrong codes paused pairing for a minute (429), or 'wrong'.
   const redeem = c => fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: c }) })
-    .then(r => r.ok ? r.json() : null).then(d => { if (d && typeof d.token === 'string') { keep(d.token); return true; } return false; }).catch(() => false);
+    .then(r => r.status === 429 ? 'wait' : r.ok ? r.json().then(d => { if (d && typeof d.token === 'string') { keep(d.token); return 'ok'; } return 'wrong'; }) : 'wrong')
+    .catch(() => 'wrong');
   const ready = !code || STATIC_WEB ? Promise.resolve() : redeem(code);
   return {
     ready, redeem,

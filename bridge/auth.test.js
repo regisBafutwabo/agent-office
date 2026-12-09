@@ -3,7 +3,7 @@ import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { secret, credentials, hostOk, originOk, parsePublicUrl, publicUrl, savePublicUrl, publicOk, visitorHttps, same, wsToken, CODES, codeKind, codeFile, issueCode, redeemCode, forgetCodes } from './auth.js';
+import { secret, credentials, hostOk, originOk, parsePublicUrl, publicUrl, savePublicUrl, publicOk, visitorHttps, same, wsToken, CODES, codeKind, codeFile, issueCode, redeemCode, forgetCodes, wrongCodes } from './auth.js';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'office-auth-'));
 
@@ -195,4 +195,18 @@ test('pairing codes are 8 characters nobody mixes up, typed in any case with or 
     assert.equal(redeemCode(gone, dir), null, 'forgotten');
     assert.equal(redeemCode(login, dir), 'login', 'forgetting pairing codes keeps sign-in links');
   } finally { fs.rmSync(path.dirname(dir), { recursive: true, force: true }); }
+});
+
+test('five wrong pairing codes within a code\'s life pause pairing for a minute, then the count starts over', () => {
+  const wrong = wrongCodes(), t = 1_000_000;
+  for (let i = 0; i < 4; i++) assert.equal(wrong.add(t + i), false);
+  assert.equal(wrong.paused(t + 4), 0, 'four wrong codes pause nothing');
+  assert.equal(wrong.add(t + 5), true, 'the fifth starts a pause');
+  assert.equal(wrong.paused(t + 5), 60_000);
+  assert.equal(wrong.paused(t + 5 + 59_999), 1);
+  assert.equal(wrong.paused(t + 5 + 60_000), 0, 'over after a minute');
+  assert.equal(wrong.add(t + 60_005), false, 'and the count starts over');
+  const old = wrongCodes();
+  for (let i = 0; i < 4; i++) old.add(t);
+  assert.equal(old.add(t + CODES.pair.lifeMs), false, 'wrong codes older than a code\'s life no longer count');
 });

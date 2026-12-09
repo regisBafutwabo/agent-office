@@ -86,6 +86,30 @@ test('the link from Connect a device opens the office on another device, once', 
   } finally { await Promise.all(devices.map(d => d.close())); t.close(); }
 });
 
+test('after 5 wrong codes, the device says to wait a minute, and this computer says why no device can connect', async ({ page, office, browser }) => {
+  const t = await tunnel(Number(new URL(office.url).port), office.root), devices = [];
+  try {
+    await open(page, office);
+    expect(await page.evaluate(url => officeAuth.fetch('/api/public-url', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }) }).then(r => r.status), t.url)).toBe(200);
+    const right = await page.evaluate(() => officeAuth.fetch('/api/pair', { method: 'POST' }).then(r => r.json()).then(r => r.code));
+    const phone = await device(browser, { width: 390, height: 844 }); devices.push(phone);
+    await phone.page.goto(t.url + '/');
+    await expect(phone.page.locator('#signin')).toBeVisible();
+    for (let i = 0; i < 4; i++) {                                               // someone guessing, without the page
+      expect(await phone.page.evaluate(() => fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"code":"ZZZZ-ZZZZ"}' }).then(r => r.status))).toBe(401);
+    }
+    await phone.page.locator('#signin-code').fill('ZZZZ-ZZZY');
+    await phone.page.locator('#signin-go').click();
+    await expect(phone.page.locator('#signin-error')).toHaveText(/^That code didn’t work\./);
+    await expect(page.locator('#toasts')).toContainText('No device can connect for a minute');
+    await phone.page.locator('#signin-code').fill(right);                       // even the right code waits now
+    await phone.page.locator('#signin-go').click();
+    await expect(phone.page.locator('#signin-error')).toHaveText('Too many wrong codes. Wait a minute and try again.');
+    await expect(phone.page.locator('#signin-go')).toBeEnabled();
+    expect(phone.errors).toEqual([]);
+  } finally { await Promise.all(devices.map(d => d.close())); t.close(); }
+});
+
 test('Connect a device is only on the computer that runs the office, live', async ({ page, office }) => {
   await open(page, office);
   await page.locator('[data-tab="custom"]').click();

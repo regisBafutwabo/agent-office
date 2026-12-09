@@ -76,7 +76,7 @@ We strongly recommend this step. Do it before step 6, so the address is never op
 
 Cloudflare's guide has the full steps: [Publish a self-hosted application](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/).
 
-> **Warning:** Without Access, all people that know the address can get to the code prompt of the office. The code still keeps them out. It has 8 characters, it works for 5 minutes, and 5 wrong codes delete all waiting codes. But with Access, Cloudflare stops them before they get to your computer.
+> **Warning:** Without Access, all people that know the address can get to the code prompt of the office. The code still keeps them out. It has 8 characters and it works for 5 minutes. After 5 wrong codes, no code works for one minute. But with Access, Cloudflare stops them before they get to your computer.
 
 ### 5. Turn on Always Use HTTPS
 
@@ -172,7 +172,8 @@ The data folder is `~/Library/Application Support/Agent Office` on a Mac, and `~
 | What you see | What to do |
 |---|---|
 | A Cloudflare sign-in page | Sign in with an email address that your Access policy allows. |
-| "That code didn’t work." | The code is wrong, used or more than 5 minutes old. Make a new code on your computer. After 5 wrong codes, the office deletes all waiting codes. |
+| "That code didn’t work." | The code is wrong, used or more than 5 minutes old. Make a new code on your computer. |
+| "Too many wrong codes. Wait a minute and try again." | Somebody typed 5 wrong codes. For one minute, no code works. Then type the code again. Your computer also shows "No device can connect for a minute". If you did not type the wrong codes, protect the address with Cloudflare Access (step 4). |
 | An empty page, or "HTTP ERROR 403" | The office does not know its public address. Set it with **Connect a device**. Make sure that `config.yml` has no `httpHostHeader`. Make sure that **Always Use HTTPS** is on, and that the address starts with `https://`. |
 | The office shows on the device but stops updating | Reload the page. Your Access sign-in can expire. Also make sure that **Network → WebSockets** is on for your domain in the Cloudflare dashboard. |
 | "The office server sets this address when it starts" | `AGENT_OFFICE_PUBLIC_URL` is set. Change the address where you start the office. |

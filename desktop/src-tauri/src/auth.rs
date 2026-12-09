@@ -6,7 +6,7 @@
 //! so a web page that rebinds its own domain to 127.0.0.1 can't reach it, and a browser's Origin must be the office itself.
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 pub const HOOK_HEADER: &str = "X-Agent-Office-Token";
 pub const WS_PROTOCOL: &str = "agent-office";
@@ -334,6 +334,35 @@ impl CodeKind {
     }
 }
 
+/// Wrong pairing codes typed at /api/login. Five within a code's life pause every pairing code for a minute (429). The
+/// codes are kept, so a stranger who guesses can't wipe the one a person is about to type. Only well-formed pairing
+/// codes count: a garbled request or a launch code says nothing about guessing. Kept in memory, which is enough: only
+/// the office holding the port sees the guesses, resetting the count means restarting the office on this computer,
+/// and 5 guesses a minute against 31^8 codes that each live 5 minutes leave a guesser no real chance. bridge/auth.js
+/// counts the same.
+#[derive(Default)]
+pub struct WrongCodes {
+    times: Vec<Instant>,
+    until: Option<Instant>,
+}
+impl WrongCodes {
+    const LIMIT: usize = 5;
+    pub const PAUSE: Duration = Duration::from_secs(60);
+    /// How long until pairing codes work again; None when they work now.
+    pub fn paused(&self, now: Instant) -> Option<Duration> {
+        self.until.map(|u| u.saturating_duration_since(now)).filter(|d| !d.is_zero())
+    }
+    /// Counts one wrong pairing code; true when it starts a pause.
+    pub fn add(&mut self, now: Instant) -> bool {
+        self.times.retain(|t| now.saturating_duration_since(*t) < CodeKind::Pair.life());
+        self.times.push(now);
+        if self.times.len() < Self::LIMIT { return false; }
+        self.times.clear();
+        self.until = Some(now + Self::PAUSE);
+        true
+    }
+}
+
 pub fn code_file(dir: &Path, kind: CodeKind, code: &str) -> PathBuf {
     use sha2::Digest;
     let hash = sha2::Sha256::digest(code.as_bytes());
@@ -578,6 +607,22 @@ mod tests {
             assert_eq!(redeem(&dir, &linked), None, "a symlink is not a code");
         }
         std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn five_wrong_pairing_codes_within_a_codes_life_pause_pairing_for_a_minute_then_the_count_starts_over() {
+        let (mut wrong, t) = (WrongCodes::default(), Instant::now());
+        let at = |ms: u64| t + Duration::from_millis(ms);
+        for i in 0..4 { assert!(!wrong.add(at(i))); }
+        assert_eq!(wrong.paused(at(4)), None, "four wrong codes pause nothing");
+        assert!(wrong.add(at(5)), "the fifth starts a pause");
+        assert_eq!(wrong.paused(at(5)), Some(Duration::from_secs(60)));
+        assert_eq!(wrong.paused(at(5 + 59_999)), Some(Duration::from_millis(1)));
+        assert_eq!(wrong.paused(at(5 + 60_000)), None, "over after a minute");
+        assert!(!wrong.add(at(60_005)), "and the count starts over");
+        let mut old = WrongCodes::default();
+        for _ in 0..4 { old.add(t); }
+        assert!(!old.add(t + CodeKind::Pair.life()), "wrong codes older than a code's life no longer count");
     }
 
     #[test]
