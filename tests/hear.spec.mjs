@@ -337,6 +337,10 @@ test('Customize plays each sound to try, one at a time, and the speaker button m
     Running: n => { expect(n).toMatchObject({ skid: 1 }); expect(n['footstep run wood']).toBeGreaterThanOrEqual(6); },
     'Page turn': n => expect(n).toEqual({ pageTurn: 2 }),
     Cup: n => expect(n).toEqual({ cupSetDown: 1 }),
+    Door: n => expect(n).toEqual({ doorOpen: 1, doorClose: 1 }),
+    Coffee: n => expect(n).toEqual({ coffeeMachine: 1, cupPickUp: 1 }),
+    Sofa: n => expect(n).toEqual({ 'cushionSit sofa': 1, 'cushionRise sofa': 1 }),
+    Beanbag: n => expect(n).toEqual({ 'cushionSit beanbag': 1, 'cushionRise beanbag': 1 }),
     Basketball: n => expect(n).toEqual({ ballRelease: 2, 'hoopShot swish': 1, scoreBleep: 1, 'hoopShot rim': 1, chuteBounce: 2 }),
     Arcade: n => { expect(n).toMatchObject({ coinBlip: 1 }); expect(n.arcadeButton).toBeGreaterThanOrEqual(7); expect(n.chiptune).toBeGreaterThanOrEqual(9); },
     Chime: n => expect(n).toEqual({}),
@@ -345,7 +349,7 @@ test('Customize plays each sound to try, one at a time, and the speaker button m
     await page.evaluate(() => { heard.length = 0; ramps.length = 0; window.before = { bus: soundTrial, started }; });
     await sounds.getByRole('button', { name, exact: true }).click();
     const got = await page.evaluate(() => ({
-      cues: heard.map(h => [h.cue, h.pace, h.surface, h.result].filter(Boolean).join(' ')), onItsBus: heard.every(h => h.dest === soundTrial),
+      cues: heard.map(h => [h.cue, h.pace, h.surface, h.result, h.seat].filter(Boolean).join(' ')), onItsBus: heard.every(h => h.dest === soundTrial),
       level: soundTrial.gain.value, focused: HEAR_GAIN, sources: started - before.started,
       fade: before.bus && ramps.filter(r => r.param === before.bus.gain && r.v === 0).map(r => r.t - r.at)[0] }));
     check(tally(got.cues));
@@ -492,4 +496,17 @@ test('the doors, the coffee machine and the seats are faint for the agent in the
     expect(await page.evaluate(() => heard.map(h => h.cue)), `${to}, with its sounds off`).toEqual([]);
   }
   expect(await page.evaluate(() => doors.length)).toBe(2);
+});
+
+test('the sounds to try fit a phone’s panel, every button in full', async ({ page, office }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await office.hook({ hook_event_name: 'SessionStart', session_id: 'h1', cwd });
+  await open(page, office);
+  await page.getByRole('tab', { name: 'Customize' }).click();
+  const sounds = page.getByRole('group', { name: 'Try the sounds' });
+  await sounds.scrollIntoViewIfNeeded();
+  const fit = await sounds.evaluate(g => { const box = g.getBoundingClientRect(), r = [...g.querySelectorAll('button')].map(b => b.getBoundingClientRect());
+    return { n: r.length, inside: r.every(b => b.left >= box.left && b.right <= box.right && b.right <= innerWidth),
+      apart: r.every((b, i) => r.every((c, j) => i === j || b.right <= c.left || c.right <= b.left || b.bottom <= c.top || c.bottom <= b.top)) }; });
+  expect(fit).toEqual({ n: 13, inside: true, apart: true });
 });
