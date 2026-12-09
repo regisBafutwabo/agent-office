@@ -67,6 +67,50 @@ test.describe('on a phone', () => {
 
   });
 
+  test('a finger that moves on every screen refresh gets 30 frames a second, not more', async ({ page, office }) => {
+    await openWith(page, office);
+    await page.waitForTimeout(2500);
+    const moved = await page.evaluate(ms => new Promise(done => {
+      const o = window.agentOffice, f0 = o.frames; let on = true;
+      const move = () => { if (!on) return; window.dispatchEvent(new PointerEvent('pointermove', { clientX: 100 + Math.random() * 50, clientY: 300 })); requestAnimationFrame(move); };
+      requestAnimationFrame(move);
+      setTimeout(() => { on = false; done(o.frames - f0); }, ms);
+    }), 2000);
+    expect(moved).toBeLessThanOrEqual(62);
+    if (!slow) expect(moved).toBeGreaterThanOrEqual(40);
+  });
+
+  test('an empty building at night, with the rooftop party on show, drops to a few frames a second', async ({ page, office }) => {
+    await openWith(page, office, '?time=23:00');
+    await page.evaluate(() => goBuilding());
+    await page.waitForTimeout(5000);                               // let the camera fly out and settle
+    expect(await page.evaluate(() => [isParty(), roofGroup.visible, agents.length])).toEqual([true, true, 0]);
+    const night = await count(page, 2000);
+    expect(night.frames).toBeLessThanOrEqual(13);
+  });
+
+  test('a raised hand (stuck, or waiting for you) drops to a few frames a second', async ({ page, office }) => {
+    await busyAgent(office);
+    await openWith(page, office);
+    await expect.poll(() => page.evaluate(() => window.agentOffice.agents.some(a => a.pose === 'type'))).toBe(true);
+    await page.evaluate(() => setStuck(agents.find(a => a.kind === 'main'), { key: 'npm test', n: 3, label: 'npm test' }, true));
+    expect(await page.evaluate(() => agents.find(a => a.kind === 'main').pose)).toBe('raise');
+    await page.waitForTimeout(2500);
+    const stuck = await count(page, 2000);
+    expect(stuck.frames).toBeLessThanOrEqual(13);
+  });
+
+  test('a VR headset gets every frame', async ({ page, office }) => {
+    await openWith(page, office);
+    await page.waitForTimeout(2500);
+    // No headset here: say a session is on, and hold the clock so the office does not try to read controllers.
+    await page.evaluate(() => { window.agentOffice.held = true; renderer.xr.isPresenting = true; });
+    const vr = await count(page, 1500);
+    await page.evaluate(() => { renderer.xr.isPresenting = false; window.agentOffice.held = false; });
+    expect(vr.frames).toBeGreaterThan(0);
+    expect(Math.abs(vr.frames - vr.ticks)).toBeLessThanOrEqual(2);
+  });
+
   test('?power=full turns power saving off', async ({ page, office }) => {
     await openWith(page, office, '?power=full');
     expect(await page.evaluate(() => [window.agentOffice.powerSave, renderer.shadowMap.autoUpdate])).toEqual([false, true]);
