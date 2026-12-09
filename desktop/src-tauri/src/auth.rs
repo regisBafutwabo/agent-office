@@ -11,8 +11,6 @@ use std::time::{Duration, SystemTime};
 pub const HOOK_HEADER: &str = "X-Agent-Office-Token";
 pub const WS_PROTOCOL: &str = "agent-office";
 const WS_TOKEN: &str = "agent-office.token.";
-/// How long the one-time code in an "Open in browser" link works.
-const CODE_LIFE: Duration = Duration::from_secs(60);
 
 #[derive(Clone)]
 pub struct Credentials {
@@ -241,15 +239,61 @@ pub fn ws_token(protocols: Option<&str>) -> Option<&str> {
     protocols?.split(',').map(str::trim).find_map(|p| p.strip_prefix(WS_TOKEN))
 }
 
-/// One-time sign-in codes for the "Open in browser" link. The link passes through `open`'s command line, which
-/// other users can read, so it carries a code instead of the key. Whichever office holds the port must redeem it
-/// (this app, or `npm start`'s bridge), so codes live in the data folder, not in this process:
-/// login-codes/<sha256 of the code>, an empty file made 0600 in a folder kept 0700. Redeeming deletes the file, and
-/// only one deletion can succeed, so a code works once, and only within a minute. bridge/auth.js reads the same files.
-pub fn code_file(dir: &Path, code: &str) -> PathBuf {
+/// One-time codes that trade for the page's key at POST /api/login. Whichever office holds the port must redeem them
+/// (this app, or `npm start`'s bridge), so they live in the data folder, not in this process: <folder>/<sha256 of the
+/// code>, an empty file made 0600 in a folder kept 0700. Redeeming deletes the file, and only one deletion can
+/// succeed, so a code works once, and only for its life after the file's modification time. bridge/auth.js reads the
+/// same files.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CodeKind {
+    /// The "Open in browser" link. It passes through `open`'s command line, which other users can read, so it carries
+    /// a code instead of the key: 64 hex characters, for a minute.
+    Login,
+    /// A phone, tablet or TV that signs in through the tunnel: 8 characters a person reads on this Mac and types,
+    /// shown as ABCD-EFGH, from letters and digits nobody mixes up, for 5 minutes. Any case, dash or not.
+    Pair,
+}
+const PAIR_ALPHABET: &[u8; 31] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+
+impl CodeKind {
+    const ALL: [CodeKind; 2] = [CodeKind::Login, CodeKind::Pair];
+    fn folder(self) -> &'static str {
+        match self { CodeKind::Login => "login-codes", CodeKind::Pair => "pair-codes" }
+    }
+    pub fn life(self) -> Duration {
+        match self { CodeKind::Login => Duration::from_secs(60), CodeKind::Pair => Duration::from_secs(5 * 60) }
+    }
+    fn make(self) -> String {
+        match self {
+            CodeKind::Login => random_hex(),
+            CodeKind::Pair => {
+                let mut code = String::new();
+                while code.len() < 8 {
+                    let mut buf = [0u8; 16];
+                    getrandom::fill(&mut buf).expect("the system has no random source");
+                    // 248 is 8 × 31: dropping larger bytes keeps every character equally likely.
+                    code.extend(buf.iter().filter(|&&b| b < 248).map(|&b| PAIR_ALPHABET[usize::from(b) % 31] as char).take(8 - code.len()));
+                }
+                code
+            }
+        }
+    }
+    /// The code as stored, if `given` is one of this kind.
+    fn read(self, given: &str) -> Option<String> {
+        match self {
+            CodeKind::Login => is_token(given).then(|| given.to_string()),
+            CodeKind::Pair => {
+                let code: String = given.chars().filter(|c| !c.is_whitespace() && *c != '-').collect::<String>().to_ascii_uppercase();
+                (code.len() == 8 && code.bytes().all(|b| PAIR_ALPHABET.contains(&b))).then_some(code)
+            }
+        }
+    }
+}
+
+pub fn code_file(dir: &Path, kind: CodeKind, code: &str) -> PathBuf {
     use sha2::Digest;
     let hash = sha2::Sha256::digest(code.as_bytes());
-    dir.join("login-codes").join(hash.iter().map(|b| format!("{b:02x}")).collect::<String>())
+    dir.join(kind.folder()).join(hash.iter().map(|b| format!("{b:02x}")).collect::<String>())
 }
 
 #[cfg(unix)]
@@ -261,8 +305,8 @@ fn owned_by_me(meta: &std::fs::Metadata) -> bool {
 #[cfg(not(unix))]
 fn owned_by_me(_: &std::fs::Metadata) -> bool { true }
 
-fn codes_dir(dir: &Path) -> std::io::Result<PathBuf> {
-    let d = dir.join("login-codes");
+fn codes_dir(dir: &Path, kind: CodeKind) -> std::io::Result<PathBuf> {
+    let d = dir.join(kind.folder());
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
@@ -282,30 +326,37 @@ fn codes_dir(dir: &Path) -> std::io::Result<PathBuf> {
     Ok(d)
 }
 
+/// How long ago the file was made; a time more than a few seconds ahead counts as too old for any code.
 fn age(meta: &std::fs::Metadata) -> Option<Duration> {
     let modified = meta.modified().ok()?;
-    Some(SystemTime::now().duration_since(modified).unwrap_or_else(|e| if e.duration() < Duration::from_secs(5) { Duration::ZERO } else { CODE_LIFE }))
+    Some(SystemTime::now().duration_since(modified).unwrap_or_else(|e| if e.duration() < Duration::from_secs(5) { Duration::ZERO } else { Duration::MAX }))
 }
 
-pub fn launch_code(dir: &Path) -> std::io::Result<String> {
-    let d = codes_dir(dir)?;
-    for entry in std::fs::read_dir(&d)?.flatten() {
-        // forget codes nobody used
-        if entry.metadata().ok().and_then(|m| age(&m)).is_none_or(|a| a >= CODE_LIFE) {
+/// Removes the codes of this kind that are at least `older_than` old: Duration::ZERO removes all of them.
+pub fn forget(dir: &Path, kind: CodeKind, older_than: Duration) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(codes_dir(dir, kind)?)?.flatten() {
+        if entry.metadata().ok().and_then(|m| age(&m)).is_none_or(|a| a >= older_than) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
-    let code = random_hex();
-    create_new(&code_file(dir, &code))?;
+    Ok(())
+}
+
+pub fn issue(dir: &Path, kind: CodeKind) -> std::io::Result<String> {
+    forget(dir, kind, kind.life())?; // forget codes nobody used
+    let code = kind.make();
+    create_new(&code_file(dir, kind, &code))?;
     Ok(code)
 }
 
-pub fn redeem(dir: &Path, code: &str) -> bool {
-    if !is_token(code) || codes_dir(dir).is_err() { return false; }
-    let file = code_file(dir, code);
-    let Ok(meta) = std::fs::symlink_metadata(&file) else { return false };
-    if std::fs::remove_file(&file).is_err() { return false; } // someone else redeemed it first
-    meta.is_file() && owned_by_me(&meta) && age(&meta).is_some_and(|a| a < CODE_LIFE)
+/// The kind of code this was, once; None for anything else.
+pub fn redeem(dir: &Path, given: &str) -> Option<CodeKind> {
+    let (kind, code) = CodeKind::ALL.into_iter().find_map(|k| k.read(given).map(|c| (k, c)))?;
+    codes_dir(dir, kind).ok()?;
+    let file = code_file(dir, kind, &code);
+    let meta = std::fs::symlink_metadata(&file).ok()?;
+    std::fs::remove_file(&file).ok()?; // someone else redeemed it first
+    (meta.is_file() && owned_by_me(&meta) && age(&meta).is_some_and(|a| a < kind.life())).then_some(kind)
 }
 
 #[cfg(test)]
@@ -403,24 +454,65 @@ mod tests {
     #[test]
     fn launch_codes_are_files_any_office_can_redeem_once_within_a_minute() {
         let dir = std::env::temp_dir().join(format!("office-codes-{}-{}", std::process::id(), random_hex())).join("data");
-        let code = launch_code(&dir).unwrap();
-        assert!(!redeem(&dir, "nope") && !redeem(&dir, &"0".repeat(64)));
-        assert!(redeem(&dir, &code));
-        assert!(!redeem(&dir, &code), "a code works once");
+        let code = issue(&dir, CodeKind::Login).unwrap();
+        assert!(is_token(&code));
+        assert_eq!((redeem(&dir, "nope"), redeem(&dir, &"0".repeat(64))), (None, None));
+        assert_eq!(redeem(&dir, &code), Some(CodeKind::Login));
+        assert_eq!(redeem(&dir, &code), None, "a code works once");
         // The file format bridge/auth.js reads: the name is the code's SHA-256 (a fixed vector both test suites check).
-        assert_eq!(code_file(Path::new("/d"), &"ab".repeat(32)), Path::new("/d/login-codes/271a413bd339c5709fdceaec41f14f11e9fbfb5042d72d331c65f32b284cd09a"));
+        assert_eq!(code_file(Path::new("/d"), CodeKind::Login, &"ab".repeat(32)), Path::new("/d/login-codes/271a413bd339c5709fdceaec41f14f11e9fbfb5042d72d331c65f32b284cd09a"));
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(std::fs::metadata(dir.join("login-codes")).unwrap().permissions().mode() & 0o777, 0o700);
-            let stale = launch_code(&dir).unwrap();
+            let stale = issue(&dir, CodeKind::Login).unwrap();
             let old = SystemTime::now() - Duration::from_secs(120);
-            std::fs::File::options().write(true).open(code_file(&dir, &stale)).unwrap().set_modified(old).unwrap();
-            assert!(!redeem(&dir, &stale), "an expired code is refused");
+            std::fs::File::options().write(true).open(code_file(&dir, CodeKind::Login, &stale)).unwrap().set_modified(old).unwrap();
+            assert_eq!(redeem(&dir, &stale), None, "an expired code is refused");
             let linked = random_hex();
-            std::os::unix::fs::symlink(dir.join("ui-token"), code_file(&dir, &linked)).unwrap();
-            assert!(!redeem(&dir, &linked), "a symlink is not a code");
+            std::os::unix::fs::symlink(dir.join("ui-token"), code_file(&dir, CodeKind::Login, &linked)).unwrap();
+            assert_eq!(redeem(&dir, &linked), None, "a symlink is not a code");
         }
+        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn pairing_codes_are_8_characters_nobody_mixes_up_typed_any_way_once_for_5_minutes() {
+        let dir = std::env::temp_dir().join(format!("office-pair-{}-{}", std::process::id(), random_hex())).join("data");
+        assert_eq!(code_file(Path::new("/d"), CodeKind::Pair, "ABCDEFGH"), Path::new("/d/pair-codes/9ac2197d9258257b1ae8463e4214e4cd0a578bc1517f2415928b91be4283fc48"));
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..300 {
+            let c = issue(&dir, CodeKind::Pair).unwrap();
+            assert!(c.len() == 8 && c.bytes().all(|b| b.is_ascii_uppercase() || (b'2'..=b'9').contains(&b)), "{c}");
+            seen.extend(c.chars());
+        }
+        for ch in "01ILO".chars() { assert!(!seen.contains(&ch), "{ch} is never shown"); }
+        assert_eq!(seen.len(), 31, "every other letter and digit is used");
+        forget(&dir, CodeKind::Pair, Duration::ZERO).unwrap();
+        assert_eq!(std::fs::read_dir(dir.join("pair-codes")).unwrap().count(), 0);
+
+        let typed = |c: &str| format!("  {}-{} ", c[..4].to_ascii_lowercase(), &c[4..]);
+        let (a, b) = (issue(&dir, CodeKind::Pair).unwrap(), issue(&dir, CodeKind::Pair).unwrap());
+        assert_eq!(redeem(&dir, &typed(&a)), Some(CodeKind::Pair));
+        assert_eq!(redeem(&dir, &a), None, "a code works once");
+        for c in ["ABCD-EFG", "ABCD-EFGHJ", "ABCD-EFG0", "ABCD-EFGI", ""] { assert_eq!(redeem(&dir, c), None, "{c}"); }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(dir.join("pair-codes")).unwrap().permissions().mode() & 0o777, 0o700);
+            assert_eq!(std::fs::metadata(code_file(&dir, CodeKind::Pair, &b)).unwrap().permissions().mode() & 0o777, 0o600);
+            let set_age = |code: &str, secs: u64| std::fs::File::options().write(true).open(code_file(&dir, CodeKind::Pair, code)).unwrap()
+                .set_modified(SystemTime::now() - Duration::from_secs(secs)).unwrap();
+            set_age(&b, 4 * 60);
+            assert_eq!(redeem(&dir, &b), Some(CodeKind::Pair), "still good after 4 minutes");
+            let late = issue(&dir, CodeKind::Pair).unwrap();
+            set_age(&late, 5 * 60 + 1);
+            assert_eq!(redeem(&dir, &late), None, "an expired code is refused");
+        }
+        let (login, gone) = (issue(&dir, CodeKind::Login).unwrap(), issue(&dir, CodeKind::Pair).unwrap());
+        forget(&dir, CodeKind::Pair, Duration::ZERO).unwrap();
+        assert_eq!(redeem(&dir, &gone), None, "forgotten");
+        assert_eq!(redeem(&dir, &login), Some(CodeKind::Login), "forgetting pairing codes keeps sign-in links");
         std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
     }
 }

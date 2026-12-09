@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
+import { issueCode, codeFile } from './auth.js';
 
 const SERVER = fileURLToPath(new URL('./server.js', import.meta.url));
 let root, data, port, child, ui, hook, repo, outside;
@@ -241,6 +242,28 @@ test('a one-time code from the desktop app signs a browser in here too, once', a
   assert.equal((await login(late)).status, 401, 'an expired code is refused');
   assert.equal((await login(code)).status, 401);
   assert.equal((await request('POST', '/api/login', { headers: { host: 'evil.example:' + port }, body: JSON.stringify({ code }) })).status, 403);
+});
+
+test('a pairing code signs a device in through the tunnel, once; the fifth wrong code deletes the ones waiting', async () => {
+  const file = path.join(data, 'public-url'), pub = 'office.example.com';
+  const login = (code, h = {}) => request('POST', '/api/login', { headers: { 'content-type': 'application/json', ...h }, body: JSON.stringify({ code }) });
+  fs.writeFileSync(file, 'https://office.example.com\n');
+  try {
+    const probe = issueCode('pair', data);                             // earlier tests typed wrong codes too: count up to a deletion, then start over
+    for (let i = 0; i < 5 && fs.existsSync(codeFile('pair', probe, data)); i++) await login('ZZZZ-ZZZZ');
+    assert.ok(!fs.existsSync(codeFile('pair', probe, data)), 'at most five wrong codes delete the waiting ones');
+    const a = issueCode('pair', data), b = issueCode('pair', data), c = issueCode('pair', data);   // as the desktop app or this office makes them
+    const r = await login(`${a.slice(0, 4).toLowerCase()}-${a.slice(4)}`, { host: pub, origin: `https://${pub}` });
+    assert.equal(r.status, 200);
+    assert.equal(r.json().token, ui);
+    assert.equal(r.headers['cache-control'], 'no-store');
+    assert.equal((await login(a, { host: pub })).status, 401, 'a code works once');
+    for (let i = 0; i < 3; i++) assert.equal((await login('ZZZZ-ZZZZ', { host: pub })).status, 401);
+    assert.equal((await login(b, { host: pub })).status, 200, 'four wrong codes leave the others working');
+    assert.equal((await login('ZZZZ-ZZZZ', { host: pub })).status, 401);
+    assert.equal((await login(c, { host: pub })).status, 401, 'the fifth wrong code deleted it');
+    assert.deepEqual(fs.readdirSync(path.join(data, 'pair-codes')), []);
+  } finally { fs.rmSync(file, { force: true }); }
 });
 
 test('hooks without the key are refused with an empty body, and the office says they need updating', async () => {

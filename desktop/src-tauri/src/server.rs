@@ -26,7 +26,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, oneshot};
 
 #[derive(RustEmbed)]
@@ -74,6 +74,8 @@ struct Shared {
     /// Kinds of hooks refused for a missing or wrong key ({agent, reason, count, at}), so the office can say they
     /// need updating instead of silently showing no sessions.
     outdated: Mutex<Vec<Value>>,
+    /// When recent wrong codes were typed at /api/login (see login).
+    wrong_codes: Mutex<Vec<Instant>>,
 }
 type AppState = Arc<Shared>;
 
@@ -96,6 +98,7 @@ pub fn router(port: u16, creds: Credentials, on_change: OnChange) -> Router {
         music: Mutex::new(Value::Null),
         music_listeners: AtomicUsize::new(0),
         outdated: Mutex::new(Vec::new()),
+        wrong_codes: Mutex::new(Vec::new()),
     });
     // Chats that were already running move in from watch_logs' first scan, right after the office starts listening.
     // Reading project folders can wait on a macOS permission prompt (Documents, Desktop…); the office must open anyway.
@@ -330,13 +333,27 @@ fn refused_hook(st: &Shared, h: &HeaderMap, query: Option<&str>) {
     (st.on_change)(&store, &json!({ "type": "HooksOutdated", "agent": agent, "reason": reason }));
 }
 
-/// The app's "Open in browser" link carries a one-time code (auth::launch_code); the page trades it for its key.
+/// Pairing codes are short enough to guess, so wrong codes are counted: the fifth within a pairing code's life deletes
+/// every pairing code waiting, and the person makes a new one. The count is kept in memory: only the office holding
+/// the port sees the guesses, and 5 tries at 31^8 codes leave a guesser no real chance. bridge/server.js does the same.
+const WRONG_CODES: usize = 5;
+
+/// A one-time code (auth::issue) trades for the page's key: the "Open in browser" link, or the pairing code a phone,
+/// tablet or TV was given. Any office holding the port redeems them.
 async fn login(State(st): State<AppState>, body: Bytes) -> Response {
     let code = serde_json::from_slice::<Value>(&body).ok().and_then(|v| v["code"].as_str().map(String::from));
-    match code {
-        Some(code) if auth::redeem(&st.creds.dir, &code) => Json(json!({ "token": st.creds.ui })).into_response(),
-        _ => StatusCode::UNAUTHORIZED.into_response(),
+    if code.is_some_and(|c| auth::redeem(&st.creds.dir, &c).is_some()) {
+        return ([(header::CACHE_CONTROL, "no-store")], Json(json!({ "token": st.creds.ui }))).into_response();
     }
+    let mut wrong = st.wrong_codes.lock().unwrap();
+    let now = Instant::now();
+    wrong.retain(|t| now.duration_since(*t) < auth::CodeKind::Pair.life());
+    wrong.push(now);
+    if wrong.len() >= WRONG_CODES {
+        let _ = auth::forget(&st.creds.dir, auth::CodeKind::Pair, Duration::ZERO);
+        wrong.clear();
+    }
+    StatusCode::UNAUTHORIZED.into_response()
 }
 
 /// Other agents (Codex, Cursor, Gemini CLI…) send their own payloads through adapters/hook.sh with the tool's
@@ -982,8 +999,8 @@ mod tests {
             // A code the bridge's format would make (an empty file named by the code's SHA-256) works here too.
             let theirs = auth::random_hex();
             std::fs::create_dir_all(dir.join("login-codes")).unwrap();
-            std::fs::write(auth::code_file(&dir, &theirs), "").unwrap();
-            let code = auth::launch_code(&dir).unwrap();
+            std::fs::write(auth::code_file(&dir, auth::CodeKind::Login, &theirs), "").unwrap();
+            let code = auth::issue(&dir, auth::CodeKind::Login).unwrap();
             let login = |c: &str| request(port, "POST", "/api/login", &[("Content-Type", "application/json")], json!({ "code": c }).to_string().as_bytes());
             assert_eq!(login("0".repeat(64).as_str()).0, 401);
             let (status, _, body) = login(&code);
@@ -993,6 +1010,30 @@ mod tests {
             assert_eq!(request(port, "POST", "/api/login", &[], b"null").0, 401);
             assert_eq!(login(&theirs).0, 200);
             assert_eq!(login(&theirs).0, 401);
+            let _ = std::fs::remove_dir_all(&dir);
+        }).await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_pairing_code_signs_a_device_in_through_the_tunnel_once_and_the_fifth_wrong_code_deletes_the_rest() {
+        let dir = std::env::temp_dir().join(format!("office-pair-login-{}-{}", std::process::id(), auth::random_hex()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("public-url"), "https://office.example.com\n").unwrap();
+        let port = serve_with(dir.clone(), Box::new(|_, _| {})).await;
+        tokio::task::spawn_blocking(move || {
+            let login = |c: &str| request(port, "POST", "/api/login", &[("Host", "office.example.com"), ("Origin", "https://office.example.com"), ("Content-Type", "application/json")], json!({ "code": c }).to_string().as_bytes());
+            let issue = || auth::issue(&dir, auth::CodeKind::Pair).unwrap();
+            let (a, b, c) = (issue(), issue(), issue());
+            let (status, head, body) = login(&format!("{}-{}", a[..4].to_ascii_lowercase(), &a[4..]));
+            assert_eq!(status, 200);
+            assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["token"], UI);
+            assert!(head.to_lowercase().contains("cache-control: no-store"), "{head}");
+            assert_eq!(login(&a).0, 401, "a code works once");
+            for _ in 0..3 { assert_eq!(login("ZZZZ-ZZZZ").0, 401); }
+            assert_eq!(login(&b).0, 200, "four wrong codes leave the others working");
+            assert_eq!(login("ZZZZ-ZZZZ").0, 401);
+            assert_eq!(login(&c).0, 401, "the fifth wrong code deleted it");
+            assert_eq!(std::fs::read_dir(dir.join("pair-codes")).unwrap().count(), 0);
             let _ = std::fs::remove_dir_all(&dir);
         }).await.unwrap();
     }

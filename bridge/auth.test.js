@@ -3,7 +3,7 @@ import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { secret, credentials, hostOk, originOk, parsePublicUrl, publicUrl, savePublicUrl, publicOk, same, wsToken, codeFile, issueLoginCode, redeemLoginCode } from './auth.js';
+import { secret, credentials, hostOk, originOk, parsePublicUrl, publicUrl, savePublicUrl, publicOk, same, wsToken, CODES, codeFile, issueCode, redeemCode, forgetCodes } from './auth.js';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'office-auth-'));
 
@@ -96,20 +96,49 @@ test('one-time sign-in codes are files any office redeems once, within a minute'
   const dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'office-codes-')), 'data');
   try {
     // The same name the desktop app gives the file (desktop/src-tauri/src/auth.rs checks this vector too).
-    assert.equal(codeFile('ab'.repeat(32), '/d'), '/d/login-codes/271a413bd339c5709fdceaec41f14f11e9fbfb5042d72d331c65f32b284cd09a');
-    const code = issueLoginCode(dir);
+    assert.equal(codeFile('login', 'ab'.repeat(32), '/d'), '/d/login-codes/271a413bd339c5709fdceaec41f14f11e9fbfb5042d72d331c65f32b284cd09a');
+    const code = issueCode('login', dir);
+    assert.match(code, /^[0-9a-f]{64}$/);
     assert.equal(fs.statSync(path.join(dir, 'login-codes')).mode & 0o777, 0o700);
-    assert.equal(fs.statSync(codeFile(code, dir)).mode & 0o777, 0o600);
-    assert.ok(!redeemLoginCode('nope', dir) && !redeemLoginCode('0'.repeat(64), dir) && !redeemLoginCode(undefined, dir));
-    assert.ok(redeemLoginCode(code, dir));
-    assert.ok(!redeemLoginCode(code, dir), 'a code works once');
-    const late = issueLoginCode(dir);
-    assert.ok(!redeemLoginCode(late, dir, Date.now() + 61_000), 'an expired code is refused');
+    assert.equal(fs.statSync(codeFile('login', code, dir)).mode & 0o777, 0o600);
+    assert.ok(!redeemCode('nope', dir) && !redeemCode('0'.repeat(64), dir) && !redeemCode(undefined, dir));
+    assert.equal(redeemCode(code, dir), 'login');
+    assert.equal(redeemCode(code, dir), null, 'a code works once');
+    const late = issueCode('login', dir);
+    assert.equal(redeemCode(late, dir, Date.now() + 61_000), null, 'an expired code is refused');
     const linked = 'cd'.repeat(32);
-    fs.symlinkSync(path.join(dir, 'ui-token'), codeFile(linked, dir));
-    assert.ok(!redeemLoginCode(linked, dir), 'a symlink is not a code');
+    fs.symlinkSync(path.join(dir, 'ui-token'), codeFile('login', linked, dir));
+    assert.equal(redeemCode(linked, dir), null, 'a symlink is not a code');
     fs.chmodSync(path.join(dir, 'login-codes'), 0o755);
-    issueLoginCode(dir);
+    issueCode('login', dir);
     assert.equal(fs.statSync(path.join(dir, 'login-codes')).mode & 0o777, 0o700, 'a loosened folder is tightened');
+  } finally { fs.rmSync(path.dirname(dir), { recursive: true, force: true }); }
+});
+
+test('pairing codes are 8 characters nobody mixes up, typed in any case with or without the dash, once, for 5 minutes', { skip: process.platform === 'win32' }, () => {
+  const dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'office-pair-')), 'data');
+  try {
+    assert.equal(codeFile('pair', 'ABCDEFGH', '/d'), '/d/pair-codes/9ac2197d9258257b1ae8463e4214e4cd0a578bc1517f2415928b91be4283fc48');
+    const seen = new Set();
+    for (let i = 0; i < 300; i++) { const c = issueCode('pair', dir); assert.match(c, /^[A-Z2-9]{8}$/); for (const ch of c) seen.add(ch); }
+    for (const ch of '01ILO') assert.ok(!seen.has(ch), `${ch} is never shown`);
+    assert.equal(seen.size, 31, 'every other letter and digit is used');
+    forgetCodes('pair', dir);
+    assert.deepEqual(fs.readdirSync(path.join(dir, 'pair-codes')), []);
+    assert.equal(fs.statSync(path.join(dir, 'pair-codes')).mode & 0o777, 0o700);
+
+    const typed = c => `  ${c.slice(0, 4).toLowerCase()}-${c.slice(4)} `;
+    const a = issueCode('pair', dir), b = issueCode('pair', dir);
+    assert.equal(fs.statSync(codeFile('pair', a, dir)).mode & 0o777, 0o600);
+    assert.equal(redeemCode(typed(a), dir), 'pair');
+    assert.equal(redeemCode(a, dir), null, 'a code works once');
+    for (const c of ['ABCD-EFG', 'ABCD-EFGHJ', 'ABCD-EFG0', 'ABCD-EFGI', '']) assert.equal(redeemCode(c, dir), null, c);
+    assert.equal(redeemCode(b, dir, Date.now() + 4 * 60_000), 'pair', 'still good after 4 minutes');
+    const late = issueCode('pair', dir);
+    assert.equal(redeemCode(late, dir, Date.now() + CODES.pair.lifeMs + 1000), null, 'an expired code is refused');
+    const login = issueCode('login', dir), gone = issueCode('pair', dir);
+    forgetCodes('pair', dir);
+    assert.equal(redeemCode(gone, dir), null, 'forgotten');
+    assert.equal(redeemCode(login, dir), 'login', 'forgetting pairing codes keeps sign-in links');
   } finally { fs.rmSync(path.dirname(dir), { recursive: true, force: true }); }
 });

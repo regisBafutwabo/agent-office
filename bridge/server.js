@@ -14,7 +14,7 @@ import { scan, archivedChats } from './discover.js';
 import { pollOllama } from './ollama.js';
 import { listPacks, packFile, packsFolder, openPacksFolder, PACK_HEADERS } from './packs.js';
 import { changes, fileDiff, rootOf } from './changes.js';
-import { credentials, dataDir, same, hostOk, originOk, publicUrl, publicOk, bearer, hookToken, wsToken, redeemLoginCode, WS_PROTOCOL } from './auth.js';
+import { credentials, dataDir, same, hostOk, originOk, publicUrl, publicOk, bearer, hookToken, wsToken, CODES, redeemCode, forgetCodes, WS_PROTOCOL } from './auth.js';
 import { outdatedPlugin } from './upgrade.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -109,6 +109,16 @@ function readBody(req) {
   });
 }
 
+// Pairing codes are short enough to guess, so wrong codes are counted: the fifth within a pairing code's life deletes
+// every pairing code waiting, and the person makes a new one. The count is kept in memory: only the office holding the
+// port sees the guesses, and 5 tries at 31^8 codes leave a guesser no real chance.
+const WRONG_CODES = 5;
+let wrongCodes = [];
+function wrongCode(now = Date.now()) {
+  wrongCodes = [...wrongCodes.filter(t => now - t < CODES.pair.lifeMs), now];
+  if (wrongCodes.length >= WRONG_CODES) { forgetCodes('pair', DATA); wrongCodes = []; }
+}
+
 // Pending permission requests, keyed by id: { approval, resolve }.
 const pending = new Map();
 let seq = 0;
@@ -169,10 +179,11 @@ async function handle(req, res) {
     } catch { res.writeHead(400); res.end(); }
     return;
   }
-  // The desktop app's "Open in browser" link carries a one-time code (auth.js) that any office holding the port redeems.
+  // A one-time code (auth.js) trades for the page's key: the desktop app's "Open in browser" link, or the pairing code
+  // a phone, tablet or TV was given. Any office holding the port redeems them.
   if (req.method === 'POST' && url.pathname === '/api/login') {
     let code; try { code = JSON.parse(await readBody(req))?.code; } catch {}
-    if (!redeemLoginCode(code, DATA)) { res.writeHead(401); res.end(); return; }
+    if (!redeemCode(code, DATA)) { wrongCode(); res.writeHead(401); res.end(); return; }
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify({ token: CREDS.ui })); return;
   }
   // Everything else under /api/ but app icons (plain <img> tags, nothing private) needs the page's key.

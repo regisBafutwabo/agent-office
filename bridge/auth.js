@@ -54,38 +54,56 @@ export function secret(name, dir = dataDir()) {
 }
 export const credentials = (dir = dataDir()) => ({ ui: secret('ui-token', dir), hook: secret('hook-token', dir) });
 
-// One-time sign-in codes for the desktop app's "Open in browser" link. That link passes through `open`'s command
-// line, which other users can read, so it carries a code instead of the key. Whichever office holds the port must
-// redeem it, so codes live in the data folder, not in one process: login-codes/<sha256 of the code>, an empty file
-// made 0600 in a folder kept 0700. Redeeming deletes the file, and only one deletion can succeed, so a code works
-// once, and only within a minute of its file's modification time. desktop/src-tauri/src/auth.rs writes the same files.
-export const CODE_LIFE_MS = 60_000;
+// One-time codes that trade for the page's key at POST /api/login. Whichever office holds the port must redeem them,
+// so they live in the data folder, not in one process: <folder>/<sha256 of the code>, an empty file made 0600 in a
+// folder kept 0700. Redeeming deletes the file, and only one deletion can succeed, so a code works once, and only
+// for its life after the file's modification time. desktop/src-tauri/src/auth.rs writes the same files.
+//   login  the desktop app's "Open in browser" link. That link passes through `open`'s command line, which other users
+//          can read, so it carries a code instead of the key: 64 hex characters, for a minute.
+//   pair   a phone, tablet or TV that signs in through the tunnel: 8 characters a person reads on this Mac and types,
+//          shown as ABCD-EFGH, from letters and digits nobody mixes up, for 5 minutes. Any case, dash or not.
+const PAIR_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789', PAIR_CODE = /^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{8}$/;
+export const CODES = {
+  login: { folder: 'login-codes', lifeMs: 60_000, make: () => crypto.randomBytes(32).toString('hex'), read: c => TOKEN.test(c) ? c : null },
+  pair: { folder: 'pair-codes', lifeMs: 5 * 60_000, make: () => Array.from({ length: 8 }, () => PAIR_ALPHABET[crypto.randomInt(PAIR_ALPHABET.length)]).join(''),
+    read: c => { const s = c.replace(/[\s-]/g, '').toUpperCase(); return PAIR_CODE.test(s) ? s : null; } },
+};
 const ownedByMe = st => process.platform === 'win32' || st.uid === process.getuid();
-export const codeFile = (code, dir = dataDir()) => path.join(dir, 'login-codes', crypto.createHash('sha256').update(code).digest('hex'));
-function codesDir(dir) {
-  const d = path.join(dir, 'login-codes');
+export const codeFile = (kind, code, dir = dataDir()) => path.join(dir, CODES[kind].folder, crypto.createHash('sha256').update(code).digest('hex'));
+function codesDir(kind, dir) {
+  const d = path.join(dir, CODES[kind].folder);
   fs.mkdirSync(d, { recursive: true, mode: 0o700 });
   const st = fs.lstatSync(d);
   if (!st.isDirectory() || !ownedByMe(st)) throw new Error(`${d} is not this user's folder`);
   if (process.platform !== 'win32' && st.mode & 0o077) fs.chmodSync(d, 0o700);
   return d;
 }
-export function issueLoginCode(dir = dataDir()) {
-  const d = codesDir(dir), now = Date.now();
-  for (const name of fs.readdirSync(d)) {                       // forget codes nobody used
-    try { const st = fs.lstatSync(path.join(d, name)); if (now - st.mtimeMs > CODE_LIFE_MS) fs.rmSync(path.join(d, name), { force: true }); } catch {}
+// Removes the codes of this kind that are older than `ageMs`: all of them by default.
+export function forgetCodes(kind, dir = dataDir(), ageMs = -Infinity) {
+  const d = codesDir(kind, dir), now = Date.now();
+  for (const name of fs.readdirSync(d)) {
+    try { if (now - fs.lstatSync(path.join(d, name)).mtimeMs > ageMs) fs.rmSync(path.join(d, name), { force: true }); } catch {}
   }
-  const code = crypto.randomBytes(32).toString('hex');
-  fs.closeSync(fs.openSync(codeFile(code, dir), fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600));
+}
+export function issueCode(kind, dir = dataDir()) {
+  forgetCodes(kind, dir, CODES[kind].lifeMs);                    // forget codes nobody used
+  const code = CODES[kind].make();
+  fs.closeSync(fs.openSync(codeFile(kind, code, dir), fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600));
   return code;
 }
-export function redeemLoginCode(code, dir = dataDir(), now = Date.now()) {
-  if (typeof code !== 'string' || !TOKEN.test(code)) return false;
-  let file, st;
-  try { codesDir(dir); file = codeFile(code, dir); st = fs.lstatSync(file); } catch { return false; }
-  try { fs.unlinkSync(file); } catch { return false; }          // someone else redeemed it first
-  const age = now - st.mtimeMs;
-  return st.isFile() && ownedByMe(st) && age >= -5_000 && age < CODE_LIFE_MS;
+// The kind of code this was, once; null for anything else.
+export function redeemCode(given, dir = dataDir(), now = Date.now()) {
+  if (typeof given !== 'string') return null;
+  for (const [kind, { read, lifeMs }] of Object.entries(CODES)) {
+    const code = read(given);
+    if (!code) continue;
+    let file, st;
+    try { codesDir(kind, dir); file = codeFile(kind, code, dir); st = fs.lstatSync(file); } catch { return null; }
+    try { fs.unlinkSync(file); } catch { return null; }          // someone else redeemed it first
+    const age = now - st.mtimeMs;
+    return st.isFile() && ownedByMe(st) && age >= -5_000 && age < lifeMs ? kind : null;
+  }
+  return null;
 }
 
 export function same(a, b) {
