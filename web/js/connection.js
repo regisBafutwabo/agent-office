@@ -23,8 +23,11 @@ function connectLive() {
   };
 }
 
-// A server that answers but refuses this browser's key: say how to open the office with it.
+// A server that answers but refuses this browser's key: say how to open the office with it. Another device, which
+// came through a tunnel, types the code that Connect a device shows on the computer instead (devices.js).
 function explainLocked() {
   if (live.lockedSaid) return; live.lockedSaid = true;
-  officeAuth.fetch('/api/auth').then(r => { if (r.status === 401) toast('This office needs its key. Open it from the Agent Office menu (Open in browser), or with the link the office server printed. Showing the demo meanwhile.'); }).catch(() => {});
+  officeAuth.fetch('/api/auth').then(r => { if (r.status !== 401) return;
+    if (!LOCAL_PAGE) askForCode();
+    else toast('This office needs its key. Open it from the Agent Office menu (Open in browser), or with the link the office server printed. Showing the demo meanwhile.'); }).catch(() => {});
 }

@@ -1,0 +1,87 @@
+import { test, expect, open, row } from './office.mjs';
+import { tunnel } from './tunnel.mjs';
+
+// Another device opens the office through a stand-in for a Cloudflare Tunnel (tunnel.mjs): https, with the tunnel's
+// own address in Host and Origin. It has no key until it types the code this computer shows, or opens its link.
+// Each one is closed at the end of its test: a 3D office left drawing slows the next test's page.
+async function device(browser, size) {
+  const errors = [], context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: size }), p = await context.newPage();
+  p.on('pageerror', e => errors.push(e.message));
+  await p.addInitScript(() => localStorage.setItem('agent-office:ui', JSON.stringify({ guideDone: true, city: 'generic' })));
+  return { page: p, errors, close: () => context.close() };
+}
+
+test('a phone types the code this computer shows and sees the office live through the tunnel', async ({ page, office, browser }) => {
+  const t = await tunnel(Number(new URL(office.url).port), office.root), devices = [];
+  try {
+    await office.hook({ hook_event_name: 'SessionStart', session_id: 'far-away', cwd: '/tmp/listly' });
+    await open(page, office);
+    await page.locator('[data-tab="custom"]').click();
+    await page.locator('#pair-open').click();
+    await expect(page.locator('#pair-ask')).toBeVisible();                      // no public address yet: it asks for one
+    await page.locator('#pair-address').fill(t.url.replace('https:', 'http:'));
+    await page.locator('#pair-save').click();
+    await expect(page.locator('#pair-address-error')).toHaveText(/starting with https:\/\//);
+    await page.locator('#pair-address').fill(t.url);
+    await page.locator('#pair-save').click();
+    const code = page.locator('#pair-code');
+    await expect(code).toHaveText(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+    await expect(page.locator('#pair-timer')).toHaveText(/^Works once in the next [45]:\d\d$/);
+    await expect(page.locator('#pair-host')).toHaveText(new URL(t.url).host);
+    const typed = await code.textContent();
+    await expect(page.locator('#pair-link')).toHaveText(`${t.url}/#code=${typed.replace('-', '')}`);
+
+    const phone = await device(browser, { width: 390, height: 844 }); devices.push(phone);
+    await phone.page.goto(t.url + '/');
+    await expect(phone.page.locator('#signin')).toBeVisible();                  // no key here: it asks for the code
+    await phone.page.locator('#signin-code').fill('ZZZZ-ZZZZ');
+    await phone.page.locator('#signin-go').click();
+    await expect(phone.page.locator('#signin-error')).toBeVisible();
+    await phone.page.locator('#signin-code').fill(typed.toLowerCase().replace('-', ' '));
+    await phone.page.locator('#signin-go').click();
+    await expect(phone.page.locator('#mode-line')).toHaveText(/^Live · 1 session/);
+    await expect(row(phone.page, 'listly')).toBeVisible();
+    await expect(phone.page.locator('#signin')).toBeHidden();
+    await phone.page.locator('[data-tab="custom"]').click();
+    await expect(phone.page.locator('#devices')).toBeHidden();                  // a device that came through the tunnel can't let in more
+    await phone.page.reload();                                                  // it keeps the key: no code the next time
+    await expect(phone.page.locator('#mode-line')).toHaveText(/^Live · 1 session/);
+    expect(phone.errors).toEqual([]);
+  } finally { await Promise.all(devices.map(d => d.close())); t.close(); }
+});
+
+test('the link from Connect a device opens the office on another device, once', async ({ page, office, browser }) => {
+  const t = await tunnel(Number(new URL(office.url).port), office.root), devices = [];
+  try {
+    await open(page, office);
+    const saved = await page.evaluate(url => officeAuth.fetch('/api/public-url', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }) }).then(r => r.status), t.url);
+    expect(saved).toBe(200);
+    await page.locator('[data-tab="custom"]').click();
+    await page.locator('#pair-open').click();
+    await expect(page.locator('#pair-show')).toBeVisible();                      // the address is set: straight to a code
+    const first = await page.locator('#pair-code').textContent();
+    await page.locator('#pair-new').click();
+    await expect(page.locator('#pair-code')).not.toHaveText(first);
+    const link = await page.locator('#pair-link').textContent();
+    await page.locator('#pair-done').click();
+    await expect(page.locator('#pair')).toBeHidden();
+
+    const tablet = await device(browser, { width: 1024, height: 768 }); devices.push(tablet);
+    await tablet.page.goto(link);
+    await expect(tablet.page.locator('#mode-line')).toHaveText(/^Live/);
+    expect(new URL(tablet.page.url()).hash).toBe('');                           // the code leaves the address at once
+    const tv = await device(browser, { width: 1920, height: 1080 }); devices.push(tv);
+    await tv.page.goto(link);                                                    // used already: this one types a code instead
+    await expect(tv.page.locator('#signin')).toBeVisible();
+    expect([...tablet.errors, ...tv.errors]).toEqual([]);
+  } finally { await Promise.all(devices.map(d => d.close())); t.close(); }
+});
+
+test('Connect a device is only on the computer that runs the office, live', async ({ page, office }) => {
+  await open(page, office);
+  await page.locator('[data-tab="custom"]').click();
+  await expect(page.locator('#pair-open')).toBeVisible();
+  await page.goto(`${office.url}/?demo`);
+  await page.locator('[data-tab="custom"]').click();
+  await expect(page.locator('#pair-open')).toBeHidden();
+});
