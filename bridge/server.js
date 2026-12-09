@@ -195,9 +195,12 @@ async function handle(req, res) {
     if (paused) broadcast({ type: 'pairing-paused', who: paused, seconds: pairing.pauseMs / 1000 });
     res.writeHead(401); res.end(); return;
   }
-  // Everything else under /api/ needs the page's key. App icons need it only through the tunnel: on this computer they
-  // are plain <img> tags with nothing private in them, but each new one asks macOS (focus.js).
-  if (url.pathname.startsWith('/api/') && !(via === 'local' && url.pathname.startsWith('/api/app-icon/')) && !isPage(req)) return deny(req, res, 401);
+  // Everything else under /api/ needs the page's key. App icons and pack files need it only through the tunnel: on
+  // this computer they are plain <img> tags and models with nothing private in them, but through the tunnel each new
+  // icon asks macOS (focus.js), and a pack's files are yours to share, not the internet's (packs.js on the page).
+  const tunnelKey = url.pathname.startsWith('/api/app-icon/') || url.pathname.startsWith('/packs/');
+  const needsKey = url.pathname.startsWith('/api/') ? !(via === 'local' && tunnelKey) : via === 'public' && tunnelKey;
+  if (needsKey && !isPage(req)) return deny(req, res, 401);
   if (req.method === 'POST' && url.pathname === '/api/log') {   // page errors and frame rate, for debugging
     try { console.error('[office page]', (await readBody(req)).slice(0, 2000)); } catch {}
     res.writeHead(204); res.end(); return;

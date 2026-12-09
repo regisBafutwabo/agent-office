@@ -286,19 +286,20 @@ enum Via { Local, Public(String) }
 
 /// Hook and LocalPage paths answer only on this computer, never through the tunnel: hooks run here, and new devices
 /// are let in from here, so a device that came in through the tunnel can't make pairing codes or move the address.
-/// TunnelPage paths need the page's key only through the tunnel: app icons are plain <img> tags on this computer, with
-/// nothing private in them, but each new one asks macOS (focus::app_icon).
+/// TunnelPage paths need the page's key only through the tunnel: app icons and pack files are plain <img> tags and
+/// models on this computer, with nothing private in them, but through the tunnel each new icon asks macOS
+/// (focus::app_icon), and a pack's files are yours to share, not the internet's.
 enum Key { None, Page, Hook, LocalPage, TunnelPage }
 
 /// Which key a path needs. Everything under /api/ but app icons and the one-time-code login needs the page's; the
-/// page itself, its scripts and pack models are public.
+/// page itself and its scripts are public, and pack files are public on this computer.
 fn key_for(path: &str) -> Key {
     match path {
         "/hook" | "/permission" => Key::Hook,
         "/ws" => Key::Page,
         "/api/login" => Key::None,
         "/api/pair" | "/api/public-url" => Key::LocalPage,
-        p if p.starts_with("/api/app-icon/") => Key::TunnelPage,
+        p if p.starts_with("/api/app-icon/") || p.starts_with("/packs/") => Key::TunnelPage,
         p if p.starts_with("/api/") => Key::Page,
         _ => Key::None,
     }
@@ -1360,20 +1361,32 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn packs_serve_models_inert_and_refuse_documents() {
+    async fn packs_serve_models_inert_and_refuse_documents_and_need_the_key_only_through_the_tunnel() {
         let base = std::env::temp_dir().join(format!("office-server-packs-{}-{}", std::process::id(), store::now_ms()));
         std::fs::create_dir_all(base.join("kit")).unwrap();
+        std::fs::create_dir_all(base.join("data")).unwrap();
+        std::fs::write(base.join("data/public-url"), "https://office.example.com\n").unwrap();
         std::fs::write(base.join("kit/sofa.glb"), "glTF-fixture").unwrap();
         std::fs::write(base.join("kit/evil.html"), "<script>fetch('/api/state')</script>").unwrap();
         std::fs::write(base.join("kit/evil.svg"), "<svg xmlns='http://www.w3.org/2000/svg'><script>1</script></svg>").unwrap();
         // Only this test reads packs through the server, so pointing the env at its folder is safe.
         std::env::set_var("AGENT_OFFICE_PACKS", &base);
-        let port = serve().await;
-        let (glb, html, svg) = tokio::task::spawn_blocking(move || (request(port, "GET", "/packs/kit/sofa.glb", &[], b""), request(port, "GET", "/packs/kit/evil.html", &[], b"").0, request(port, "GET", "/packs/kit/evil.svg", &[], b"").0)).await.unwrap();
+        let port = serve_with(base.join("data"), Box::new(|_, _| {})).await;
+        let (glb, html, svg, tunnel) = tokio::task::spawn_blocking(move || {
+            let through = |key: Option<&str>| {
+                let bearer = key.map(|k| format!("Bearer {k}"));
+                let mut h = vec![("Host", "office.example.com"), TUNNEL[0], TUNNEL[1]];
+                if let Some(b) = &bearer { h.push(("Authorization", b.as_str())); }
+                request(port, "GET", "/packs/kit/sofa.glb", &h, b"").0
+            };
+            (request(port, "GET", "/packs/kit/sofa.glb", &[], b""), request(port, "GET", "/packs/kit/evil.html", &[], b"").0, request(port, "GET", "/packs/kit/evil.svg", &[], b"").0,
+                (through(None), through(Some(HOOK)), through(Some(UI))))
+        }).await.unwrap();
         std::fs::remove_dir_all(&base).unwrap();
         let head = glb.1.to_lowercase();
-        assert_eq!(glb.0, 200);
+        assert_eq!(glb.0, 200, "on this computer no key is needed");
         assert!(head.contains("content-type: model/gltf-binary") && head.contains("x-content-type-options: nosniff") && head.contains("sandbox"), "{head}");
         assert_eq!((html, svg), (403, 403));
+        assert_eq!(tunnel, (401, 401, 200), "through the tunnel only the page's key reads a pack");
     }
 }

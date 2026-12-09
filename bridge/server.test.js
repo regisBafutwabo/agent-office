@@ -272,6 +272,19 @@ test('packs serve models and textures only, inert, and never through a symlink o
   assert.equal((await request('GET', '/api/packs', { headers: page() })).json()[0].id, 'kit');
 });
 
+test('through the tunnel, pack files need the page key; on this computer they need none', async () => {
+  const file = path.join(data, 'public-url'), glb = h => request('GET', '/packs/kit/sofa.glb', { headers: h });
+  fs.writeFileSync(file, 'https://office.example.com\n');
+  try {
+    const pub = { ...TUNNEL, host: 'office.example.com' };
+    assert.equal((await glb(pub)).status, 401);
+    assert.equal((await glb({ ...pub, authorization: `Bearer ${hook}` })).status, 401, 'the hook key is not the page key');
+    const ok = await glb(page(pub));
+    assert.equal(ok.status, 200); assert.equal(ok.text, 'glTF-fixture');
+    assert.equal((await glb({})).status, 200, 'on this computer no key is needed');
+  } finally { fs.rmSync(file, { force: true }); }
+});
+
 test('a one-time code from the desktop app signs a browser in here too, once', async () => {
   // The desktop app's format (desktop/src-tauri/src/auth.rs): an empty 0600 file named by the code's SHA-256.
   const code = crypto.randomBytes(32).toString('hex');

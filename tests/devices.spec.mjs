@@ -1,4 +1,6 @@
 import { test, expect, open, row } from './office.mjs';
+import fs from 'node:fs';
+import path from 'node:path';
 import { tunnel } from './tunnel.mjs';
 
 // Another device opens the office through a stand-in for a Cloudflare Tunnel (tunnel.mjs): https, with the tunnel's
@@ -118,6 +120,48 @@ test('after 5 wrong codes, the device says to wait a minute, and this computer s
     await phone.page.locator('#signin-go').click();
     await expect(phone.page.locator('#signin-error')).toHaveText('Too many wrong codes. Wait a minute and try again.');
     await expect(phone.page.locator('#signin-go')).toBeEnabled();
+    expect(phone.errors).toEqual([]);
+  } finally { await Promise.all(devices.map(d => d.close())); t.close(); }
+});
+
+// A pack's .gltf with its buffer and texture in files of their own: a triangle, its corners and a 1×1 picture.
+function texturedPack(root) {
+  const dir = path.join(root, 'packs', 'kit'); fs.mkdirSync(dir, { recursive: true });
+  const bin = Buffer.from(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1]).buffer);
+  fs.writeFileSync(path.join(dir, 'plant.bin'), bin); fs.writeFileSync(path.join(dir, 'leaf.png'), Buffer.from(PNG, 'base64'));
+  fs.writeFileSync(path.join(dir, 'plant.gltf'), JSON.stringify({
+    asset: { version: '2.0' }, scene: 0, scenes: [{ nodes: [0] }], nodes: [{ mesh: 0 }],
+    meshes: [{ primitives: [{ attributes: { POSITION: 0, TEXCOORD_0: 1 }, material: 0 }] }],
+    materials: [{ pbrMetallicRoughness: { baseColorTexture: { index: 0 } } }], textures: [{ source: 0 }], images: [{ uri: 'leaf.png' }],
+    buffers: [{ uri: 'plant.bin', byteLength: bin.length }], bufferViews: [{ buffer: 0, byteOffset: 0, byteLength: 36 }, { buffer: 0, byteOffset: 36, byteLength: 24 }],
+    accessors: [{ bufferView: 0, componentType: 5126, count: 3, type: 'VEC3', min: [0, 0, 0], max: [1, 1, 0] }, { bufferView: 1, componentType: 5126, count: 3, type: 'VEC2' }],
+  }));
+  fs.writeFileSync(path.join(dir, 'pack.json'), JSON.stringify({ name: 'Kit', slots: { plantBig: { model: 'plant.gltf' } } }));
+}
+// The pack's model stands in the office, with its picture on it.
+const packShown = p => p.evaluate(() => { let pic = false; const m = SLOTS.find(s => s.name === 'plantBig').model; m?.traverse(o => { if (o.material?.map?.image) pic = true; }); return !!m && pic; });
+
+test('a pack\'s model, buffer and picture load here and, with the key, through the tunnel', async ({ page, office, browser }) => {
+  texturedPack(office.root);
+  const t = await tunnel(Number(new URL(office.url).port), office.root), devices = [];
+  try {
+    await open(page, office);
+    await page.locator('[data-tab="custom"]').click();
+    await page.locator('#pack-select').selectOption('kit');
+    await expect.poll(() => packShown(page)).toBe(true);
+    expect(await page.evaluate(url => officeAuth.fetch('/api/public-url', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }) }).then(r => r.status), t.url)).toBe(200);
+    const link = await page.evaluate(() => officeAuth.fetch('/api/pair', { method: 'POST' }).then(r => r.json()).then(r => r.link));
+
+    const phone = await device(browser, { width: 390, height: 844 }); devices.push(phone);
+    await phone.page.goto(t.url + '/');
+    for (const f of ['plant.gltf', 'plant.bin', 'leaf.png'])                   // the internet can't read your packs
+      expect(await phone.page.evaluate(f => fetch(`/packs/kit/${f}`).then(r => r.status), f)).toBe(401);
+    await phone.page.goto(link);
+    await expect(phone.page.locator('#mode-line')).toHaveText(/^Live/);
+    await phone.page.locator('[data-tab="custom"]').click();
+    await phone.page.locator('#pack-select').selectOption('kit');
+    await expect.poll(() => packShown(phone.page)).toBe(true);
+    await expect(phone.page.locator('#toasts')).not.toContainText('could not be used');
     expect(phone.errors).toEqual([]);
   } finally { await Promise.all(devices.map(d => d.close())); t.close(); }
 });
