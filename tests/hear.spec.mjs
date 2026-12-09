@@ -4,10 +4,12 @@ const cwd = '/tmp/e2e-hear';
 const edit = (office, file, id = 'h1') => office.hook({ hook_event_name: 'PreToolUse', session_id: id, cwd, tool_name: 'Edit', tool_input: { file_path: `${cwd}/${file}`, old_string: 'a', new_string: 'b' } });
 
 // Notes every sound the office plays (each cue in foley.js, with its options and the bus it goes to), every Web Audio
-// source it starts, and every linear fade.
+// source it starts, every linear fade, and every connection between audio nodes.
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
     window.started = 0;
+    window.wires = []; const connect = AudioNode.prototype.connect;
+    AudioNode.prototype.connect = function (to, ...a) { wires.push([this, to]); return connect.call(this, to, ...a); };
     for (const N of [AudioBufferSourceNode, OscillatorNode]) { const start = N.prototype.start; N.prototype.start = function (...a) { started++; return start.apply(this, a); }; }
     window.ramps = []; const ramp = AudioParam.prototype.linearRampToValueAtTime;
     AudioParam.prototype.linearRampToValueAtTime = function (v, t) { ramps.push({ param: this, v, t }); return ramp.call(this, v, t); };
@@ -248,4 +250,64 @@ test('every sound is short, can be heard, and is quieter than the chime', async 
     expect(l.under, `${l.cue}: dB under the chime`).toBeLessThan(40);
     expect(l.after, `${l.cue}: still sounding after 0.9 s`).toBeLessThan(1e-4);
   }
+});
+
+// What feeds the speakers directly, and soundOut's level once its fade is done.
+const speakers = page => page.evaluate(async () => { await new Promise(r => setTimeout(r, 300));
+  return { onlyThroughMute: wires.filter(([, to]) => to === actx.destination).every(([from]) => from === soundOut), level: soundOut.gain.value }; });
+
+test('the speaker button fades out every sound, chimes too, and stays muted after a reload', async ({ page, office }) => {
+  await onABreak(page, office);
+  await edit(office, 'cart.js');
+  await selectWithAClick(page);
+  await expect.poll(async () => count((await listen(page, 1)).cues, 'keyStroke')).toBeGreaterThan(0);
+  const chimes = () => page.evaluate(() => { const n = wires.filter(([, to]) => to === soundOut).length; chime('needs', agents.find(x => x.kind === 'main'), true);
+    return wires.filter(([, to]) => to === soundOut).length - n; });
+  expect(await chimes(), 'a chime plays through the same output').toBe(2);
+
+  const mute = page.getByRole('button', { name: 'Mute sounds' });
+  await expect(mute).toHaveAttribute('aria-pressed', 'false');
+  await page.evaluate(() => { ramps.length = 0; });
+  await mute.click();
+  await expect(mute).toHaveAttribute('aria-pressed', 'true');
+  await expect(mute).toHaveAttribute('title', /Turn sounds back on/);
+  const fade = await page.evaluate(() => { const r = ramps.find(r => r.param === soundOut.gain); return r && { v: r.v, in: r.t - actx.currentTime }; });
+  expect(fade.v).toBe(0);
+  expect(fade.in).toBeCloseTo(.15, 1);                              // a short fade, not a cut
+  await chimes();
+  expect(await speakers(page)).toEqual({ onlyThroughMute: true, level: 0 });
+  await page.getByRole('tab', { name: 'Customize' }).click();
+  await expect(page.getByLabel('Chime when an agent finishes or needs you')).toBeChecked();   // muting doesn't change which sounds you chose
+  await expect(page.getByLabel('Hear the selected agent at work')).toBeChecked();
+
+  await page.reload();
+  await expect.poll(() => page.evaluate(() => agents.some(x => x.kind === 'main'))).toBe(true);
+  await expect(mute).toHaveAttribute('aria-pressed', 'true');
+  await selectWithAClick(page);
+  expect((await speakers(page)).level).toBe(0);
+  await page.keyboard.press('m');                                   // M turns them back on
+  await expect(mute).toHaveAttribute('aria-pressed', 'false');
+  expect(await speakers(page)).toEqual({ onlyThroughMute: true, level: 1 });
+});
+
+test('the speaker button fits a phone’s top bar, and stays at hand in wall mode', async ({ page, office }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await office.hook({ hook_event_name: 'SessionStart', session_id: 'h1', cwd });
+  await open(page, office);
+  const mute = page.getByRole('button', { name: 'Mute sounds' });
+  // Every button in the top bar shows in full and none covers another, the rooftop's music button too.
+  const fits = () => page.evaluate(() => { const r = [...document.querySelector('.topbar').children].filter(c => c.offsetParent && !c.classList.contains('spacer')).map(c => c.getBoundingClientRect());
+    return r.every((b, i) => b.left >= 0 && b.right <= innerWidth && (i === 0 || b.left >= r[i - 1].right)); });
+  await page.evaluate(() => { $('#music-btn').hidden = false; });
+  expect(await fits()).toBe(true);
+  await page.evaluate(() => { $('#music-btn').hidden = true; });
+  await mute.click();
+  await expect(mute).toHaveAttribute('aria-pressed', 'true');
+
+  await page.getByRole('button', { name: 'Wall' }).click();
+  await expect(page.getByRole('button', { name: 'Exit wall mode' })).toBeVisible();
+  await expect(mute).toBeVisible();
+  expect(await fits()).toBe(true);
+  await mute.click();
+  await expect(mute).toHaveAttribute('aria-pressed', 'false');
 });

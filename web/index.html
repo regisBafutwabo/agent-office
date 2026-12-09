@@ -31,7 +31,7 @@
       <div><h1>Agent Office</h1><p id="mode-line">Starting…</p></div>
     </div>
     <div class="stats glass" id="stats"></div>
-    <div class="spacer"></div>
+    <div class="spacer wall-keep"></div>
     <div class="seg glass" role="group" aria-label="View">
       <button id="view-3d" aria-pressed="true">3D</button>
       <button id="view-plan" aria-pressed="false">Plan</button>
@@ -49,11 +49,16 @@
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
       <span class="bell-count" id="recap-count">0</span>
     </button>
+    <button class="btn glass mute-btn wall-keep" id="mute-btn" aria-pressed="false" aria-label="Mute sounds" title="Mute sounds  M">
+      <svg class="snd-on" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 5a10 10 0 0 1 0 14"/></svg>
+      <svg class="snd-off" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="m22 9-6 6"/><path d="m16 9 6 6"/></svg>
+    </button>
     <button class="btn glass wall-btn" id="wall-btn" aria-pressed="false" title="Wall mode: full screen, big status lights">Wall</button>
     <button class="btn vr-btn glass" id="vr-btn" aria-label="Enter VR (experimental)" title="Enter VR. Experimental: not yet tried on a real headset.">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 8.5A2.5 2.5 0 0 1 5.5 6h13A2.5 2.5 0 0 1 21 8.5v6a2.5 2.5 0 0 1-2.5 2.5h-3l-2-2.5h-3L8.5 17h-3A2.5 2.5 0 0 1 3 14.5z"/><circle cx="8" cy="11.5" r="1.5"/><circle cx="16" cy="11.5" r="1.5"/></svg>
       <span>Enter VR <small>beta</small></span>
     </button>
+    <button class="btn glass wall-exit wall-keep" id="wall-exit" hidden>Exit wall mode</button>
   </header>
 
   <div class="tops" id="tops">
@@ -72,7 +77,6 @@
     </section>
   </div>
   <div class="wall-bar" id="wall-bar" aria-label="Every agent"></div>
-  <button class="btn glass wall-exit" id="wall-exit" hidden>Exit wall mode</button>
 
   <nav class="lift glass" id="lift" aria-label="Floors">
     <div class="lift-head">

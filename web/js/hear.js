@@ -127,7 +127,7 @@ function fadeTune(s, now) {
   setTimeout(() => v.disconnect(), (HEAR_TUNE_FADE + .2) * 1000);
 }
 function listenTo(a) {
-  if (!hearMaster) { hearMaster = actx.createGain(); hearMaster.connect(actx.destination); }
+  if (!hearMaster) { hearMaster = actx.createGain(); hearMaster.connect(soundOut); }
   const now = actx.currentTime, gain = actx.createGain(), lp = actx.createBiquadFilter(), near = actx.createGain(), pan = actx.createStereoPanner ? actx.createStereoPanner() : null;
   lp.type = 'lowpass'; lp.Q.value = .5;
   gain.gain.setValueAtTime(HEAR_STATES.background.gain, now); lp.frequency.setValueAtTime(HEAR_STATES.background.hz, now);   // it comes into focus from across the room
