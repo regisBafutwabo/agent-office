@@ -131,6 +131,17 @@ cloudflared service install
 
 The service uses the files in `~/.cloudflared`.
 
+On a Mac, some versions of `cloudflared` install the service without the words that start the tunnel. Then the log `~/Library/Logs/com.cloudflare.cloudflared.err.log` shows "Use `cloudflared tunnel run` to start tunnel" again and again. To correct this, add the missing words to the service file and load it again:
+
+```bash
+P=~/Library/LaunchAgents/com.cloudflare.cloudflared.plist
+launchctl unload "$P"
+for w in tunnel --config "$HOME/.cloudflared/config.yml" run agent-office; do
+  /usr/libexec/PlistBuddy -c "Add :ProgramArguments: string $w" "$P"
+done
+launchctl load "$P"
+```
+
 ## Tell the office its address
 
 Do this one time, on the computer that runs the office.
