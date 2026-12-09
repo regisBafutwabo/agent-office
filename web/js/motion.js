@@ -318,7 +318,7 @@ function updateAgent(a, dt, sdt) {
   let cupDown = false;
   if (hasCoffee && !holdsCup && !moving && a.spot) {
     if (a.cupSpot !== a.spot) { a.cupSpot = a.spot; const at = cupDownAt(a, a.spot); a.cupDownAt = at;
-      if (at) a.cupDown.position.set(at.x - CUP.x, at.y + .05 + a.spot.y + .29, at.z - CUP.z); }   // the cup's bottom sits .05 below its group; the body sits at the seat
+      if (at) { const S = seatAt(a, a.spot); a.cupDown.position.set(at.x - CUP.x, at.y + .05 + S.y, at.z + S.z - CUP.z); } }   // the cup's bottom sits .05 below its group; the body sits at the seat
     cupDown = !!a.cupDownAt;
   }
   if (holdsCup) { l = moving ? -.5 + Math.sin(t * 9) * .08 : -.45; le = -1.1; }   // forearm up, the cup in front
@@ -374,7 +374,8 @@ function updateAgent(a, dt, sdt) {
   else if (pacing) { legL = Math.sin(t * 9) * .5 * Math.abs(Math.cos(u)); legR = -legL; }
   else if (seated) legL = legR = -1.45;
   else if (pose === 'shoot') { const u = a.shootU || 0; if (u > .36 && u < .46) legL = legR = -.35; }
-  a.pelvisY += ((seated ? a.spot.y + .29 : LEG) - a.pelvisY) * (1 - Math.exp(-dt * 10));
+  const seat = seated ? seatAt(a, a.spot) : null, sk = 1 - Math.exp(-dt * 10);
+  a.pelvisY += ((seat ? seat.y : LEG) - a.pelvisY) * sk; a.pelvisZ += ((seat ? seat.z : 0) - a.pelvisZ) * sk;
   const k = 1 - Math.exp(-dt * 12);
   const A = a.arms; A.lz ??= 0; A.ls ??= 1; A.rs ??= 1; A.le ??= ELBOW_REST; A.re ??= ELBOW_REST;
   A.l += (l - A.l) * k; A.r += (r - A.r) * k; A.rz += (rz - A.rz) * k; A.lz += (lz - A.lz) * k; A.ls += (ls - A.ls) * k; A.rs += (rs - A.rs) * k;
@@ -387,7 +388,7 @@ function updateAgent(a, dt, sdt) {
   }
   a.legs.l += (legL - a.legs.l) * k; a.legs.r += (legR - a.legs.r) * k; a.hips[0].rotation.x = a.legs.l; a.hips[1].rotation.x = a.legs.r;
   a.tilt += (tilt - a.tilt) * k; a.head.rotation.x = a.tilt; a.head.rotation.y += (headYaw - a.head.rotation.y) * k;
-  a.pivot.position.y = a.pelvisY + bob;
+  a.pivot.position.y = a.pelvisY + bob; a.pivot.position.z = a.pelvisZ;
   a.lean = (a.lean || 0) + (lean - (a.lean || 0)) * k; a.pivot.rotation.x = a.lean;
   // Workers waddle: the capsule rocks from foot to foot in time with the steps.
   if (a.worker || a.roll) { a.roll = (a.roll || 0) + ((a.worker && moving ? -legL * .16 : 0) - (a.roll || 0)) * k; a.pivot.rotation.z = a.roll; }

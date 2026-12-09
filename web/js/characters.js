@@ -4,9 +4,10 @@ let seq = 0, simTime = 0, speed = 1, toolCalls = 0, uiDirty = true, selected = n
 function createAgent(o) {
   const a = Object.assign({ id: 'a' + (++seq), state:'idle', activity:'Starting up', where:'', log:[], pending:[], path:[], yaw:0, pose:'idle', animT: Math.random() * 10,
     approval:null, appear:1, leaving:false, spot:null, busy:false, floor:curFloor, labelDirty:true, arms:{ l:0, r:0, rz:0 }, tilt:0, pref:'anywhere' }, o);
-  a.scale = a.kind === 'sub' ? .78 : .9;
+  a.scale = a.kind === 'sub' ? .78 : AGENT_SCALE;
   buildAvatar(a); agents.push(a); uiDirty = true; return a;
 }
+const AGENT_SCALE = .9;   // a main agent's size: the seats' heights (spot.y) are set for it
 /* ---------- characters (from the Character Lab) ---------- */
 // Screen-face robots: the face shows the agent's status, and every part of the look is customizable.
 const BODIES = { round: { label: 'Round', R: .40, h: .78, taper: .72 }, tall: { label: 'Tall', R: .31, h: 1.0, taper: .8 }, compact: { label: 'Compact', R: .46, h: .62, taper: .7 } };
@@ -31,6 +32,8 @@ const WORKER_EYE = { size: .42, tilt: .2 };
 // and height. The peak reaches `peak` further out at the front and bends down by `droop` per unit forward; `thick` is the
 // brim's thickness. workerEyeTop and workerPeakUnder let the unit test check that the peak never covers the eye.
 const WORKER_HAT = { base: .87, width: .84, height: .62, peak: .13, droop: .45, thick: .028 };
+// How far behind its middle a worker reaches, in shares of R: its hard hat, tipped back to look up from a swivel chair.
+const WORKER_BACK = 1.15;
 const workerEyeTop = R => { const e = R * WORKER_EYE.size + .03, c = Math.cos(WORKER_EYE.tilt), s = Math.sin(WORKER_EYE.tilt);
   return { y: e * c + (R + .012) * s, z: (R + .012) * c - e * s }; };   // the top edge of the eye's bezel, in the head's frame
 const workerPeakUnder = (R, z) => { const rb = R * WORKER_HAT.width;   // the underside of the brim at depth z
@@ -62,6 +65,13 @@ const internLook = (parent, color) => ({ ...parent.look, color, intern: true, ac
 const CUP = { x: .09, z: .1, lid: .16 };
 // How big the body really is: the agent's size times its rig's (interns' rigs are smaller).
 const bodyScale = a => a.scale * a.rig.scale.y;
+// Where the hips go on a seat (body frame). A smaller body is lifted to the same height, so it sits on the cushion, not in it.
+// An agent is deep enough that a swivel chair's backrest disappears inside it; a worker is not, so it sits forward until
+// its back and hard hat are clear of the backrest.
+function seatAt(a, sp) {
+  const b = bodyScale(a);
+  return { y: (sp.y + .29) * (AGENT_SCALE / b), z: sp.chair ? Math.max(0, a.clearBack - CHAIR_BACK / b) : 0 };
+}
 const UPPER = .2, FORE = .2;   // shoulder to elbow, elbow to hand
 // Puts the left hand on a target (shoulder at (-sx, sy, 0) in the body's frame): the shoulder's rotation.x and .z, and
 // the elbow's bend e (negative folds the forearm forward). The right arm mirrors it (z flips, e stays). Only a target
@@ -79,25 +89,25 @@ function armReach(sx, sy, tx, ty, tz, most = 1.3) {
 const LEAN = .2;
 // Hands resting on the swivel chair's armrests (body frame), for leaning back to think.
 function armrestAt(a, sp) {
-  const b = bodyScale(a);
-  return armReach(a.shoulder.sx, a.shoulder.sy, -ARMREST.x / b, ARMREST.y / b - (sp.y + .29) + .06, ARMREST.z / b, 1.2);
+  const b = bodyScale(a), S = seatAt(a, sp);
+  return armReach(a.shoulder.sx, a.shoulder.sy, -ARMREST.x / b, ARMREST.y / b - S.y + .06, ARMREST.z / b - S.z, 1.2);
 }
 function keysAt(a, sp) {
-  const K = sp.keys, y = K.y / bodyScale(a) - (sp.y + .29) + .06, z = K.d / bodyScale(a) - .03, c = Math.cos(LEAN), s = Math.sin(LEAN);
+  const K = sp.keys, S = seatAt(a, sp), y = K.y / bodyScale(a) - S.y + .06, z = K.d / bodyScale(a) - .03 - S.z, c = Math.cos(LEAN), s = Math.sin(LEAN);
   return armReach(a.shoulder.sx, a.shoulder.sy, -.12, y * c + z * s, z * c - y * s, 1.4);
 }
 // Where a coffee is set down (body frame): on the seat's table to the left, or on the seat's own rest.
 function cupDownAt(a, sp) {
-  const T = sp.table;
-  if (T) return { x: -.45, y: T.y / bodyScale(a) - (sp.y + .29), z: T.d / bodyScale(a) + .12 };
+  const T = sp.table, S = seatAt(a, sp);
+  if (T) return { x: -.45, y: T.y / bodyScale(a) - S.y, z: T.d / bodyScale(a) + .12 - S.z };
   const R = sp.rest;
-  return R ? { x: R.x / bodyScale(a), y: R.y / bodyScale(a) - (sp.y + .29), z: 0 } : null;   // nowhere to put it: it stays out of sight
+  return R ? { x: R.x / bodyScale(a), y: R.y / bodyScale(a) - S.y, z: -S.z } : null;   // nowhere to put it: it stays out of sight
 }
 // Where the laptop sits (body frame) and where the hands reach to type: on the seat's table if it has one, else on the lap.
 // Its keys can overhang the table's edge a little, but never sink into the belly.
 function laptopAt(a, sp) {
   const T = sp && sp.table, L = a.lap0;
-  const y = T ? T.y / bodyScale(a) - (sp.y + .29) + .011 : L.y, z = T ? Math.max(L.z, T.d / bodyScale(a) + .045) : L.z;
+  const S = T ? seatAt(a, sp) : null, y = T ? T.y / bodyScale(a) - S.y + .011 : L.y, z = T ? Math.max(L.z, T.d / bodyScale(a) + .045 - S.z) : L.z;
   return { y, z, type: armReach(a.shoulder.sx, a.shoulder.sy, -.2, y + .07, z - .1) };
 }
 function bodyRadius(S, t) {                      // rounded bottom, gentle taper, rounded shoulders
@@ -122,7 +132,7 @@ function buildAvatar(a) {
   hit.position.y = 1; hit.userData.agentId = a.id; g.add(hit); pickables.push(hit); a.hit = hit;
   const fc = document.createElement('canvas'); fc.width = 256; fc.height = 200; a.faceCtx = fc.getContext('2d');
   a.faceTex = new THREE.CanvasTexture(fc); a.faceTex.anisotropy = 4; a.faceT = 1;
-  a.blink = 0; a.blinkIn = rand(1.5, 4); a.pelvisY = LEG; a.legs = { l: 0, r: 0 };
+  a.blink = 0; a.blinkIn = rand(1.5, 4); a.pelvisY = LEG; a.pelvisZ = 0; a.legs = { l: 0, r: 0 };
   if (!a.look) a.look = a.kind === 'sub' && a.parent ? internLook(a.parent, a.color) : lookFor(a.name + (a.cwd || ''), a.color, TOOL_ACCESSORY[a.agentName]);
   buildRig(a);
   g.scale.setScalar(a.scale); scene.add(g);
@@ -146,7 +156,8 @@ function buildRig(a) {
   a.animalEyes = null; a.ears = []; a.tail = null; a.animalMouth = null; a.hat = null;
   if (L.intern) rig.scale.setScalar(.9);
   const mBody = M(L.color, { roughness: .5 }), mTrim = M(L.trim, { roughness: .45 }), mAcc = M(L.accent, { roughness: .75 });
-  const pelvis = a.pivot = new THREE.Group(); pelvis.position.y = a.pelvisY; rig.add(pelvis);
+  const pelvis = a.pivot = new THREE.Group(); pelvis.position.set(0, a.pelvisY, a.pelvisZ); rig.add(pelvis);
+  a.clearBack = worker ? S.R * WORKER_BACK : 0;   // what a seat's backrest must clear (seatAt)
   // A worker's lathe stops where its round top begins: the top is a sphere in the head, so the head turns without a seam.
   const top = worker ? (S.h - S.R) / S.h : 1;
   const pts = []; for (let i = 0; i <= 24; i++) { const t = top * i / 24; pts.push(new THREE.Vector2(Math.max(bodyRadius(S, t), .001), t * S.h)); }

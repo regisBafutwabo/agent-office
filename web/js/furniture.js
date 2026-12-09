@@ -31,11 +31,12 @@ function snakePlant(x, y, z, parent = scene) {
 }
 // Swivel chairs' armrests: how far out each one is, its top's height, and where along it a resting hand goes.
 const ARMREST = { x: .42, y: .71, z: .1 };
+const CHAIR_BACK = .27;   // how far behind the seat's middle the backrest's front is
 function taskChair(x, z, f, mat) {
   const g = grp(x, z, yawOf(f));
   for (let k = 0; k < 5; k++) { const a = k / 5 * Math.PI * 2; const s = box(.04, .03, .28, mats.black, Math.sin(a) * .12, .05, Math.cos(a) * .12, g); s.rotation.y = a; }
   cyl(.025, .025, .34, mats.black, 0, .24, 0, g, 8);
-  box(.5, .08, .48, mat, 0, .46, 0, g); box(.48, .55, .06, mat, 0, .82, -.3, g);
+  box(.5, .08, .48, mat, 0, .46, 0, g); box(.48, .55, .06, mat, 0, .82, -CHAIR_BACK - .03, g);
   box(.04, .3, .04, mats.black, 0, .6, -.27, g);
   [-1, 1].forEach(s => { box(.035, .2, .035, mats.black, s * ARMREST.x, .59, -.08, g); box(.07, .035, .36, mats.black, s * ARMREST.x, ARMREST.y - .018, .02, g); });   // armrests
   return slot('taskChair', g);
