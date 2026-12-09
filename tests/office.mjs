@@ -16,8 +16,8 @@ export const test = base.extend({
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-office-e2e-')), data = path.join(root, 'data'), port = await freePort();
     const child = spawn(process.execPath, [SERVER], { env: { ...process.env, HOME: path.join(root, 'home'), AGENT_OFFICE_DATA: data, AGENT_OFFICE_PACKS: path.join(root, 'packs'), AGENT_OFFICE_PORT: String(port), AGENT_OFFICE_HOST: '127.0.0.1', ...(scanMs ? { AGENT_OFFICE_SCAN_MS: String(scanMs) } : {}) }, stdio: ['ignore', 'pipe', 'pipe'] });
     let log = ''; child.stdout.on('data', d => { log += d; }); child.stderr.on('data', d => { log += d; });
-    await expect.poll(() => log, { timeout: 15_000 }).toContain('#k=');
-    const key = log.match(/#k=(\S+)/)[1], url = `http://127.0.0.1:${port}`;
+    await expect.poll(() => log, { timeout: 15_000 }).toContain('Waiting for');
+    const key = fs.readFileSync(path.join(data, 'ui-token'), 'utf8').trim(), url = `http://127.0.0.1:${port}`;
     const hookKey = fs.readFileSync(path.join(data, 'hook-token'), 'utf8').trim().replace(/^X-Agent-Office-Token:\s*/i, '');
     // headers: what hook scripts add, such as X-Agent-Office-T3-Thread or X-Agent-Office-Agent.
     const hook = async (payload, headers = {}) => {

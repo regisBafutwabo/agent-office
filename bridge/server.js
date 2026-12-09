@@ -14,12 +14,13 @@ import { scan, archivedChats } from './discover.js';
 import { pollOllama } from './ollama.js';
 import { listPacks, packFile, packsFolder, openPacksFolder, PACK_HEADERS } from './packs.js';
 import { changes, fileDiff, rootOf } from './changes.js';
-import { credentials, dataDir, same, hostOk, originOk, bearer, hookToken, wsToken, redeemLoginCode, WS_PROTOCOL } from './auth.js';
+import { credentials, dataDir, same, hostOk, originOk, parsePublicUrl, publicUrl, savePublicUrl, publicOk, visitorHttps, bearer, hookToken, wsToken, CODES, codeKind, issueCode, redeemCode, wrongCodes, pairingClient, WS_PROTOCOL } from './auth.js';
 import { outdatedPlugin } from './upgrade.js';
 import { threadsGone } from './t3.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const WEB = path.join(ROOT, 'web');
+const realWeb = fs.promises.realpath(WEB);                         // where web/ really is, if the checkout's path has a link in it
 const THREE_JS = path.join(ROOT, 'node_modules', 'three', 'build', 'three.min.js');
 const THREE_EXAMPLES = path.join(ROOT, 'node_modules', 'three', 'examples', 'js');
 const VENDOR = { '/vendor/GLTFLoader.js': path.join(THREE_EXAMPLES, 'loaders', 'GLTFLoader.js'), '/vendor/SkeletonUtils.js': path.join(THREE_EXAMPLES, 'utils', 'SkeletonUtils.js') };
@@ -41,7 +42,22 @@ if (!LOOPBACK(HOST)) {
 const DATA = dataDir();
 const CREDS = credentials(DATA);
 const EXTRA_HOSTS = [HOST, ...(process.env.AGENT_OFFICE_ALLOWED_HOSTS || '').split(',')].map(h => h.trim().toLowerCase()).filter(h => h && h !== '0.0.0.0' && h !== '::');
-const addressedHere = req => hostOk(req.headers.host, PORT, EXTRA_HOSTS) && originOk(req.headers.origin, req.headers.host);
+const localHost = h => hostOk(h, PORT, EXTRA_HOSTS);
+// The public address, unless it is one this computer answers to (auth.js). Read again each time, so setting it from
+// the page works at once.
+const publicAddress = () => publicUrl(DATA, localHost);
+// How a request reached the office: 'public' when it came through a tunnel to its public address over https (auth.js),
+// 'local' when Host names this computer as above, or null. The public address is checked first, so it never passes
+// for this computer.
+function reached(req) {
+  const { host, origin } = req.headers;
+  if (publicOk(host, origin, publicAddress())) return visitorHttps(req.headers) ? 'public' : null;
+  return localHost(host) && originOk(origin, host) ? 'local' : null;
+}
+// Hooks run on this computer, so nothing reaches them from the internet. New devices are let in from this computer
+// too: a device that came in through the tunnel can't make pairing codes or move the public address.
+const LOCAL_ONLY = new Set(['/hook', '/permission', '/api/pair', '/api/public-url']);
+const PUBLIC_IS_LOCAL = 'That is an address of this computer, not of your tunnel. Type the address that Cloudflare gives the office, such as https://office.example.com.';
 const isPage = req => same(bearer(req), CREDS.ui);
 const isHook = req => same(hookToken(req), CREDS.hook);
 // Where the hook came from: app, terminal, tty and chat id, for "Open in …" and "Open chat", and the Multica agent's name.
@@ -52,23 +68,25 @@ const originOf = req => ({ app: req.headers['x-agent-office-app'], term: req.hea
 
 const store = new Store();
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json',
-  '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.glb': 'model/gltf-binary', '.gltf': 'model/gltf+json' };
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.glb': 'model/gltf-binary', '.gltf': 'model/gltf+json',
+  '.webmanifest': 'application/manifest+json' };
 
 // The office page may not be framed by other sites (its buttons approve commands), and runs only its own scripts:
 // the inline ones it shipped with (by hash) and files from this office, so markup that slips into the page can't run
-// code or read its key. desktop/src-tauri/src/server.rs sends the same policy.
+// code or read its key. desktop/src-tauri/src/server.rs sends the same policy. Its socket is wss:// through the
+// tunnel: Safari doesn't count wss:// as 'self' for an https page.
 const inlineScriptHashes = html => [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => `'sha256-${crypto.createHash('sha256').update(m[1]).digest('base64')}'`);
-const pagePolicy = (html, host) => [
+const pagePolicy = (html, socket) => [
   "default-src 'self'", `script-src 'self' ${inlineScriptHashes(html).join(' ')}`,
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com", "font-src 'self' https://fonts.gstatic.com",
-  "img-src 'self' data: blob:", `connect-src 'self' ws://${host} data: blob:`, "media-src 'self' data: blob:", "worker-src 'self' blob:",
+  "img-src 'self' data: blob:", `connect-src 'self' ${socket} data: blob:`, "media-src 'self' data: blob:", "worker-src 'self' blob:",
   "object-src 'none'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'",
 ].join('; ');
-function sendFile(res, file, headers = {}, req) {
+function sendFile(res, file, headers = {}, socket) {
   fs.readFile(file, (err, buf) => {
     if (err) { res.writeHead(404); res.end('Not found'); return; }
     const type = MIME[path.extname(file)] || 'application/octet-stream';
-    const page = type.startsWith('text/html') ? { 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer', 'Content-Security-Policy': pagePolicy(buf.toString('utf8'), req.headers.host) } : {};
+    const page = type.startsWith('text/html') ? { 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer', 'Content-Security-Policy': pagePolicy(buf.toString('utf8'), socket) } : {};
     res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff', ...page, ...headers });
     res.end(buf);
   });
@@ -102,6 +120,9 @@ function readBody(req) {
     req.on('error', reject);
   });
 }
+
+// Pairing codes are short enough to guess, so wrong ones make the client that typed them wait a minute (auth.js).
+const pairing = wrongCodes();
 
 // Pending permission requests, keyed by id: { approval, resolve }.
 const pending = new Map();
@@ -143,8 +164,10 @@ const server = http.createServer((req, res) => handle(req, res).catch(err => {
 }));
 async function handle(req, res) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  if (!addressedHere(req)) return deny(req, res, 403);
+  const via = reached(req);
+  if (!via) return deny(req, res, 403);
   const url = new URL(req.url, 'http://localhost');
+  if (via === 'public' && LOCAL_ONLY.has(url.pathname)) return deny(req, res, 403);
   if (req.method === 'POST' && (url.pathname === '/permission' || url.pathname === '/hook') && !isHook(req)) { refusedHook(req, url); return deny(req, res, 401); }
   if (req.method === 'POST' && url.pathname === '/permission') return handlePermission(req, res, url);
 
@@ -161,20 +184,58 @@ async function handle(req, res) {
     } catch { res.writeHead(400); res.end(); }
     return;
   }
-  // The desktop app's "Open in browser" link carries a one-time code (auth.js) that any office holding the port redeems.
+  // A one-time code (auth.js) trades for the page's key: the desktop app's "Open in browser" link, or the pairing code
+  // a phone, tablet or TV was given. Any office holding the port redeems them. Through the tunnel only a pairing code
+  // works: launch codes are for this computer. The kind is checked first, so a code of the wrong kind isn't used up.
   if (req.method === 'POST' && url.pathname === '/api/login') {
     let code; try { code = JSON.parse(await readBody(req))?.code; } catch {}
-    if (!redeemLoginCode(code, DATA)) { res.writeHead(401); res.end(); return; }
-    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify({ token: CREDS.ui })); return;
+    // From the check to the count nothing waits, so two requests at once can't both slip past a pause.
+    const kind = codeKind(code), client = pairingClient(via, req.headers), wait = kind === 'pair' ? pairing.paused(client) : 0;
+    if (wait) { res.writeHead(429, { 'Retry-After': String(Math.ceil(wait / 1000)) }); res.end(); return; }
+    if (kind && (via === 'local' || kind === 'pair') && redeemCode(code, DATA)) {
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify({ token: CREDS.ui })); return;
+    }
+    const paused = kind === 'pair' ? pairing.add(client) : null;
+    if (paused === 'client') console.warn(`[office] A device typed 5 wrong pairing codes. It must wait a minute before it can try again; other devices can still connect. If it wasn't you, protect the public address with Cloudflare Access (docs/remote-access.md).`);
+    if (paused === 'tunnel') console.warn(`[office] Devices typed ${pairing.tunnelLimit} wrong pairing codes through the tunnel. For a minute no device can connect with a code through the tunnel; the codes waiting work again after that. If it wasn't you, protect the public address with Cloudflare Access (docs/remote-access.md).`);
+    if (paused) broadcast({ type: 'pairing-paused', who: paused, seconds: pairing.pauseMs / 1000 });
+    res.writeHead(401); res.end(); return;
   }
-  // Everything else under /api/ but app icons (plain <img> tags, nothing private) needs the page's key.
-  if (url.pathname.startsWith('/api/') && !url.pathname.startsWith('/api/app-icon/') && !isPage(req)) return deny(req, res, 401);
+  // Everything else under /api/ needs the page's key. App icons and pack files need it only through the tunnel: on
+  // this computer they are plain <img> tags and models with nothing private in them, but through the tunnel each new
+  // icon asks macOS (focus.js), and a pack's files are yours to share, not the internet's (packs.js on the page).
+  const tunnelKey = url.pathname.startsWith('/api/app-icon/') || url.pathname.startsWith('/packs/');
+  const needsKey = url.pathname.startsWith('/api/') ? !(via === 'local' && tunnelKey) : via === 'public' && tunnelKey;
+  if (needsKey && !isPage(req)) return deny(req, res, 401);
   if (req.method === 'POST' && url.pathname === '/api/log') {   // page errors and frame rate, for debugging
     try { console.error('[office page]', (await readBody(req)).slice(0, 2000)); } catch {}
     res.writeHead(204); res.end(); return;
   }
   if (req.method === 'POST' && url.pathname.startsWith('/api/face/')) { req.resume(); res.writeHead(204); res.end(); return; }   // only the desktop app's banners use faces
   if (req.method === 'POST' && url.pathname === '/api/packs/open') { req.resume(); res.writeHead(openPacksFolder() ? 204 : 500); res.end(); return; }
+  // "Connect a device": a pairing code (auth.js) and the link that carries it to the public address. 409: none set yet.
+  if (req.method === 'POST' && url.pathname === '/api/pair') {
+    req.resume();
+    const pub = publicAddress();
+    if (!pub) return deny(req, res, 409);
+    const code = issueCode('pair', DATA);
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify({ code: `${code.slice(0, 4)}-${code.slice(4)}`, link: `${pub.origin}/#code=${code}`, address: pub.origin, expiresIn: CODES.pair.lifeMs / 1000 }));
+    return;
+  }
+  // The page saves the public address. 400: not an https address, or one this computer answers to itself (with a
+  // message for the page). 409: AGENT_OFFICE_PUBLIC_URL sets it instead.
+  if (req.method === 'PUT' && url.pathname === '/api/public-url') {
+    if (process.env.AGENT_OFFICE_PUBLIC_URL) return deny(req, res, 409);
+    let text; try { text = JSON.parse(await readBody(req))?.url; } catch {}
+    if (localHost(parsePublicUrl(text)?.host)) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ message: PUBLIC_IS_LOCAL })); return;
+    }
+    const saved = savePublicUrl(text, DATA);
+    if (!saved) { res.writeHead(400); res.end(); return; }
+    res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ address: saved.origin })); return;
+  }
   if (req.method !== 'GET') return deny(req, res, 405);
   if (url.pathname === '/api/auth') { res.writeHead(204); res.end(); return; }   // the page asks whether its key still works
   if (url.pathname === '/api/state') { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(snapshot())); return; }
@@ -192,30 +253,44 @@ async function handle(req, res) {
   if (url.pathname === '/api/packs') { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(listPacks())); return; }
   if (url.pathname.startsWith('/packs/')) { const p = packFile(url.pathname); if (!p) { res.writeHead(403); res.end(); return; } return sendFile(res, p.file, { ...PACK_HEADERS, 'Content-Type': p.type }); }
   if (url.pathname.startsWith('/api/app-icon/')) {               // real app icons for floor signs and the agent list
+    // Through the tunnel an icon is for a device that showed the key: no browser or cache on the way may keep it.
+    const cache = via === 'public' ? { 'Cache-Control': 'no-store' } : {};
     const png = await appIcon(decodeURIComponent(url.pathname.slice(14)).replace(/\.png$/, ''));
-    if (!png) { res.writeHead(404); res.end(); return; }
-    res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'max-age=86400' }); res.end(png); return;
+    if (!png) { res.writeHead(404, cache); res.end(); return; }
+    res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'max-age=86400', ...cache }); res.end(png); return;
   }
 
   const rel = url.pathname === '/' ? 'index.html' : decodeURIComponent(url.pathname).replace(/^\/+/, '');
   const file = path.resolve(WEB, rel);
   if (!file.startsWith(WEB + path.sep)) { res.writeHead(403); res.end(); return; }
-  sendFile(res, file, {}, req);
+  // A link inside web/ could point anywhere, so only a file that really lies in web/ is served, as with packs (packs.js).
+  let real; try { real = await fs.promises.realpath(file); } catch { res.writeHead(404); res.end('Not found'); return; }
+  if (!real.startsWith(await realWeb + path.sep)) { res.writeHead(403); res.end(); return; }
+  sendFile(res, real, {}, `${via === 'public' ? 'wss' : 'ws'}://${req.headers.host}`);
 }
 
 // The page offers its key as a subprotocol (browsers can't set headers on a WebSocket); hooks' key doesn't open it.
 const wss = new WebSocketServer({ server, path: '/ws', maxPayload: MAX_WS_MESSAGE,
-  verifyClient: ({ req }) => addressedHere(req) && same(wsToken(req), CREDS.ui),
+  verifyClient: ({ req }) => reached(req) && same(wsToken(req), CREDS.ui),
   handleProtocols: protocols => protocols.has(WS_PROTOCOL) ? WS_PROTOCOL : false });
 let music = null;                                               // what the rooftop DJ plays: your Spotify or Apple Music song
 const snapshot = () => ({ ...store.snapshot(), showCode: store.showCode, approvals: [...pending.values()].map(p => p.approval), music, musicSupported: process.platform === 'darwin', outdatedHooks: [...outdatedHooks.values()] });
 // Office pages report whether they're visible; requests are only held while at least one is.
 const watchers = () => [...wss.clients].filter(c => c.readyState === 1 && c.visible).length;
+// A page that can't keep up (a slow phone through the tunnel) would make the office hold every message for it, without
+// end. Once more than BEHIND_BYTES wait for it, its socket closes with BEHIND (4000): the page connects again and starts
+// from a fresh snapshot. desktop/src-tauri/src/server.rs does the same.
+const BEHIND_BYTES = 2 * 1024 * 1024, BEHIND = 4000;
 function broadcast(msg) {
   const data = JSON.stringify(msg);
-  for (const c of wss.clients) if (c.readyState === 1) c.send(data);
+  for (const c of wss.clients) {
+    if (c.readyState !== 1) continue;
+    if (c.bufferedAmount > BEHIND_BYTES) c.close(BEHIND, 'Too far behind');
+    else c.send(data);
+  }
 }
-wss.on('connection', ws => {
+wss.on('connection', (ws, req) => {
+  ws.via = reached(req); ws.host = String(req.headers.host).toLowerCase();
   ws.on('error', () => ws.terminate());                          // a malformed frame ends that connection, not the office
   ws.send(JSON.stringify({ type: 'snapshot', ...snapshot() }));
   ws.on('message', (raw, binary) => {
@@ -237,6 +312,12 @@ wss.on('connection', ws => {
     if (msg.type === 'decide' && typeof msg.id === 'string' && pending.has(msg.id) && ['allow', 'deny', 'defer'].includes(msg.decision)) pending.get(msg.id).resolve(msg.decision);
   });
 });
+// A device that came in through the tunnel keeps its socket only while the office keeps that address: changing or
+// removing it (Connect a device, the public-url file) closes the socket, as a new one would be refused.
+setInterval(() => {
+  const pub = publicAddress();
+  for (const c of wss.clients) if (c.via === 'public' && c.host !== pub?.host) c.terminate();
+}, 1000).unref();
 // Models Ollama has loaded are agents too (ollama.js); one walks out as soon as Ollama unloads it.
 async function syncOllama() {
   const found = await pollOllama();
@@ -268,8 +349,18 @@ server.on('error', err => {
 server.listen(PORT, HOST, () => {
   const here = `http://${HOST === '0.0.0.0' || HOST === '::' ? 'localhost' : HOST.includes(':') ? `[${HOST}]` : HOST}:${PORT}`;
   console.log(`Agent Office is running at ${here}`);
-  // The key rides in the fragment, which never reaches a server or a log; the page keeps it and drops it from the address.
-  console.log(`Open it with its key (keep this link to yourself): ${here}/#k=${CREDS.ui}`);
+  // A link with a one-time code (auth.js), like the desktop app's "Open in browser": it works once, within a minute,
+  // and only on this computer, so this terminal's scrollback or a screenshot of it can't let anyone in later. The key
+  // itself is never printed. The code rides in the fragment, which never reaches a server; the page trades it for the
+  // key, keeps that, and drops the code from the address.
+  const link = () => { try { return `${here}/#code=${issueCode('login', DATA)}`; } catch (err) { return `(no link: ${err.message})`; } };
+  console.log(`Open the office with this link. It works once, within a minute: ${link()}`);
+  if (process.stdin.isTTY) {
+    console.log('For a new link, press Enter here.');
+    process.stdin.on('data', () => console.log(`Open the office with this link. It works once, within a minute: ${link()}`));
+  }
+  const pub = publicAddress();
+  if (pub) console.log(`Also open through your tunnel at ${pub.origin}`);
   console.log('Waiting for Claude Code sessions (desktop app or terminal)…');
   const old = outdatedPlugin();
   if (old) console.warn(`[office] The Agent Office plugin for Claude Code is ${old}, which can't report to this office. Update it: claude plugin marketplace update agent-office && claude plugin update agent-office@agent-office, then start new sessions.`);

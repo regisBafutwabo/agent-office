@@ -15,6 +15,7 @@ test('buildPages creates a self-contained static demo bundle with relative paths
     assert.ok(existsSync(join(out, 'demo', 'vendor', 'three.min.js')));
     assert.ok(existsSync(join(out, 'demo', 'vendor', 'GLTFLoader.js')));
     assert.ok(existsSync(join(out, 'demo', 'vendor', 'SkeletonUtils.js')));
+    assert.ok(existsSync(join(out, 'demo', 'vendor', 'qrcode.js')));
 
     for (const f of ['index.html', 'site.css', 'site.js', 'media/icon.png', 'media/og.jpg', 'media/intern.mp4', 'media/intern.webm']) assert.ok(existsSync(join(out, f)), f);
     // Every local file the landing page names is in the bundle.
