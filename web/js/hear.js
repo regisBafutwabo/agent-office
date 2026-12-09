@@ -12,18 +12,25 @@ const hearRand = () => { hearSeed ^= hearSeed << 13; hearSeed ^= hearSeed >>> 17
 
 // The moments in (t0, t1] when a limb swinging as sin(w·t) is at the end of its swing, as you see it: arms and legs
 // ease toward their pose (LIMB_EASE), which shows each end a little later. On sin = +1 the left leg is back, so the
-// right foot is the one landing.
-function swingEnds(t0, t1, w) {
-  const lag = Math.atan(w * speed / LIMB_EASE) / w, out = [];
+// right foot is the one landing. A limb that bobs as |sin(w·t)| moves at twice the rate, so it lags as for lagW = 2w.
+function swingEnds(t0, t1, w, lagW = w) {
+  const lag = Math.atan(lagW * speed / LIMB_EASE) / lagW, out = [];
   for (let k = Math.ceil(w * (t0 - lag) / Math.PI - .5); ; k++) {
     const t = (Math.PI / 2 + k * Math.PI) / w + lag;
     if (t > t1) return out;
     if (t > t0) out.push([t, k % 2 ? 'L' : 'R']);
   }
 }
+// The moments in (t0, t1] when a cycle of `period` seconds is a share u of the way through.
+const cycleAt = (t0, t1, period, u) => {
+  const out = [];
+  for (let k = Math.floor(t0 / period - u); (k + u) * period <= t1; k++) if ((k + u) * period > t0) out.push((k + u) * period);
+  return out;
+};
 // What each pose sounds like. A voice gets the stretch (t0, t1] of the agent's animation clock (a.animT) that this frame
 // moved through, and a memory m that lasts as long as the pose, and returns the sounds due in that stretch as
 // [time on that clock, cue in FOLEY, options]. Poses with no voice are quiet: thinking, waiting, idling, dancing.
+// ('play' has arm moves in motion.js, but no spot leads to it.)
 const HEARD = {
   type(a, t0, t1, m) {
     m.keys ||= []; m.until ??= t0;
@@ -46,6 +53,17 @@ const HEARD = {
   },
   pace: (a, t0, t1) => swingEnds(t0, t1, STRIDE.walk)              // softer as it slows to turn
     .map(([t, foot]) => [t, 'footstep', { foot, pace: 'walk', surface: groundUnder(a), gain: Math.abs(Math.cos(t * PACE_RATE)) }]).filter(c => c[2].gain > .25),
+  // The hoop machine runs its own shot cycle (updateHoops), and the arms follow it: the ball leaves the hands at .38,
+  // reaches the hoop at .68 (in, or off the rim or the board), and drops onto the chute at .8.
+  shoot(a, t0, t1) {
+    const h = hoops.find(h => h.player === a);
+    if (!h) return [];
+    const off = h.t - t1, at = (u, cue, opts = {}) => cycleAt(t0 + off, t1 + off, HOOP_PERIOD, u).map(t => [t - off, cue, opts]);
+    return [...at(.38, 'ballRelease'), ...at(.68, 'hoopShot', { result: h.make ? 'swish' : h.side > 0 ? 'rim' : 'board' }),
+      ...(h.make ? at(.72, 'scoreBleep') : []), ...at(.8, 'chuteBounce')];
+  },
+  // A button each time the hand comes down on it. The machine's tune plays under it (hearTune).
+  arcade: (a, t0, t1) => swingEnds(t0, t1, ARCADE_TAP, 2 * ARCADE_TAP).map(([t]) => [t, 'arcadeButton', {}]),
 };
 // The floors and the roof deck are planks, but the rugs muffle steps. Rugs never move, so their outlines are read off
 // the scene once.
@@ -82,8 +100,31 @@ function steer(s, state) {
   if (S.ramp) { g.exponentialRampToValueAtTime(S.gain, now + S.ramp); f.exponentialRampToValueAtTime(S.hz, now + S.ramp); }
   else { g.setTargetAtTime(S.gain, now, S.gainTau); f.setTargetAtTime(S.hz, now, S.hzTau); }
   if (state !== 'off') return;
+  if (s.tune) fadeTune(s, now);
   listening.splice(listening.indexOf(s), 1);
   setTimeout(() => [s.gain, s.lp, s.near, s.pan].forEach(n => n?.disconnect()), S.dropAfter * 1000);
+}
+// The arcade machine's tune, while the agent plays: a quiet loop on its own gain, inside the agent's bus, so it
+// recedes with the agent too. It keeps real time whatever the office's speed, and fades out over HEAR_TUNE_FADE when
+// the agent stops playing. A coin drops into the game now and then.
+const HEAR_TUNE_FADE = .8;
+function hearTune(s, now, playing) {
+  if (!playing) { if (s.tune) fadeTune(s, now); return; }
+  if (!s.tune) {
+    const v = actx.createGain(); v.gain.setValueAtTime(0, now); v.gain.linearRampToValueAtTime(1, now + .5); v.connect(s.gain);
+    s.tune = { v, step: 0, next: now + HEAR_LEAD, coin: now + 3 + 6 * hearRand() };
+  }
+  const T = s.tune;
+  T.next = Math.max(T.next, now + HEAR_LEAD);                       // after a stall, skip ahead rather than play the missed notes at once
+  for (; T.next < now + .25; T.next += FOLEY.TUNE_STEP) {
+    FOLEY.chiptune(actx, T.v, T.next, { step: T.step++, gain: 1, rng: hearRand });
+    if (T.next >= T.coin) { FOLEY.coinBlip(actx, T.v, T.next, { gain: 1, rng: hearRand }); T.coin = T.next + 6 + 8 * hearRand(); }
+  }
+}
+function fadeTune(s, now) {
+  const v = s.tune.v; s.tune = null;
+  holdParam(v.gain, now); v.gain.linearRampToValueAtTime(0, now + HEAR_TUNE_FADE);
+  setTimeout(() => v.disconnect(), (HEAR_TUNE_FADE + .2) * 1000);
 }
 function listenTo(a) {
   if (!hearMaster) { hearMaster = actx.createGain(); hearMaster.connect(actx.destination); }
@@ -91,7 +132,7 @@ function listenTo(a) {
   lp.type = 'lowpass'; lp.Q.value = .5;
   gain.gain.setValueAtTime(HEAR_STATES.background.gain, now); lp.frequency.setValueAtTime(HEAR_STATES.background.hz, now);   // it comes into focus from across the room
   gain.connect(lp).connect(near).connect(pan || hearMaster); pan?.connect(hearMaster);
-  const s = { a, state: null, gain, lp, near, pan, pose: null, m: {}, mixIn: 0, cup: !!a.cupDown?.visible };
+  const s = { a, state: null, gain, lp, near, pan, pose: null, m: {}, mixIn: 0, cup: !!a.cupDown?.visible, tune: null };
   mixHearing(s, now, true); listening.push(s);
   return s;
 }
@@ -113,8 +154,9 @@ function hearSelected(dt, sdt) {
     const due = HEARD[pose] && sdt ? HEARD[pose](a, a.animT - sdt, a.animT, s.m) : [];
     if (cup && !s.cup) due.push([a.animT, 'cupSetDown', {}]);       // a takeaway coffee set down, to free the hands
     s.cup = cup;
-    if (hear) for (const [t, cue, opts] of due)
-      FOLEY[cue](actx, s.gain, Math.max(now, now + HEAR_LEAD + (t - a.animT) / speed), { gain: 1, rng: hearRand, ...opts });
+    if (!hear) continue;
+    for (const [t, cue, opts] of due) FOLEY[cue](actx, s.gain, Math.max(now, now + HEAR_LEAD + (t - a.animT) / speed), { gain: 1, rng: hearRand, ...opts });
+    hearTune(s, now, pose === 'arcade');
   }
 }
 // Closer is louder, and the sound leans toward the side of the screen the agent is on. An agent off screen sounds far

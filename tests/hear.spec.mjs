@@ -3,15 +3,17 @@ import { test, expect, open } from './office.mjs';
 const cwd = '/tmp/e2e-hear';
 const edit = (office, file, id = 'h1') => office.hook({ hook_event_name: 'PreToolUse', session_id: id, cwd, tool_name: 'Edit', tool_input: { file_path: `${cwd}/${file}`, old_string: 'a', new_string: 'b' } });
 
-// Notes every sound the office plays (each cue in foley.js, with its options and the bus it goes to) and every Web
-// Audio source it starts.
+// Notes every sound the office plays (each cue in foley.js, with its options and the bus it goes to), every Web Audio
+// source it starts, and every linear fade.
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
     window.started = 0;
     for (const N of [AudioBufferSourceNode, OscillatorNode]) { const start = N.prototype.start; N.prototype.start = function (...a) { started++; return start.apply(this, a); }; }
+    window.ramps = []; const ramp = AudioParam.prototype.linearRampToValueAtTime;
+    AudioParam.prototype.linearRampToValueAtTime = function (v, t) { ramps.push({ param: this, v, t }); return ramp.call(this, v, t); };
     addEventListener('DOMContentLoaded', () => {
       window.heard = [];
-      for (const [k, f] of Object.entries(FOLEY)) if (k !== 'typingSchedule') FOLEY[k] = (ctx, dest, t, o) => { heard.push({ cue: k, dest, ...o, rng: undefined }); return f(ctx, dest, t, o); };
+      for (const [k, f] of Object.entries(FOLEY)) if (typeof f === 'function' && k !== 'typingSchedule') FOLEY[k] = (ctx, dest, t, o) => { heard.push({ cue: k, dest, ...o, rng: undefined }); return f(ctx, dest, t, o); };
     });
   });
 });
@@ -118,6 +120,48 @@ test('steps go soft on a rug, a coffee is heard set down, and pages turn in the 
   expect(count(library.cues, 'keyStroke')).toBe(0);
 });
 
+test('the games are heard: the hoop machine shot by shot, and the arcade with its buttons and tune', async ({ page, office }) => {
+  await onABreak(page, office);
+  await selectWithAClick(page);
+  const playAt = type => page.evaluate(async type => { const a = agents.find(x => x.kind === 'main'); place(a, freeSpots([type], a.floor)[0], true);
+    for (let i = 0; i < 300 && a.path.length; i++) await agentOffice.advance(.1); return animationPose(a, false); }, type);
+  const inRealTime = ms => page.evaluate(async ms => { heard.length = 0; agentOffice.held = false; await new Promise(r => setTimeout(r, ms)); agentOffice.held = true; return heard.map(h => h.cue); }, ms);
+
+  expect(await playAt('hoops')).toBe('shoot');
+  // Each sound at its point in the machine's shot cycle, which the ball and the arms follow.
+  const cycle = await page.evaluate(() => { const a = agents.find(x => x.kind === 'main'), h = hoops.find(h => h.player === a);
+    return HEARD.shoot(a, a.animT - HOOP_PERIOD, a.animT, {}).filter(c => c[1] !== 'scoreBleep')
+      .map(([t, cue]) => [cue, +(((t - a.animT + h.t) / HOOP_PERIOD % 1 + 1) % 1).toFixed(3)]).sort((p, q) => p[1] - q[1]); });
+  expect(cycle).toEqual([['ballRelease', .38], ['hoopShot', .68], ['chuteBounce', .8]]);
+  const score = () => page.evaluate(() => curFloor.hoopScores[hoops.findIndex(h => h.player === agents.find(x => x.kind === 'main'))]);
+  const before = await score();
+  const shots = await page.evaluate(async () => { heard.length = 0; await agentOffice.advance(HOOP_PERIOD * 4); return heard.map(h => h.cue === 'hoopShot' ? h.result : h.cue); });
+  const made = count(shots, 'swish'), missed = count(shots, 'rim') + count(shots, 'board');
+  expect(made + missed).toBeGreaterThanOrEqual(3);
+  expect(made + missed).toBeLessThanOrEqual(5);
+  expect(made).toBe(await score() - before);                        // a swish for each basket the scoreboard counts
+  expect(count(shots, 'scoreBleep')).toBe(made);
+  expect(Math.abs(count(shots, 'ballRelease') - (made + missed))).toBeLessThanOrEqual(1);
+  expect(Math.abs(count(shots, 'chuteBounce') - (made + missed))).toBeLessThanOrEqual(1);
+
+  expect(await playAt('arcade')).toBe('arcade');
+  const buttons = await listen(page, 2);
+  expect(count(buttons.cues, 'arcadeButton')).toBeGreaterThanOrEqual(7);   // the hand comes down every π/13 s: 8 in 2 s
+  expect(count(buttons.cues, 'arcadeButton')).toBeLessThanOrEqual(9);
+  await page.evaluate(() => { listening[0].tune.coin = 0; });       // the next note brings a coin
+  const tune = await inRealTime(1000);
+  expect(count(tune, 'chiptune')).toBeGreaterThanOrEqual(3);        // the tune keeps real time: about 4 steps a second
+  expect(count(tune, 'coinBlip')).toBe(1);
+
+  // Walking off, the tune fades out over 0.8 s and stops.
+  const fade = await page.evaluate(async () => { const a = agents.find(x => x.kind === 'main'), v = listening[0].tune.v.gain;
+    place(a, a.home, true); ramps.length = 0; await agentOffice.advance(.05);
+    const r = ramps.find(r => r.param === v && r.v === 0); return { tune: listening[0].tune, in: r && r.t - actx.currentTime }; });
+  expect(fade.tune).toBeNull();
+  expect(fade.in).toBeCloseTo(.8, 1);
+  expect(count(await inRealTime(800), 'chiptune')).toBe(0);
+});
+
 test('the agent you had before stays in the background, one at a time, and comes back when you pick it again', async ({ page, office }) => {
   for (const id of ['h1', 'h2', 'h3']) {
     await office.hook({ hook_event_name: 'SessionStart', session_id: id, cwd });
@@ -186,7 +230,8 @@ test('every sound is short, can be heard, and is quieter than the chime', async 
   const levels = await page.evaluate(async () => {
     const RATE = 48000, cues = { keyStroke: [{ kind: 'key' }, { kind: 'space' }, { kind: 'enter' }, { kind: 'backspace' }],
       footstep: [{ pace: 'walk', surface: 'wood' }, { pace: 'run', surface: 'wood' }, { pace: 'walk', surface: 'carpet' }],
-      skid: [{}], pageTurn: [{}], cupSetDown: [{}] };
+      skid: [{}], pageTurn: [{}], cupSetDown: [{}], ballRelease: [{}], hoopShot: [{ result: 'swish' }, { result: 'rim' }, { result: 'board' }],
+      chuteBounce: [{}], scoreBleep: [{}], arcadeButton: [{}], chiptune: [{ step: 0 }, { step: 1 }], coinBlip: [{}] };
     const loudest = (d, from = 0, to = d.length) => { let m = 0; for (let i = from; i + 2400 <= to; i += 600) { let e = 0; for (let j = i; j < i + 2400; j++) e += d[j] * d[j]; m = Math.max(m, Math.sqrt(e / 2400)); } return m; };
     const render = async play => { const ctx = new OfflineAudioContext(1, 2 * RATE, RATE); play(ctx); return (await ctx.startRendering()).getChannelData(0); };
     const chime = loudest(await render(ctx => { const o = ctx.createOscillator(), v = ctx.createGain(); o.frequency.value = 309;

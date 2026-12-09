@@ -27,7 +27,7 @@ function legs() {
   const context = vm.createContext({ speed: 1 });
   vm.runInContext(between('const STRIDE', 'const COFFEE_MS'), context);
   vm.runInContext(between('function swingEnds', '// What each pose sounds like'), context);
-  return vm.runInContext('({ STRIDE, LIMB_EASE, swingEnds })', context);
+  return vm.runInContext('({ STRIDE, LIMB_EASE, ARCADE_TAP, swingEnds, cycleAt })', context);
 }
 for (const [pace, who] of [['walk', 'a walking'], ['run', 'a sprinting']]) test(`${who} agent’s steps land when the leg you see is at the end of its swing`, () => {
   const c = legs(), w = c.STRIDE[pace], dt = 1 / 600, ends = [];
@@ -45,4 +45,26 @@ for (const [pace, who] of [['walk', 'a walking'], ['run', 'a sprinting']]) test(
     assert.ok(Math.abs(t - ends[i][0]) < .005, `step ${i} at ${t.toFixed(3)} s, the leg's end at ${ends[i][0].toFixed(3)} s`);
   });
   assert.equal(c.swingEnds(2, 2, w).length, 0, 'nothing in an empty stretch');
+});
+
+test('an arcade button clicks when the hand you see is at its lowest', () => {
+  const c = legs(), w = c.ARCADE_TAP, dt = 1 / 600, presses = [];
+  let hand = 0, prev = 0, rising = true;
+  for (let t = 0; t < 6; t += dt) {                                 // motion.js bobs the arm as |sin|: lowest at its peaks
+    hand += (Math.abs(Math.sin(t * w)) - hand) * (1 - Math.exp(-dt * c.LIMB_EASE));
+    if (t > 1 && rising && hand < prev) presses.push(t - dt);
+    rising = hand > prev; prev = hand;
+  }
+  const heard = c.swingEnds(1, 6, w, 2 * w);
+  assert.equal(heard.length, presses.length);
+  heard.forEach(([t], i) => assert.ok(Math.abs(t - presses[i]) < .005, `click ${i} at ${t.toFixed(3)} s, the hand down at ${presses[i].toFixed(3)} s`));
+});
+
+test('the hoop sounds fall once a shot, at their point in the cycle', () => {
+  const c = legs();
+  assert.equal(c.cycleAt(0, 1.9 * 3, 1.9, .38).length, 3);
+  assert.equal(c.cycleAt(0, 1.9, 1.9, .38)[0], .38 * 1.9);
+  assert.equal(c.cycleAt(.38 * 1.9, 1.9, 1.9, .38).length, 0, 'a mark at the start of the stretch was heard the frame before');
+  assert.equal(c.cycleAt(.7, .38 * 1.9, 1.9, .38).length, 1, 'a mark at the end of the stretch is heard now');
+  assert.equal(c.cycleAt(1.9 + .75, 1.9 + .78, 1.9, .38).length, 0);
 });

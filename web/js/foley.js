@@ -3,7 +3,8 @@
 // Every cue is (ctx, dest, t, opts): it plays into dest at time t on ctx's clock (a past t plays now). opts.gain
 // scales it (1 is its usual level in the office) and opts.rng (0 to 1) varies it a little each time, so no two keys
 // or steps sound quite the same. This file only makes the sounds. hear.js decides which ones play and when, so it can
-// be swapped on its own. The keyboard, steps, page and cup were designed in a sound lab and picked by ear.
+// be swapped on its own. The keyboard, steps, page and cup were designed in a sound lab and picked by ear; the games
+// corner's sounds were not.
 const FOLEY = (() => {
   /* the keyboard: a cushioned board, soft at both ends of each stroke */
   // Each stroke plays three grains: the key touching down, bottoming out, and coming back up. Times in ms, bands in Hz;
@@ -145,12 +146,14 @@ const FOLEY = (() => {
     src.addEventListener('ended', () => { src.disconnect(); f.disconnect(); roll?.disconnect(); v.disconnect(); }, { once: true });
     src.start(t, rng() * (src.buffer.duration - dur)); src.stop(t + dur);
   }
-  // A short tone that falls in pitch: a body or a board ringing after a hit.
-  function tone(ctx, dest, t, { dur, peak, freq, to = freq * .83, rise = .006, type = 'sine' }) {
+  // A short tone that falls in pitch: a body or a board ringing after a hit. `cut` rolls off its highs, for the
+  // arcade's square waves.
+  function tone(ctx, dest, t, { dur, peak, freq, to = freq * .83, rise = .006, type = 'sine', cut }) {
     const o = ctx.createOscillator(), v = envelope(ctx, dest, t, rise, dur, peak);
     o.type = type; o.frequency.setValueAtTime(freq, t); o.frequency.exponentialRampToValueAtTime(to, t + dur);
-    o.connect(v);
-    o.addEventListener('ended', () => { o.disconnect(); v.disconnect(); }, { once: true });
+    const roll = cut ? ctx.createBiquadFilter() : null;
+    if (roll) { roll.type = 'lowpass'; roll.frequency.value = cut; roll.Q.value = .5; o.connect(roll).connect(v); } else o.connect(v);
+    o.addEventListener('ended', () => { o.disconnect(); roll?.disconnect(); v.disconnect(); }, { once: true });
     o.start(t); o.stop(t + dur);
   }
   // A heel strike (low noise and the body's weight) and then the toe rolling down, while the heel still rings.
@@ -201,9 +204,85 @@ const FOLEY = (() => {
     o.start(t); wob.start(t); o.stop(t + .32); wob.stop(t + .32);
   }
 
+  /* the games corner */
+  // The ball leaving the hands: fingertips brushing off the leather.
+  function ballRelease(ctx, dest, t, { gain = 1, rng = Math.random } = {}) {
+    if (gain <= 0) return;
+    t = Math.max(t, ctx.currentTime);
+    const force = gain * (.85 + rng() * .3), tint = .9 + rng() * .2;
+    noise(ctx, dest, t, { dur: .09, rise: .025, peak: force * .5, type: 'bandpass', freq: 900 * tint, to: 1700 * tint, q: .9, rng });
+  }
+  // The ball at the hoop: a swish through the net, a clang off the rim (a thud, then the steel ringing), or a dull
+  // thud on the backboard.
+  function hoopShot(ctx, dest, t, { result = 'swish', gain = 1, rng = Math.random } = {}) {
+    if (gain <= 0) return;
+    t = Math.max(t, ctx.currentTime);
+    const force = gain * (.9 + rng() * .2), tint = .96 + rng() * .08;
+    if (result === 'swish') {
+      noise(ctx, dest, t, { dur: .3, rise: .05, peak: force * .7, type: 'bandpass', freq: 2600 * tint, to: 5200 * tint, q: .6, rng });
+      noise(ctx, dest, t + .05, { dur: .18, rise: .02, peak: force * .19, type: 'highpass', freq: 5000, q: .7, rng });
+      return;
+    }
+    if (result === 'board') {
+      tone(ctx, dest, t, { dur: .16, peak: force * .44, freq: 118 * tint, to: 92 * tint, rise: .003 });
+      noise(ctx, dest, t, { dur: .07, rise: .003, peak: force * .36, type: 'lowpass', freq: 900 * tint, q: .7, rng });
+      tone(ctx, dest, t, { dur: .25, peak: force * .06, freq: 240 * tint, to: 230 * tint, rise: .004 });
+      return;
+    }
+    noise(ctx, dest, t, { dur: .04, rise: .002, peak: force * .5, type: 'lowpass', freq: 1500 * tint, q: .7, rng });
+    for (const [f, p, d] of [[520, .3, .45], [1240, .16, .3], [2210, .08, .2], [3150, .04, .12]])
+      tone(ctx, dest, t, { dur: d, peak: force * p, freq: f * tint, to: f * tint * .995, rise: .002 });
+  }
+  // The ball dropping onto the return chute with a hollow bounce, then rolling down it.
+  function chuteBounce(ctx, dest, t, { gain = 1, rng = Math.random } = {}) {
+    if (gain <= 0) return;
+    t = Math.max(t, ctx.currentTime);
+    const force = gain * (.85 + rng() * .3), tint = .92 + rng() * .16;
+    tone(ctx, dest, t, { dur: .13, peak: force * .5, freq: 170 * tint, to: 120 * tint, rise: .003 });
+    noise(ctx, dest, t, { dur: .05, rise: .003, peak: force * .4, type: 'lowpass', freq: 700 * tint, q: .7, rng });
+    noise(ctx, dest, t + .06, { dur: .34, rise: .08, peak: force * .12, type: 'lowpass', freq: 260, q: .7, rng });
+  }
+  // The scoreboard counting a basket: a short bleep, two notes up.
+  function scoreBleep(ctx, dest, t, { gain = 1 } = {}) {
+    if (gain <= 0) return;
+    t = Math.max(t, ctx.currentTime);
+    tone(ctx, dest, t, { dur: .06, peak: gain * .3, freq: 1318.5, to: 1318.5, rise: .003, type: 'square', cut: 4000 });
+    tone(ctx, dest, t + .065, { dur: .1, peak: gain * .3, freq: 1760, to: 1760, rise: .003, type: 'square', cut: 4000 });
+  }
+  // An arcade button: the microswitch under it, and the plastic it sits in.
+  function arcadeButton(ctx, dest, t, { gain = 1, rng = Math.random } = {}) {
+    if (gain <= 0) return;
+    t = Math.max(t, ctx.currentTime);
+    const force = gain * (.75 + rng() * .5), tint = .9 + rng() * .2;
+    noise(ctx, dest, t, { dur: .022, rise: .001, peak: force * .5, type: 'bandpass', freq: 2600 * tint, q: 2.5, rng });
+    tone(ctx, dest, t, { dur: .03, peak: force * .12, freq: 750, to: 520, rise: .002 });
+  }
+  // The arcade machine's tune: a loop of four bars (A minor, F, C, G) at 132 beats a minute, as eighth notes. Each call
+  // plays step `step` of it: a triangle bass that jumps octaves, and a square lead on the beats. Both are rolled off
+  // above 1.8 kHz, so it stays a soft bed under the buttons.
+  const TUNE = { step: 60 / 132 / 2, bass: [45, 41, 48, 43], lead: [[76, 72, 69, 72], [77, 72, 69, 72], [76, 72, 67, 72], [74, 71, 67, 71]] };
+  const midi = n => 440 * 2 ** ((n - 69) / 12);
+  function chiptune(ctx, dest, t, { step = 0, gain = 1 } = {}) {
+    if (gain <= 0) return;
+    t = Math.max(t, ctx.currentTime);
+    const i = step % 32, bar = i >> 3, bass = midi(TUNE.bass[bar] + 12 * (i % 2)), S = TUNE.step;
+    tone(ctx, dest, t, { dur: S * .9, peak: gain * .5, freq: bass, to: bass, rise: .004, type: 'triangle', cut: 1800 });
+    if (i % 2) return;
+    const lead = midi(TUNE.lead[bar][i >> 1 & 3]);
+    tone(ctx, dest, t, { dur: S * 1.6, peak: gain * .12, freq: lead, to: lead, rise: .004, type: 'square', cut: 1800 });
+  }
+  // A coin, now and then, in the game: two quick notes up.
+  function coinBlip(ctx, dest, t, { gain = 1 } = {}) {
+    if (gain <= 0) return;
+    t = Math.max(t, ctx.currentTime);
+    tone(ctx, dest, t, { dur: .07, peak: gain * .3, freq: 987.8, to: 987.8, rise: .003, type: 'square', cut: 3000 });
+    tone(ctx, dest, t + .07, { dur: .3, peak: gain * .3, freq: 1318.5, to: 1318.5, rise: .003, type: 'square', cut: 3000 });
+  }
+
   // How loud each sound is next to the others, so a gain of 1 is its usual level in the office.
-  const LEVEL = { keyStroke: 1, footstep: .3, pageTurn: .75, cupSetDown: .4, skid: 1 };
+  const LEVEL = { keyStroke: 1, footstep: .3, pageTurn: .75, cupSetDown: .4, skid: 1,
+    ballRelease: .5, hoopShot: .3, chuteBounce: .22, scoreBleep: .16, arcadeButton: .8, chiptune: .06, coinBlip: .11 };
   const leveled = (cue, f) => (ctx, dest, t, o = {}) => f(ctx, dest, t, { ...o, gain: (o.gain ?? 1) * LEVEL[cue] });
-  return { keyStroke: leveled('keyStroke', keyStroke), typingSchedule, footstep: leveled('footstep', footstep),
-    pageTurn: leveled('pageTurn', pageTurn), cupSetDown: leveled('cupSetDown', cupSetDown), skid: leveled('skid', skid) };
+  const cues = { keyStroke, footstep, pageTurn, cupSetDown, skid, ballRelease, hoopShot, chuteBounce, scoreBleep, arcadeButton, chiptune, coinBlip };
+  return { typingSchedule, TUNE_STEP: TUNE.step, ...Object.fromEntries(Object.entries(cues).map(([k, f]) => [k, leveled(k, f)])) };
 })();
