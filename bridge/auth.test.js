@@ -3,7 +3,7 @@ import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { secret, credentials, hostOk, originOk, parsePublicUrl, publicUrl, savePublicUrl, publicOk, same, wsToken, CODES, codeFile, issueCode, redeemCode, forgetCodes } from './auth.js';
+import { secret, credentials, hostOk, originOk, parsePublicUrl, publicUrl, savePublicUrl, publicOk, visitorHttps, same, wsToken, CODES, codeFile, issueCode, redeemCode, forgetCodes } from './auth.js';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'office-auth-'));
 
@@ -83,6 +83,15 @@ test('through the tunnel, Host must be the public address and Origin, if sent, t
     ['office.example.com:4747', undefined], ['evil.example', undefined], ['evil.example', 'https://office.example.com'], [undefined, undefined]])
     assert.equal(publicOk(host, origin, url), false, `${host} ${origin}`);
   assert.equal(publicOk('office.example.com', undefined, null), false, 'no public address: nothing reaches the office through it');
+});
+
+test('through the tunnel, the visitor must have reached Cloudflare over https', () => {
+  for (const h of [{ 'x-forwarded-proto': 'https' }, { 'x-forwarded-proto': ' HTTPS ' }, { 'cf-visitor': '{"scheme":"https"}' }, { 'x-forwarded-proto': 'wss' },
+    { 'x-forwarded-proto': 'http', 'cf-visitor': '{"scheme":"https"}' }])
+    assert.equal(visitorHttps(h), true, JSON.stringify(h));
+  for (const h of [{}, { 'x-forwarded-proto': 'http' }, { 'x-forwarded-proto': 'https, http' }, { 'cf-visitor': '{"scheme":"http"}' }, { 'cf-visitor': 'https' },
+    { 'cf-visitor': '{"scheme":["https"]}' }, { 'cf-visitor': 'null' }, { 'x-forwarded-proto': ['https'] }])
+    assert.equal(visitorHttps(h), false, JSON.stringify(h));
 });
 
 test('keys compare exactly, and the page offers its key as a WebSocket subprotocol', () => {

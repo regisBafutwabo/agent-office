@@ -62,7 +62,7 @@ The command shows the ID of the tunnel, a UUID. It also writes the file `~/.clou
 
 ### 4. Protect the address with Cloudflare Access
 
-We strongly recommend this step. Do it before step 5, so the address is never open.
+We strongly recommend this step. Do it before step 6, so the address is never open.
 
 1. In the [Cloudflare dashboard](https://dash.cloudflare.com/), go to **Zero Trust → Access controls → Applications**.
 2. Select **Create new application**.
@@ -78,7 +78,19 @@ Cloudflare's guide has the full steps: [Publish a self-hosted application](https
 
 > **Warning:** Without Access, all people that know the address can get to the code prompt of the office. The code still keeps them out. It has 8 characters, it works for 5 minutes, and 5 wrong codes delete all waiting codes. But with Access, Cloudflare stops them before they get to your computer.
 
-### 5. Send the address to the tunnel
+### 5. Turn on Always Use HTTPS
+
+The office refuses a request that came to Cloudflare in plain `http`, because the office key must not cross the internet without encryption. Tell Cloudflare to send all visitors to `https`:
+
+1. In the [Cloudflare dashboard](https://dash.cloudflare.com/), select your domain.
+2. Go to **SSL/TLS → Edge Certificates**.
+3. Turn on **Always Use HTTPS**.
+
+If you cannot find this option, go to **SSL/TLS → Overview**. Make sure that the encryption mode is not **Off**.
+
+Cloudflare's guide has the full steps: [Always Use HTTPS](https://developers.cloudflare.com/ssl/edge-certificates/additional-options/always-use-https/).
+
+### 6. Send the address to the tunnel
 
 ```bash
 cloudflared tunnel route dns agent-office office.example.com
@@ -86,7 +98,7 @@ cloudflared tunnel route dns agent-office office.example.com
 
 This command adds a DNS record for `office.example.com`.
 
-### 6. Write the configuration file
+### 7. Write the configuration file
 
 Make the file `~/.cloudflared/config.yml` with this text. Put your tunnel ID in place of `<UUID>`, and your user name in place of `<you>`.
 
@@ -102,7 +114,7 @@ ingress:
 - If you set `AGENT_OFFICE_PORT`, use that port in place of `4747`.
 - Do not add `httpHostHeader`. The office uses the original address to know that a request comes through the tunnel.
 
-### 7. Start the tunnel
+### 8. Start the tunnel
 
 To try the tunnel, start it in a terminal:
 
@@ -161,6 +173,6 @@ The data folder is `~/Library/Application Support/Agent Office` on a Mac, and `~
 |---|---|
 | A Cloudflare sign-in page | Sign in with an email address that your Access policy allows. |
 | "That code didn’t work." | The code is wrong, used or more than 5 minutes old. Make a new code on your computer. After 5 wrong codes, the office deletes all waiting codes. |
-| An empty page, or "HTTP ERROR 403" | The office does not know its public address. Set it with **Connect a device**. Make sure that `config.yml` has no `httpHostHeader`. |
+| An empty page, or "HTTP ERROR 403" | The office does not know its public address. Set it with **Connect a device**. Make sure that `config.yml` has no `httpHostHeader`. Make sure that **Always Use HTTPS** is on, and that the address starts with `https://`. |
 | The office shows on the device but stops updating | Reload the page. Your Access sign-in can expire. Also make sure that **Network → WebSockets** is on for your domain in the Cloudflare dashboard. |
 | "The office server sets this address when it starts" | `AGENT_OFFICE_PUBLIC_URL` is set. Change the address where you start the office. |

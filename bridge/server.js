@@ -14,7 +14,7 @@ import { scan, archivedChats } from './discover.js';
 import { pollOllama } from './ollama.js';
 import { listPacks, packFile, packsFolder, openPacksFolder, PACK_HEADERS } from './packs.js';
 import { changes, fileDiff, rootOf } from './changes.js';
-import { credentials, dataDir, same, hostOk, originOk, publicUrl, savePublicUrl, publicOk, bearer, hookToken, wsToken, CODES, issueCode, redeemCode, forgetCodes, WS_PROTOCOL } from './auth.js';
+import { credentials, dataDir, same, hostOk, originOk, publicUrl, savePublicUrl, publicOk, visitorHttps, bearer, hookToken, wsToken, CODES, issueCode, redeemCode, forgetCodes, WS_PROTOCOL } from './auth.js';
 import { outdatedPlugin } from './upgrade.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -41,12 +41,12 @@ const DATA = dataDir();
 const CREDS = credentials(DATA);
 const EXTRA_HOSTS = [HOST, ...(process.env.AGENT_OFFICE_ALLOWED_HOSTS || '').split(',')].map(h => h.trim().toLowerCase()).filter(h => h && h !== '0.0.0.0' && h !== '::');
 // How a request reached the office: 'local' when Host names it as above, 'public' when it came through a tunnel to its
-// public address (auth.js), or null when it names neither. The public address is read again each time, so setting it
-// from the page works at once.
+// public address over https (auth.js), or null when it names neither. The public address is read again each time, so
+// setting it from the page works at once.
 function reached(req) {
   const { host, origin } = req.headers;
   if (hostOk(host, PORT, EXTRA_HOSTS) && originOk(origin, host)) return 'local';
-  return publicOk(host, origin, publicUrl(DATA)) ? 'public' : null;
+  return publicOk(host, origin, publicUrl(DATA)) && visitorHttps(req.headers) ? 'public' : null;
 }
 // Hooks run on this computer, so nothing reaches them from the internet. New devices are let in from this computer
 // too: a device that came in through the tunnel can't make pairing codes or move the public address.

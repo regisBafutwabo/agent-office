@@ -156,6 +156,15 @@ export function savePublicUrl(text, dir = dataDir()) {
 // A request through the tunnel names the public address in Host, and a browser's Origin is that address too.
 export const publicOk = (host, origin, url) => !!url && typeof host === 'string' && host.toLowerCase() === url.host
   && (origin === undefined || String(origin).toLowerCase() === url.origin);
+// Whether the visitor reached Cloudflare over https. Cloudflare's edge sets X-Forwarded-Proto ("the protocol a visitor
+// used to connect to Cloudflare", replacing any value the client sent) and Cf-Visitor ({"scheme":"https"}), and
+// cloudflared passes both on unchanged. Without "Always Use HTTPS" a visitor can come in over plain http, and the key
+// and pairing codes would cross the internet readable. wss is encrypted too, in case a WebSocket upgrade is named so.
+const encrypted = s => typeof s === 'string' && ['https', 'wss'].includes(s.trim().toLowerCase());
+export function visitorHttps(headers) {
+  if (encrypted(headers['x-forwarded-proto'])) return true;
+  try { return encrypted(JSON.parse(headers['cf-visitor'])?.scheme); } catch { return false; }
+}
 
 export const bearer = req => /^Bearer\s+(\S+)$/i.exec(req.headers.authorization || '')?.[1];
 export const hookToken = req => req.headers[HOOK_HEADER.toLowerCase()];

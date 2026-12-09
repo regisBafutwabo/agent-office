@@ -229,6 +229,17 @@ pub fn public_ok(host: Option<&str>, origin: Option<&str>, url: Option<&PublicUr
     host.eq_ignore_ascii_case(&url.host) && origin.is_none_or(|o| o.eq_ignore_ascii_case(&url.origin))
 }
 
+/// Whether the visitor reached Cloudflare over https. Cloudflare's edge sets X-Forwarded-Proto ("the protocol a visitor
+/// used to connect to Cloudflare", replacing any value the client sent) and Cf-Visitor ({"scheme":"https"}), and
+/// cloudflared passes both on unchanged. Without "Always Use HTTPS" a visitor can come in over plain http, and the key
+/// and pairing codes would cross the internet readable. wss is encrypted too, in case a WebSocket upgrade is named so.
+/// bridge/auth.js checks the same.
+pub fn visitor_https(forwarded_proto: Option<&str>, cf_visitor: Option<&str>) -> bool {
+    let encrypted = |s: &str| s.trim().eq_ignore_ascii_case("https") || s.trim().eq_ignore_ascii_case("wss");
+    forwarded_proto.is_some_and(encrypted)
+        || cf_visitor.and_then(|v| serde_json::from_str::<serde_json::Value>(v).ok()).is_some_and(|v| v["scheme"].as_str().is_some_and(encrypted))
+}
+
 pub fn bearer(authorization: Option<&str>) -> Option<&str> {
     let (scheme, token) = authorization?.trim().split_once(' ')?;
     scheme.eq_ignore_ascii_case("bearer").then(|| token.trim())
@@ -439,6 +450,17 @@ mod tests {
             assert!(!public_ok(host, origin, url.as_ref()), "{host:?} {origin:?}");
         }
         assert!(!public_ok(Some("office.example.com"), None, None), "no public address: nothing reaches the office through it");
+    }
+
+    #[test]
+    fn through_the_tunnel_the_visitor_must_have_reached_cloudflare_over_https() {
+        for (proto, visitor) in [(Some("https"), None), (Some(" HTTPS "), None), (None, Some(r#"{"scheme":"https"}"#)), (Some("wss"), None), (Some("http"), Some(r#"{"scheme":"https"}"#))] {
+            assert!(visitor_https(proto, visitor), "{proto:?} {visitor:?}");
+        }
+        for (proto, visitor) in [(None, None), (Some("http"), None), (Some("https, http"), None), (None, Some(r#"{"scheme":"http"}"#)), (None, Some("https")),
+            (None, Some(r#"{"scheme":["https"]}"#)), (None, Some("null"))] {
+            assert!(!visitor_https(proto, visitor), "{proto:?} {visitor:?}");
+        }
     }
 
     #[test]

@@ -287,7 +287,8 @@ async fn guard(State(st): State<AppState>, req: Request, next: Next) -> Response
     // An Origin that isn't text counts as foreign, not as missing.
     let origin = h.get(header::ORIGIN).map(|v| v.to_str().unwrap_or("\0"));
     let local = auth::host_ok(host, st.port, &st.extra_hosts) && auth::origin_ok(origin, host);
-    let public = !local && auth::public_ok(host, origin, auth::public_url(&st.creds.dir).as_ref());
+    let public = !local && auth::public_ok(host, origin, auth::public_url(&st.creds.dir).as_ref())
+        && auth::visitor_https(get(header::HeaderName::from_static("x-forwarded-proto")), get(header::HeaderName::from_static("cf-visitor")));
     if !local && !public {
         return StatusCode::FORBIDDEN.into_response();
     }
@@ -722,6 +723,8 @@ mod tests {
 
     const UI: &str = "1111111111111111111111111111111111111111111111111111111111111111";
     const HOOK: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+    /// What Cloudflare adds to each request it sends through the tunnel: the visitor came over https.
+    const TUNNEL: [(&str, &str); 2] = [("X-Forwarded-Proto", "https"), ("Cf-Visitor", r#"{"scheme":"https"}"#)];
 
     /// A server on a free port with fixed test keys; never the running office.
     async fn serve() -> u16 {
@@ -940,7 +943,7 @@ mod tests {
         let port = serve_with(dir.clone(), Box::new(|_, _| {})).await;
         tokio::task::spawn_blocking(move || {
             let (pub_host, key, file) = ("office.example.com", format!("Bearer {UI}"), dir.join("public-url"));
-            let state = |extra: &[(&str, &str)]| request(port, "GET", "/api/state", &[&[("Authorization", key.as_str())], extra].concat(), b"").0;
+            let state = |extra: &[(&str, &str)]| request(port, "GET", "/api/state", &[&[("Authorization", key.as_str())], &TUNNEL[..], extra].concat(), b"").0;
             assert_eq!(state(&[("Host", pub_host)]), 403, "no public address set: refused");
             std::fs::write(&file, "https://office.example.com\n").unwrap(); // what the page saves; read on each request, no restart
             assert_eq!(state(&[("Host", pub_host)]), 200);
@@ -951,24 +954,47 @@ mod tests {
             for h in refused {
                 assert_eq!(state(h), 403, "{h:?}");
             }
-            assert_eq!(request(port, "GET", "/api/state", &[("Host", pub_host)], b"").0, 401, "the key is still needed");
-            let (status, head, _) = request(port, "GET", "/", &[("Host", pub_host)], b"");
+            assert_eq!(request(port, "GET", "/api/state", &[&[("Host", pub_host)], &TUNNEL[..]].concat(), b"").0, 401, "the key is still needed");
+            let (status, head, _) = request(port, "GET", "/", &[&[("Host", pub_host)], &TUNNEL[..]].concat(), b"");
             assert_eq!(status, 200);
             assert!(head.contains(&format!("connect-src 'self' wss://{pub_host} ")), "{head}");
             let protocols = format!("agent-office, agent-office.token.{UI}");
-            let mut ws = Ws::open(port, &protocols, &[("Host", pub_host), ("Origin", "https://office.example.com")]).expect("the live socket opens through the tunnel");
+            let mut ws = Ws::open(port, &protocols, &[&[("Host", pub_host), ("Origin", "https://office.example.com")], &TUNNEL[..]].concat()).expect("the live socket opens through the tunnel");
             assert!(ws.next("snapshot").unwrap()["sessions"].is_array());
-            assert_eq!(Ws::open(port, &protocols, &[("Host", pub_host), ("Origin", "http://office.example.com")]).err(), Some(403));
+            assert_eq!(Ws::open(port, &protocols, &[&[("Host", pub_host), ("Origin", "http://office.example.com")], &TUNNEL[..]].concat()).err(), Some(403));
             // Hooks run on this computer: the internet can't report events, even with the hook key, or make the office say hooks are outdated.
             let ev = r#"{"hook_event_name":"SessionStart","session_id":"from-afar","cwd":"/tmp"}"#;
             for path in ["/hook", "/permission"] {
-                assert_eq!(request(port, "POST", path, &[("Host", pub_host), ("X-Agent-Office-Token", HOOK)], ev.as_bytes()).0, 403, "{path}");
+                assert_eq!(request(port, "POST", path, &[&[("Host", pub_host), ("X-Agent-Office-Token", HOOK)], &TUNNEL[..]].concat(), ev.as_bytes()).0, 403, "{path}");
             }
             std::fs::write(&file, "http://office.example.com\n").unwrap();
             assert_eq!(state(&[("Host", pub_host)]), 403, "an http address is ignored");
             std::fs::remove_file(&file).unwrap();
             assert_eq!(state(&[("Host", pub_host)]), 403, "removing the address closes it again");
             assert_eq!(state(&[]), 200);
+            let _ = std::fs::remove_dir_all(&dir);
+        }).await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn through_a_tunnel_a_visitor_who_reached_cloudflare_over_plain_http_is_refused_even_with_the_key() {
+        let dir = std::env::temp_dir().join(format!("office-plain-{}-{}", std::process::id(), auth::random_hex()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("public-url"), "https://office.example.com\n").unwrap();
+        let port = serve_with(dir.clone(), Box::new(|_, _| {})).await;
+        tokio::task::spawn_blocking(move || {
+            let key = format!("Bearer {UI}");
+            let state = |extra: &[(&str, &str)]| request(port, "GET", "/api/state", &[&[("Authorization", key.as_str()), ("Host", "office.example.com")], extra].concat(), b"").0;
+            let refused: [&[(&str, &str)]; 5] = [&[], &[("X-Forwarded-Proto", "http")], &[("Cf-Visitor", r#"{"scheme":"http"}"#)], &[("Cf-Visitor", "https")],
+                &[("X-Forwarded-Proto", "http"), ("Cf-Visitor", r#"{"scheme":"http"}"#)]];
+            for h in refused { assert_eq!(state(h), 403, "{h:?}"); }
+            let allowed: [&[(&str, &str)]; 3] = [&[("X-Forwarded-Proto", "https")], &[("X-Forwarded-Proto", "HTTPS")], &[("Cf-Visitor", r#"{"scheme":"https"}"#)]];
+            for h in allowed { assert_eq!(state(h), 200, "{h:?}"); }
+            let login = request(port, "POST", "/api/login", &[("Host", "office.example.com"), ("X-Forwarded-Proto", "http"), ("Content-Type", "application/json")], br#"{"code":"ABCD-EFGH"}"#).0;
+            assert_eq!(login, 403, "a pairing code typed over http is refused");
+            let protocols = format!("agent-office, agent-office.token.{UI}");
+            assert_eq!(Ws::open(port, &protocols, &[("Host", "office.example.com"), ("Origin", "https://office.example.com"), ("X-Forwarded-Proto", "http")]).err(), Some(403), "and so is the live socket");
+            assert_eq!(request(port, "GET", "/api/state", &[("Authorization", key.as_str())], b"").0, 200, "this computer needs no such header");
             let _ = std::fs::remove_dir_all(&dir);
         }).await.unwrap();
     }
@@ -1051,7 +1077,7 @@ mod tests {
         std::fs::write(dir.join("public-url"), "https://office.example.com\n").unwrap();
         let port = serve_with(dir.clone(), Box::new(|_, _| {})).await;
         tokio::task::spawn_blocking(move || {
-            let login = |c: &str| request(port, "POST", "/api/login", &[("Host", "office.example.com"), ("Origin", "https://office.example.com"), ("Content-Type", "application/json")], json!({ "code": c }).to_string().as_bytes());
+            let login = |c: &str| request(port, "POST", "/api/login", &[&[("Host", "office.example.com"), ("Origin", "https://office.example.com"), ("Content-Type", "application/json")], &TUNNEL[..]].concat(), json!({ "code": c }).to_string().as_bytes());
             let issue = || auth::issue(&dir, auth::CodeKind::Pair).unwrap();
             let (a, b, c) = (issue(), issue(), issue());
             let (status, head, body) = login(&format!("{}-{}", a[..4].to_ascii_lowercase(), &a[4..]));
@@ -1075,7 +1101,7 @@ mod tests {
         let port = serve_with(dir.clone(), Box::new(|_, _| {})).await;
         tokio::task::spawn_blocking(move || {
             let key = format!("Bearer {UI}");
-            let tunnel: &[(&str, &str)] = &[("Host", "office.example.com"), ("Origin", "https://office.example.com")];
+            let tunnel: &[(&str, &str)] = &[("Host", "office.example.com"), ("Origin", "https://office.example.com"), TUNNEL[0], TUNNEL[1]];
             let pair = |extra: &[(&str, &str)]| request(port, "POST", "/api/pair", &[&[("Authorization", key.as_str())], extra].concat(), b"");
             let save = |url: &str, extra: &[(&str, &str)]| request(port, "PUT", "/api/public-url", &[&[("Content-Type", "application/json")], extra].concat(), json!({ "url": url }).to_string().as_bytes()).0;
             let with_key: &[(&str, &str)] = &[("Authorization", &key)];

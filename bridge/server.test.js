@@ -31,8 +31,10 @@ const page = (h = {}) => ({ authorization: `Bearer ${ui}`, ...h });
 const hookHeaders = (h = {}) => ({ 'x-agent-office-token': hook, 'content-type': 'application/json', ...h });
 const sendHook = (payload, h) => request('POST', '/hook', { headers: hookHeaders(h), body: JSON.stringify(payload) });
 const alive = async () => assert.equal((await request('GET', '/api/auth', { headers: page() })).status, 204);
-function socket({ key = ui, origin, host } = {}) {
-  const headers = { host: host || `127.0.0.1:${port}` }; if (origin) headers.origin = origin;
+// What Cloudflare adds to each request it sends through the tunnel: the visitor came over https.
+const TUNNEL = { 'x-forwarded-proto': 'https', 'cf-visitor': '{"scheme":"https"}' };
+function socket({ key = ui, origin, host, headers: extra = {} } = {}) {
+  const headers = { ...extra, host: host || `127.0.0.1:${port}` }; if (origin) headers.origin = origin;
   const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`, key ? ['agent-office', `agent-office.token.${key}`] : ['agent-office'], { headers });
   const messages = []; ws.on('message', m => messages.push(JSON.parse(m)));
   const opened = new Promise(resolve => { ws.on('open', () => resolve({ ok: true })); ws.on('unexpected-response', (_, res) => resolve({ ok: false, status: res.statusCode })); ws.on('error', () => resolve({ ok: false })); });
@@ -111,7 +113,7 @@ test('a foreign Host or Origin is refused even with the key', async () => {
 });
 
 test('through a tunnel, the office answers at its public address, and only there', async () => {
-  const pub = 'office.example.com', file = path.join(data, 'public-url'), state = h => request('GET', '/api/state', { headers: page(h) });
+  const pub = 'office.example.com', file = path.join(data, 'public-url'), state = h => request('GET', '/api/state', { headers: page({ ...TUNNEL, ...h }) });
   try {
     assert.equal((await state({ host: pub })).status, 403, 'no public address set: refused');
     fs.writeFileSync(file, 'https://office.example.com\n');   // what the page saves; read on each request, no restart
@@ -119,22 +121,38 @@ test('through a tunnel, the office answers at its public address, and only there
     assert.equal((await state({ host: pub, origin: 'https://office.example.com' })).status, 200);
     for (const h of [{ host: pub, origin: 'http://office.example.com' }, { host: pub, origin: 'https://evil.example' }, { host: 'evil.example' }, { host: `${pub}:${port}` }, { host: 'evil.example', origin: 'https://office.example.com' }])
       assert.equal((await state(h)).status, 403, JSON.stringify(h));
-    assert.equal((await request('GET', '/api/state', { headers: { host: pub } })).status, 401, 'the key is still needed');
-    const r = await request('GET', '/', { headers: { host: pub } });
+    assert.equal((await request('GET', '/api/state', { headers: { ...TUNNEL, host: pub } })).status, 401, 'the key is still needed');
+    const r = await request('GET', '/', { headers: { ...TUNNEL, host: pub } });
     assert.equal(r.status, 200);
     assert.ok(r.headers['content-security-policy'].includes(`connect-src 'self' wss://${pub} `), r.headers['content-security-policy']);
-    const s = socket({ host: pub, origin: 'https://office.example.com' });
+    const s = socket({ host: pub, origin: 'https://office.example.com', headers: TUNNEL });
     assert.equal((await s.opened).ok, true, 'the live socket opens through the tunnel');
     assert.ok(Array.isArray((await s.next('snapshot')).sessions)); s.ws.close();
-    const plain = socket({ host: pub, origin: 'http://office.example.com' }); assert.equal((await plain.opened).ok, false); plain.ws.terminate();
+    const plain = socket({ host: pub, origin: 'http://office.example.com', headers: TUNNEL }); assert.equal((await plain.opened).ok, false); plain.ws.terminate();
     // Hooks run on this computer: the internet can't report events, even with the hook key, or make the office say hooks are outdated.
-    assert.equal((await sendHook({ hook_event_name: 'SessionStart', session_id: 'from-afar', cwd: repo }, { host: pub })).status, 403);
-    assert.equal((await request('POST', '/permission', { headers: hookHeaders({ host: pub }), body: '{}' })).status, 403);
+    assert.equal((await sendHook({ hook_event_name: 'SessionStart', session_id: 'from-afar', cwd: repo }, { ...TUNNEL, host: pub })).status, 403);
+    assert.equal((await request('POST', '/permission', { headers: hookHeaders({ ...TUNNEL, host: pub }), body: '{}' })).status, 403);
     fs.writeFileSync(file, 'http://office.example.com\n');
     assert.equal((await state({ host: pub })).status, 403, 'an http address is ignored');
   } finally { fs.rmSync(file, { force: true }); }
   assert.equal((await state({ host: pub })).status, 403, 'removing the address closes it again');
   assert.equal((await state()).status, 200);
+});
+
+test('through a tunnel, a visitor who reached Cloudflare over plain http is refused, even with the key', async () => {
+  const file = path.join(data, 'public-url'), state = h => request('GET', '/api/state', { headers: page({ host: 'office.example.com', ...h }) });
+  fs.writeFileSync(file, 'https://office.example.com\n');
+  try {
+    for (const h of [{}, { 'x-forwarded-proto': 'http' }, { 'cf-visitor': '{"scheme":"http"}' }, { 'cf-visitor': 'https' }, { 'x-forwarded-proto': 'http', 'cf-visitor': '{"scheme":"http"}' }])
+      assert.equal((await state(h)).status, 403, JSON.stringify(h));
+    for (const h of [{ 'x-forwarded-proto': 'https' }, { 'x-forwarded-proto': 'HTTPS' }, { 'cf-visitor': '{"scheme":"https"}' }])
+      assert.equal((await state(h)).status, 200, JSON.stringify(h));
+    const login = await request('POST', '/api/login', { headers: { host: 'office.example.com', 'x-forwarded-proto': 'http', 'content-type': 'application/json' }, body: JSON.stringify({ code: 'ABCD-EFGH' }) });
+    assert.equal(login.status, 403, 'a pairing code typed over http is refused');
+    const s = socket({ host: 'office.example.com', origin: 'https://office.example.com', headers: { 'x-forwarded-proto': 'http' } });
+    assert.equal((await s.opened).ok, false, 'and so is the live socket'); s.ws.terminate();
+    assert.equal((await state({ host: `127.0.0.1:${port}` })).status, 200, 'this computer needs no such header');
+  } finally { fs.rmSync(file, { force: true }); }
 });
 
 test('the page itself is public, carries no key, and cannot be framed', async () => {
@@ -246,7 +264,7 @@ test('a one-time code from the desktop app signs a browser in here too, once', a
 
 test('a pairing code signs a device in through the tunnel, once; the fifth wrong code deletes the ones waiting', async () => {
   const file = path.join(data, 'public-url'), pub = 'office.example.com';
-  const login = (code, h = {}) => request('POST', '/api/login', { headers: { 'content-type': 'application/json', ...h }, body: JSON.stringify({ code }) });
+  const login = (code, h = {}) => request('POST', '/api/login', { headers: { 'content-type': 'application/json', ...TUNNEL, ...h }, body: JSON.stringify({ code }) });
   fs.writeFileSync(file, 'https://office.example.com\n');
   try {
     const probe = issueCode('pair', data);                             // earlier tests typed wrong codes too: count up to a deletion, then start over
@@ -267,7 +285,7 @@ test('a pairing code signs a device in through the tunnel, once; the fifth wrong
 });
 
 test('this Mac saves the public address and makes pairing codes; a device that came through the tunnel cannot', async () => {
-  const file = path.join(data, 'public-url'), pub = { host: 'office.example.com', origin: 'https://office.example.com' };
+  const file = path.join(data, 'public-url'), pub = { ...TUNNEL, host: 'office.example.com', origin: 'https://office.example.com' };
   const pair = (h = {}) => request('POST', '/api/pair', { headers: page(h) });
   const save = (url, h = page()) => request('PUT', '/api/public-url', { headers: { 'content-type': 'application/json', ...h }, body: JSON.stringify({ url }) });
   try {
@@ -309,7 +327,7 @@ test('AGENT_OFFICE_PUBLIC_URL sets the public address, and the page cannot chang
       req.on('error', reject); req.end(body);
     });
     assert.equal(await call('PUT', '/api/public-url', { 'content-type': 'application/json' }, JSON.stringify({ url: 'https://elsewhere.example.com' })), 409);
-    assert.equal(await call('GET', '/api/state', { host: 'office.example.com' }), 200);
+    assert.equal(await call('GET', '/api/state', { ...TUNNEL, host: 'office.example.com' }), 200);
     assert.equal(await call('POST', '/api/pair'), 200);
   } finally { office.kill(); }
 });
