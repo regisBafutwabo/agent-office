@@ -32,8 +32,9 @@ const cycleAt = (t0, t1, period, u) => {
 const shotCues = result => [[.38, 'ballRelease', {}], [.68, 'hoopShot', { result }], ...(result === 'swish' ? [[.72, 'scoreBleep', {}]] : []), [.8, 'chuteBounce', {}]];
 // What each pose sounds like. A voice gets the stretch (t0, t1] of the agent's animation clock (a.animT) that this frame
 // moved through, and a memory m that lasts as long as the pose, and returns the sounds due in that stretch as
-// [time on that clock, cue in FOLEY, options]. Poses with no voice are quiet: thinking, waiting, idling, dancing.
+// [time on that clock, cue in FOLEY, options]. Poses with no voice are quiet: thinking, idling, dancing, pacing.
 // ('play' has arm moves in motion.js, but no spot leads to it.)
+const HEAR_BIG_CHEER = 3000;                                       // a cheer with more ms than this left is a big one (a merge, or unstuck)
 const HEARD = {
   type(a, t0, t1, m) {
     m.keys ||= []; m.until ??= t0;
@@ -65,16 +66,49 @@ const HEARD = {
   },
   // A button each time the hand comes down on it. The machine's tune plays under it (hearTune).
   arcade: (a, t0, t1) => swingEnds(t0, t1, ARCADE_TAP, 2 * ARCADE_TAP).map(([t]) => [t, 'arcadeButton', {}]),
+  // Waiting for permission: it clears its throat as its hand goes up, then knocks on the desk every 6 to 9 seconds.
+  raise(a, t0, t1, m) {
+    m.next ??= t1;
+    if (m.next > t1) return [];
+    const t = m.next, cue = m.asked ? 'knuckleTap' : 'throatClear';
+    m.asked = true; m.next = Math.max(m.next, t0) + 6 + 3 * hearRand();
+    return [[t, cue, {}]];
+  },
+  frazzled(a, t0, t1, m) {                                         // the same call failed again: a sigh every 5 to 8 seconds
+    m.next ??= t1;
+    if (m.next > t1) return [];
+    const t = m.next; m.next = Math.max(m.next, t0) + 5 + 3 * hearRand();
+    return [[t, 'sigh', {}]];
+  },
+  cheer(a, t0, t1, m) {                                            // once, as it jumps
+    if (m.done) return [];
+    m.done = true;
+    return [[t1, 'cheer', { big: a.cheerUntil - performance.now() > HEAR_BIG_CHEER }]];
+  },
 };
+// Each sound that asks for attention comes at most once in HEAR_NAG seconds of the agent's clock, even when its pose
+// comes and goes in between (asked, answered, asked again), so one left in the background never nags. Different
+// ones may follow each other: a cheer right after a sigh is the point.
+const HEAR_NAG = 5;
+const NAGGING = new Set(['throatClear', 'knuckleTap', 'sigh', 'cheer', 'sip']);
+function nags(s, t, cue) {
+  if (!NAGGING.has(cue)) return false;
+  if (t - (s.nagAt[cue] ?? -Infinity) < HEAR_NAG) return true;
+  s.nagAt[cue] = t;
+  return false;
+}
 // What an agent does now and then, heard as it changes: what to watch (from the agent and its pose), and the sounds a
 // change from `was` to `is` makes, as [seconds from now, cue, options]. A bus starts from what its agent is doing when
 // you pick it, so it never replays something already done.
 const SOFT_SEATS = ['sofa', 'beanbag', 'pouf', 'armchair'];
 const HEAR_SETTLE = .1;                                            // the body sinks into a seat over about this long (pelvisY in motion.js)
+const HEAR_SIP = .75;                                              // a sip reaches the lips about this far into its 1.7 s (a.fidget in motion.js)
 const MOMENTS = {
   cup: { of: a => !!a.cupDown?.visible, cues: (was, is) => is ? [[0, 'cupSetDown', {}]] : [] },   // a takeaway coffee set down, to free the hands
   seat: { of: (a, pose) => !a.path.length && pose !== 'pace' && SOFT_SEATS.includes(a.spot?.type) ? a.spot.type : null,
     cues: (was, is) => [...was ? [[0, 'cushionRise', { seat: was }]] : [], ...is ? [[HEAR_SETTLE, 'cushionSit', { seat: is }]] : []] },
+  // A sip from the cup in its hand or its own mug. (With neither, the hand comes up empty, and nothing is heard.)
+  sip: { of: a => a.fidget === 'sip' && (a.hasMug || !!a.coffee?.visible), cues: (was, is) => is ? [[HEAR_SIP / speed, 'sip', {}]] : [] },
 };
 const momentsOf = (a, pose) => Object.fromEntries(Object.entries(MOMENTS).map(([k, M]) => [k, M.of(a, pose)]));
 // The coffee machine while the agent waits at the bar (motion.js keeps its hands free meanwhile), then the cup lifted
@@ -191,7 +225,7 @@ function listenTo(a) {
   lp.type = 'lowpass'; lp.Q.value = .5;
   gain.gain.setValueAtTime(HEAR_STATES.background.gain, now); lp.frequency.setValueAtTime(HEAR_STATES.background.hz, now);   // it comes into focus from across the room
   gain.connect(lp).connect(near).connect(pan || hearMaster); pan?.connect(hearMaster);
-  const s = { a, state: null, gain, lp, near, pan, pose: null, m: {}, mixIn: 0, seen: momentsOf(a, animationPose(a, a.path.length > 0)), tune: null,
+  const s = { a, state: null, gain, lp, near, pan, pose: null, m: {}, mixIn: 0, nagAt: {}, seen: momentsOf(a, animationPose(a, a.path.length > 0)), tune: null,
     brewing: !!a.brewing, brew: null, move: { at: now, from: HEAR_STATES.background, to: 'background' } };
   mixHearing(s, now, true); listening.push(s);
   return s;
@@ -218,8 +252,8 @@ function hearSelected(dt, sdt, atLift) {
     s.seen = seen;
     hearBrew(s, now, hear);
     if (!hear) continue;
-    for (const [d, cue, opts] of moments) FOLEY[cue](actx, s.gain, now + HEAR_LEAD + d, { gain: 1, rng: hearRand, ...opts });
-    for (const [t, cue, opts] of due) FOLEY[cue](actx, s.gain, Math.max(now, now + HEAR_LEAD + (t - a.animT) / speed), { gain: 1, rng: hearRand, ...opts });
+    for (const [d, cue, opts] of moments) if (!nags(s, a.animT + d * speed, cue)) FOLEY[cue](actx, s.gain, now + HEAR_LEAD + d, { gain: 1, rng: hearRand, ...opts });
+    for (const [t, cue, opts] of due) if (!nags(s, t, cue)) FOLEY[cue](actx, s.gain, Math.max(now, now + HEAR_LEAD + (t - a.animT) / speed), { gain: 1, rng: hearRand, ...opts });
     hearTune(s, now, pose === 'arcade');
   }
 }
@@ -263,6 +297,10 @@ const SOUND_TRIALS = {
   basketball: () => ['swish', 'rim'].flatMap((result, i) => shotCues(result).map(([u, cue, o]) => [(i + u - .3) * HOOP_PERIOD, cue, o])),
   arcade: () => [...swingEnds(0, 2.5, ARCADE_TAP, 2 * ARCADE_TAP).map(([t]) => [t, 'arcadeButton', {}]),
     ...Array.from({ length: Math.ceil(2.5 / FOLEY.TUNE_STEP) }, (_, step) => [step * FOLEY.TUNE_STEP, 'chiptune', { step }]), [1.4, 'coinBlip', {}]],
+  waiting: () => [[.1, 'throatClear', {}], [1.3, 'knuckleTap', {}]],
+  stuck: () => [[.1, 'sigh', {}]],
+  cheer: () => [[.1, 'cheer', {}], [1.6, 'cheer', { big: true }]],
+  sip: () => [[.1, 'sip', {}]],
   chime: () => [[0, 'chime', { kind: 'needs' }], [1.4, 'chime', { kind: 'done' }]],
 };
 let soundTrial = null;                                             // the bus of the sound being tried; the next one fades it out

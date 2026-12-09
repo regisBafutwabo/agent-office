@@ -249,8 +249,9 @@ test('every sound is short, can be heard, and is quieter than the chime', async 
       chuteBounce: [{}], scoreBleep: [{}], arcadeButton: [{}], chiptune: [{ step: 0 }, { step: 1 }], coinBlip: [{}],
       doorOpen: [{}], doorClose: [{}], coffeeMachine: [{}], cupPickUp: [{}],
       cushionSit: [{ seat: 'sofa' }, { seat: 'beanbag' }, { seat: 'pouf' }, { seat: 'armchair' }],
-      cushionRise: [{ seat: 'sofa' }, { seat: 'beanbag' }, { seat: 'pouf' }, { seat: 'armchair' }] };
-    const lasts = { coffeeMachine: 4.8 };                          // the machine runs while the cup fills; the rest are short
+      cushionRise: [{ seat: 'sofa' }, { seat: 'beanbag' }, { seat: 'pouf' }, { seat: 'armchair' }],
+      throatClear: [{}], knuckleTap: [{}], sigh: [{}], cheer: [{}, { big: true }], sip: [{}] };
+    const lasts = { coffeeMachine: 4.8, sigh: 1.3, cheer: 1 };     // the machine runs while the cup fills, a sigh ends on a thump; the rest are short
     const loudest = (d, from = 0, to = d.length) => { let m = 0; for (let i = from; i + 2400 <= to; i += 600) { let e = 0; for (let j = i; j < i + 2400; j++) e += d[j] * d[j]; m = Math.max(m, Math.sqrt(e / 2400)); } return m; };
     const render = async play => { const ctx = new OfflineAudioContext(1, 6 * RATE, RATE); play(ctx); return (await ctx.startRendering()).getChannelData(0); };
     const chime = loudest(await render(ctx => { const o = ctx.createOscillator(), v = ctx.createGain(); o.frequency.value = 309;
@@ -349,6 +350,10 @@ test('Customize plays each sound to try, one at a time, and the speaker button m
     Beanbag: n => expect(n).toEqual({ 'cushionSit beanbag': 1, 'cushionRise beanbag': 1 }),
     Basketball: n => expect(n).toEqual({ ballRelease: 2, 'hoopShot swish': 1, scoreBleep: 1, 'hoopShot rim': 1, chuteBounce: 2 }),
     Arcade: n => { expect(n).toMatchObject({ coinBlip: 1 }); expect(n.arcadeButton).toBeGreaterThanOrEqual(7); expect(n.chiptune).toBeGreaterThanOrEqual(9); },
+    Waiting: n => expect(n).toEqual({ throatClear: 1, knuckleTap: 1 }),
+    Stuck: n => expect(n).toEqual({ sigh: 1 }),
+    Cheer: n => expect(n).toEqual({ cheer: 2 }),
+    Sip: n => expect(n).toEqual({ sip: 1 }),
     Chime: n => expect(n).toEqual({}),
   };
   for (const [name, check] of Object.entries(expected)) {
@@ -521,5 +526,106 @@ test('the sounds to try fit a phone’s panel, every button in full', async ({ p
   const fit = await sounds.evaluate(g => { const box = g.getBoundingClientRect(), r = [...g.querySelectorAll('button')].map(b => b.getBoundingClientRect());
     return { n: r.length, inside: r.every(b => b.left >= box.left && b.right <= box.right && b.right <= innerWidth),
       apart: r.every((b, i) => r.every((c, j) => i === j || b.right <= c.left || c.right <= b.left || b.bottom <= c.top || c.bottom <= b.top)) }; });
-  expect(fit).toEqual({ n: 13, inside: true, apart: true });
+  expect(fit).toEqual({ n: 17, inside: true, apart: true });
+});
+
+// The agent's own sounds, each as an [office seconds since the start, cue] list: what it played while the office ran
+// `seconds` (on the agent's clock, so the times show the gaps between them).
+const attention = (page, seconds) => page.evaluate(async seconds => { const a = agents.find(x => x.kind === 'main'), t0 = a.animT, out = [];
+  heard.length = 0;
+  for (let t = 0; t < seconds; t += .25) { await agentOffice.advance(.25); for (const h of heard.splice(0)) out.push([+(a.animT - t0).toFixed(2), h.cue, h]); }
+  return out.filter(([, cue]) => ['throatClear', 'knuckleTap', 'sigh', 'cheer', 'sip'].includes(cue)).map(([t, cue, h]) => ({ t, cue, big: h.big, in: h.in, onBus: h.dest === listening[0]?.gain })); }, seconds);
+const gaps = list => list.slice(1).map((x, i) => x.t - list[i].t);
+
+test('an agent asking for permission clears its throat, then knocks now and then; a stuck one sighs; a winner cheers', async ({ page, office }) => {
+  await onABreak(page, office);
+  await selectWithAClick(page);
+  await edit(office, 'cart.js');
+  await expect.poll(() => page.evaluate(() => { const a = agents.find(x => x.kind === 'main'); return animationPose(a, a.path.length > 0); })).toBe('type');
+
+  await office.hook({ hook_event_name: 'Notification', session_id: 'h1', cwd, notification_type: 'permission_prompt', message: 'Run tests' });
+  await expect.poll(() => page.evaluate(() => animationPose(agents.find(x => x.kind === 'main'), false))).toBe('raise');
+  const asking = await attention(page, 20);
+  expect(asking[0]).toMatchObject({ t: expect.closeTo(.25, 1), cue: 'throatClear', onBus: true });   // as the hand goes up
+  expect(asking.slice(1).every(x => x.cue === 'knuckleTap')).toBe(true);
+  expect(asking.length).toBeGreaterThanOrEqual(3);                  // then a knock every 6 to 9 seconds
+  expect(asking.length).toBeLessThanOrEqual(4);
+  for (const g of gaps(asking)) { expect(g).toBeGreaterThanOrEqual(5.9); expect(g).toBeLessThanOrEqual(9.1); }
+
+  await edit(office, 'cart.js');                                   // answered: back to work, and quiet
+  await expect.poll(() => page.evaluate(() => animationPose(agents.find(x => x.kind === 'main'), false))).toBe('type');
+  expect(await attention(page, 6)).toEqual([]);
+
+  await page.evaluate(() => setStuck(agents.find(x => x.kind === 'main'), { key: 'npm test', n: STUCK_AFTER, label: 'npm test' }));
+  expect(await page.evaluate(() => animationPose(agents.find(x => x.kind === 'main'), false))).toBe('frazzled');
+  const stuck = await attention(page, 20);
+  expect(stuck.every(x => x.cue === 'sigh')).toBe(true);
+  expect(stuck.length).toBeGreaterThanOrEqual(3);                  // at once, then every 5 to 8 seconds
+  expect(stuck.length).toBeLessThanOrEqual(4);
+  for (const g of gaps(stuck)) { expect(g).toBeGreaterThanOrEqual(4.9); expect(g).toBeLessThanOrEqual(8.1); }
+
+  // Unstuck: the cheer follows the sighs at once. A merge is a big cheer; a test that passes after a few tries is a small one. Each cheers once, however long it jumps.
+  await page.evaluate(() => { const a = agents.find(x => x.kind === 'main'); setStuck(a, null); celebrate(a); });
+  const merged = await attention(page, 3);
+  expect(merged).toEqual([expect.objectContaining({ cue: 'cheer', big: true })]);
+  await page.evaluate(() => { agents.find(x => x.kind === 'main').cheerUntil = 0; });
+  await attention(page, 6);
+  await page.evaluate(() => { agents.find(x => x.kind === 'main').cheerUntil = performance.now() + 2200; });
+  expect(await attention(page, 1)).toEqual([expect.objectContaining({ cue: 'cheer', big: false })]);
+});
+
+test('a sip from a cup is heard as it reaches the lips, an empty hand is not, and none of these sounds nags', async ({ page, office }) => {
+  await onABreak(page, office);
+  await selectWithAClick(page);
+  // Holding a takeaway coffee (or its own mug), it sips: heard when the cup reaches its face.
+  await page.evaluate(() => { const a = agents.find(x => x.kind === 'main'); a.coffeeUntil = performance.now() + 6e5; a.pose = 'idle'; a.fidgetIn = 99; });
+  await page.evaluate(() => agentOffice.advance(.3));
+  await page.evaluate(() => { const a = agents.find(x => x.kind === 'main'); a.fidget = 'sip'; a.fidgetT = 0; });
+  const sip = await attention(page, 1.5);
+  expect(sip).toEqual([expect.objectContaining({ cue: 'sip', onBus: true })]);
+  expect(sip[0].in).toBeCloseTo(.05 + .75, 1);                      // HEAR_LEAD, and the cup on its way up
+
+  // Sipping as often as it likes (every 2.5 to 6 s with a cup in hand), it is heard at most once in 5 s.
+  await page.evaluate(() => { agents.find(x => x.kind === 'main').fidgetIn = 0; });
+  const often = await attention(page, 30);
+  expect(often.length).toBeGreaterThanOrEqual(2);
+  expect(often.length).toBeLessThanOrEqual(6);
+  for (const g of gaps(often)) expect(g).toBeGreaterThanOrEqual(5);
+
+  // With nothing in its hand, the hand comes up empty, and there's nothing to hear.
+  await page.evaluate(() => { const a = agents.find(x => x.kind === 'main'); a.coffeeUntil = 0; a.hasMug = false; a.fidgetIn = 99; });
+  await attention(page, 6);
+  await page.evaluate(() => { const a = agents.find(x => x.kind === 'main'); a.fidget = 'sip'; a.fidgetT = 0; });
+  expect(await attention(page, 1.5)).toEqual([]);
+
+  // Asked, answered and asked again within a few seconds: the throat is cleared once. A sigh may still follow it.
+  const flip = async (p, s) => { await page.evaluate(p => { agents.find(x => x.kind === 'main').pose = p; }, p); return attention(page, s); };
+  const flips = [...await flip('raise', 1), ...await flip('idle', 1), ...await flip('raise', 1), ...await flip('frazzled', 1)];
+  expect(flips.map(x => x.cue)).toEqual(['throatClear', 'sigh']);
+});
+
+test('the waiting, stuck and cheering sounds are faint in the background, off with its sounds off, and muted with the speaker button', async ({ page, office }) => {
+  await onABreak(page, office);
+  const id = await selectWithAClick(page);
+  await page.getByRole('button', { name: 'Close agent details' }).click();
+  await page.evaluate(() => agentOffice.advance(.1));
+  await expect.poll(() => levels(page, id)).toMatchObject({ state: 'background', gain: expect.closeTo(.15, 2), hz: expect.closeTo(700, -1) });
+  const pose = p => page.evaluate(p => { const a = agents.find(x => x.kind === 'main'); a.pose = p; if (p === 'cheer') a.cheerUntil = performance.now() + 5000; else a.cheerUntil = 0; }, p);
+  const all = [];
+  for (const p of ['raise', 'frazzled', 'cheer']) { await pose(p); all.push(...await attention(page, 6)); }
+  expect(all.map(x => [x.cue, x.onBus])).toEqual([['throatClear', true], ['sigh', true], ['cheer', true]]);   // on its own bus, which is in the background
+
+  await page.getByRole('tab', { name: 'Customize' }).click();
+  await page.getByLabel('Hear the selected agent at work').uncheck();
+  for (const p of ['idle', 'raise', 'idle', 'frazzled', 'idle', 'cheer']) { await pose(p); expect(await attention(page, 6), `${p}, with its sounds off`).toEqual([]); }
+  await page.getByLabel('Hear the selected agent at work').check();
+
+  // The speaker button: the sounds still go through soundOut, which is silent.
+  await page.getByRole('button', { name: 'Mute sounds' }).click();
+  await pose('idle'); await attention(page, 6);
+  await pose('raise');
+  await page.getByRole('tab', { name: 'Agents' }).click();
+  await selectWithAClick(page);
+  await page.evaluate(() => agentOffice.advance(.3));
+  await expect.poll(() => speakers(page)).toEqual({ onlyThroughMute: true, level: 0 });
 });
