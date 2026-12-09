@@ -4,13 +4,16 @@ const cwd = '/tmp/e2e-hear';
 const edit = (office, file, id = 'h1') => office.hook({ hook_event_name: 'PreToolUse', session_id: id, cwd, tool_name: 'Edit', tool_input: { file_path: `${cwd}/${file}`, old_string: 'a', new_string: 'b' } });
 
 // Notes every sound the office plays (each cue in foley.js, with its options and the bus it goes to), every Web Audio
-// source it starts, every linear fade, and every connection between audio nodes.
+// source it starts, every linear fade, and every connection between audio nodes. keepLive(node) lets a test read the
+// node's levels as they are now: Chromium updates an AudioParam's value only while a sound flows through its node, so
+// between two sounds it reads what the level was at the last one. A silent source keeps one flowing.
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
     window.started = 0;
     window.wires = []; const connect = AudioNode.prototype.connect;
     AudioNode.prototype.connect = function (to, ...a) { wires.push([this, to]); return connect.call(this, to, ...a); };
     for (const N of [AudioBufferSourceNode, OscillatorNode]) { const start = N.prototype.start; N.prototype.start = function (...a) { started++; return start.apply(this, a); }; }
+    window.keepLive = node => { if (node.live) return; const p = node.live = actx.createConstantSource(); p.offset.value = 0; p.connect(node); p.start(); };
     window.ramps = []; const ramp = AudioParam.prototype.linearRampToValueAtTime;
     AudioParam.prototype.linearRampToValueAtTime = function (v, t) { ramps.push({ param: this, v, t }); return ramp.call(this, v, t); };
     addEventListener('DOMContentLoaded', () => {
@@ -24,11 +27,9 @@ const listen = (page, seconds) => page.evaluate(async s => { heard.length = 0; c
   return { cues: heard.map(h => h.cue), steps: heard.filter(h => h.cue === 'footstep').map(({ dest, ...h }) => h), sources: started - n }; }, seconds);
 const settle = page => page.evaluate(async () => { for (let i = 0; i < 80 && agents.some(a => a.path.length); i++) await agentOffice.advance(.25); });
 const count = (cues, cue) => cues.filter(c => c === cue).length;
-// The office running in real time for a moment, so the agents keep making sound and each bus's level and filter settle.
-const levelsAfter = (page, seconds, id) => page.evaluate(async ([s, id]) => {
-  agentOffice.held = false; await new Promise(r => setTimeout(r, s * 1000)); agentOffice.held = true;
-  const b = listening.find(x => x.a.id === id); return b && { state: b.state, gain: b.gain.gain.value, hz: b.lp.frequency.value };
-}, [seconds, id]);
+// An agent's bus as it sounds now: how loud, and where its filter cuts the highs. Poll it to wait for a fade to settle.
+const levels = (page, id) => page.evaluate(id => { const b = listening.find(x => x.a.id === id);
+  if (!b) return null; keepLive(b.gain); return { state: b.state, gain: b.gain.gain.value, hz: b.lp.frequency.value }; }, id);
 
 async function selectWithAClick(page, row = 0) {
   await page.evaluate(() => agentOffice.advance(.3));               // draws the agent list, which waits on the office clock
@@ -77,16 +78,13 @@ test('the selected agent is heard walking, sprinting back and typing, and keeps 
   expect(count(typing.cues, 'keyStroke')).toBeGreaterThanOrEqual(6);
   expect(count(typing.cues, 'footstep')).toBe(0);
   expect(typing.sources).toBeGreaterThan(0);                        // real Web Audio sources, not just calls
-  expect(await levelsAfter(page, .8, id)).toMatchObject({ state: 'focused', gain: expect.closeTo(1, 2), hz: expect.closeTo(16000, -2) });
+  await expect.poll(() => levels(page, id)).toMatchObject({ state: 'focused', gain: expect.closeTo(1, 2), hz: expect.closeTo(16000, -2) });
 
   // Letting go sends it to the background: it keeps typing, faint and muffled, like someone across the room.
   await page.getByRole('button', { name: 'Close agent details' }).click();
   const closed = await listen(page, 2);
   expect(count(closed.cues, 'keyStroke')).toBeGreaterThan(0);
-  const bg = await levelsAfter(page, 1.5, id);
-  expect(bg.state).toBe('background');
-  expect(bg.gain).toBeCloseTo(.15, 1);
-  expect(Math.abs(bg.hz - 700)).toBeLessThan(40);
+  await expect.poll(() => levels(page, id)).toMatchObject({ state: 'background', gain: expect.closeTo(.15, 2), hz: expect.closeTo(700, -1) });
 });
 
 test('steps go soft on a rug, a coffee is heard set down, and pages turn in the library', async ({ page, office }) => {
@@ -187,9 +185,17 @@ test('the agent you had before stays in the background, one at a time, and comes
   expect(into.byAgent[b]).toBeGreaterThan(0);                       // the background one keeps working
   expect(into.byAgent[c]).toBeGreaterThan(0);
 
+  await levels(page, b);                                            // so its levels stay current while it comes forward
   expect(await selectWithAClick(page, 1)).toBe(b);
   expect(await states()).toEqual({ [b]: 'focused', [c]: 'background' });
-  expect(await levelsAfter(page, .8, b)).toMatchObject({ gain: expect.closeTo(1, 2), hz: expect.closeTo(16000, -2) });
+  // It comes forward from where it was, and never drops out on the way: no quieter or more muffled than in the background.
+  const way = await page.evaluate(async id => { const s = listening.find(x => x.a.id === id), out = [], until = performance.now() + 5000;
+    do { out.push({ gain: s.gain.gain.value, hz: s.lp.frequency.value }); await new Promise(r => setTimeout(r, 10)); }
+    while (performance.now() < until && !(out.at(-1).gain > .995 && out.at(-1).hz > 15900));
+    return { quietest: Math.min(...out.map(l => l.gain)), lowest: Math.min(...out.map(l => l.hz)), last: out.at(-1) }; }, b);
+  expect(way.quietest).toBeGreaterThan(.149);
+  expect(way.lowest).toBeGreaterThan(699);
+  expect(way.last).toMatchObject({ gain: expect.closeTo(1, 2), hz: expect.closeTo(16000, -2) });
 });
 
 test('a tab in the background is quiet, and picks up again when you come back', async ({ page, office }) => {
@@ -252,8 +258,8 @@ test('every sound is short, can be heard, and is quieter than the chime', async 
   }
 });
 
-// What feeds the speakers directly, and soundOut's level once its fade is done.
-const speakers = page => page.evaluate(async () => { await new Promise(r => setTimeout(r, 300));
+// What feeds the speakers directly, and soundOut's level now. Poll it to wait for a fade to finish.
+const speakers = page => page.evaluate(() => { keepLive(soundOut);
   return { onlyThroughMute: wires.filter(([, to]) => to === actx.destination).every(([from]) => from === soundOut), level: soundOut.gain.value }; });
 
 test('the speaker button fades out every sound, chimes too, and stays muted after a reload', async ({ page, office }) => {
@@ -275,7 +281,7 @@ test('the speaker button fades out every sound, chimes too, and stays muted afte
   expect(fade.v).toBe(0);
   expect(fade.in).toBeCloseTo(.15, 1);                              // a short fade, not a cut
   await chimes();
-  expect(await speakers(page)).toEqual({ onlyThroughMute: true, level: 0 });
+  await expect.poll(() => speakers(page)).toEqual({ onlyThroughMute: true, level: 0 });
   await page.getByRole('tab', { name: 'Customize' }).click();
   await expect(page.getByLabel('Chime when an agent finishes or needs you')).toBeChecked();   // muting doesn't change which sounds you chose
   await expect(page.getByLabel('Hear the selected agent at work')).toBeChecked();
@@ -284,10 +290,10 @@ test('the speaker button fades out every sound, chimes too, and stays muted afte
   await expect.poll(() => page.evaluate(() => agents.some(x => x.kind === 'main'))).toBe(true);
   await expect(mute).toHaveAttribute('aria-pressed', 'true');
   await selectWithAClick(page);
-  expect((await speakers(page)).level).toBe(0);
+  await expect.poll(async () => (await speakers(page)).level).toBe(0);
   await page.keyboard.press('m');                                   // M turns them back on
   await expect(mute).toHaveAttribute('aria-pressed', 'false');
-  expect(await speakers(page)).toEqual({ onlyThroughMute: true, level: 1 });
+  await expect.poll(() => speakers(page)).toEqual({ onlyThroughMute: true, level: 1 });
 });
 
 test('the speaker button fits a phone’s top bar, and stays at hand in wall mode', async ({ page, office }) => {
@@ -350,5 +356,5 @@ test('Customize plays each sound to try, one at a time, and the speaker button m
   await expect(page.getByText('Sounds are muted.')).toBeVisible();
   await sounds.getByRole('button', { name: 'Typing', exact: true }).click();
   expect(await page.evaluate(() => wires.some(([from, to]) => from === soundTrial && to === hearMaster) && wires.some(([from, to]) => from === hearMaster && to === soundOut))).toBe(true);
-  expect(await speakers(page)).toEqual({ onlyThroughMute: true, level: 0 });
+  await expect.poll(() => speakers(page)).toEqual({ onlyThroughMute: true, level: 0 });
 });
