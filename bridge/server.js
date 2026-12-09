@@ -14,7 +14,7 @@ import { scan, archivedChats } from './discover.js';
 import { pollOllama } from './ollama.js';
 import { listPacks, packFile, packsFolder, openPacksFolder, PACK_HEADERS } from './packs.js';
 import { changes, fileDiff, rootOf } from './changes.js';
-import { credentials, dataDir, same, hostOk, originOk, publicUrl, savePublicUrl, publicOk, visitorHttps, bearer, hookToken, wsToken, CODES, issueCode, redeemCode, forgetCodes, WS_PROTOCOL } from './auth.js';
+import { credentials, dataDir, same, hostOk, originOk, parsePublicUrl, publicUrl, savePublicUrl, publicOk, visitorHttps, bearer, hookToken, wsToken, CODES, issueCode, redeemCode, forgetCodes, WS_PROTOCOL } from './auth.js';
 import { outdatedPlugin } from './upgrade.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -40,17 +40,22 @@ if (!LOOPBACK(HOST)) {
 const DATA = dataDir();
 const CREDS = credentials(DATA);
 const EXTRA_HOSTS = [HOST, ...(process.env.AGENT_OFFICE_ALLOWED_HOSTS || '').split(',')].map(h => h.trim().toLowerCase()).filter(h => h && h !== '0.0.0.0' && h !== '::');
-// How a request reached the office: 'local' when Host names it as above, 'public' when it came through a tunnel to its
-// public address over https (auth.js), or null when it names neither. The public address is read again each time, so
-// setting it from the page works at once.
+const localHost = h => hostOk(h, PORT, EXTRA_HOSTS);
+// The public address, unless it is one this computer answers to (auth.js). Read again each time, so setting it from
+// the page works at once.
+const publicAddress = () => publicUrl(DATA, localHost);
+// How a request reached the office: 'public' when it came through a tunnel to its public address over https (auth.js),
+// 'local' when Host names this computer as above, or null. The public address is checked first, so it never passes
+// for this computer.
 function reached(req) {
   const { host, origin } = req.headers;
-  if (hostOk(host, PORT, EXTRA_HOSTS) && originOk(origin, host)) return 'local';
-  return publicOk(host, origin, publicUrl(DATA)) && visitorHttps(req.headers) ? 'public' : null;
+  if (publicOk(host, origin, publicAddress())) return visitorHttps(req.headers) ? 'public' : null;
+  return localHost(host) && originOk(origin, host) ? 'local' : null;
 }
 // Hooks run on this computer, so nothing reaches them from the internet. New devices are let in from this computer
 // too: a device that came in through the tunnel can't make pairing codes or move the public address.
 const LOCAL_ONLY = new Set(['/hook', '/permission', '/api/pair', '/api/public-url']);
+const PUBLIC_IS_LOCAL = 'That is an address of this computer, not of your tunnel. Type the address that Cloudflare gives the office, such as https://office.example.com.';
 const isPage = req => same(bearer(req), CREDS.ui);
 const isHook = req => same(hookToken(req), CREDS.hook);
 // Where the hook came from: app, terminal, tty and chat id, for "Open in …" and "Open chat".
@@ -198,17 +203,22 @@ async function handle(req, res) {
   // "Connect a device": a pairing code (auth.js) and the link that carries it to the public address. 409: none set yet.
   if (req.method === 'POST' && url.pathname === '/api/pair') {
     req.resume();
-    const pub = publicUrl(DATA);
+    const pub = publicAddress();
     if (!pub) return deny(req, res, 409);
     const code = issueCode('pair', DATA);
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
     res.end(JSON.stringify({ code: `${code.slice(0, 4)}-${code.slice(4)}`, link: `${pub.origin}/#code=${code}`, address: pub.origin, expiresIn: CODES.pair.lifeMs / 1000 }));
     return;
   }
-  // The page saves the public address. 400: not an https address. 409: AGENT_OFFICE_PUBLIC_URL sets it instead.
+  // The page saves the public address. 400: not an https address, or one this computer answers to itself (with a
+  // message for the page). 409: AGENT_OFFICE_PUBLIC_URL sets it instead.
   if (req.method === 'PUT' && url.pathname === '/api/public-url') {
     if (process.env.AGENT_OFFICE_PUBLIC_URL) return deny(req, res, 409);
     let text; try { text = JSON.parse(await readBody(req))?.url; } catch {}
+    if (localHost(parsePublicUrl(text)?.host)) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ message: PUBLIC_IS_LOCAL })); return;
+    }
     const saved = savePublicUrl(text, DATA);
     if (!saved) { res.writeHead(400); res.end(); return; }
     res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ address: saved.origin })); return;
@@ -307,7 +317,7 @@ server.listen(PORT, HOST, () => {
   console.log(`Agent Office is running at ${here}`);
   // The key rides in the fragment, which never reaches a server or a log; the page keeps it and drops it from the address.
   console.log(`Open it with its key (keep this link to yourself): ${here}/#k=${CREDS.ui}`);
-  const pub = publicUrl(DATA);
+  const pub = publicAddress();
   if (pub) console.log(`Also open through your tunnel at ${pub.origin}`);
   console.log('Waiting for Claude Code sessions (desktop app or terminal)…');
   const old = outdatedPlugin();

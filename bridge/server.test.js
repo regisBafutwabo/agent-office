@@ -293,7 +293,16 @@ test('this Mac saves the public address and makes pairing codes; a device that c
     assert.equal((await save('https://office.example.com', {})).status, 401, 'the page key is needed');
     for (const bad of ['http://office.example.com', 'office.example.com', 'https://office.example.com/office', ''])
       assert.equal((await save(bad)).status, 400, bad);
+    for (const mine of [`https://127.0.0.1:${port}`, `https://localhost:${port}`]) {   // this computer's own address: a visitor would pass for you
+      const r = await save(mine);
+      assert.equal(r.status, 400, mine);
+      assert.match(r.json().message, /^That is an address of this computer, not of your tunnel\./);
+    }
     assert.ok(!fs.existsSync(file));
+    fs.writeFileSync(file, `https://127.0.0.1:${port}\n`);                           // or set by hand: ignored all the same
+    assert.equal((await pair()).status, 409);
+    assert.equal((await request('GET', '/api/state', { headers: page({ ...TUNNEL, origin: `https://127.0.0.1:${port}` }) })).status, 403);
+    fs.rmSync(file);
     const saved = await save('https://Office.Example.com/');
     assert.equal(saved.status, 200);
     assert.deepEqual(saved.json(), { address: 'https://office.example.com' });

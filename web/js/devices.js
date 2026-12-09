@@ -54,10 +54,12 @@ $('#pair-ask').onsubmit = async e => {
   e.preventDefault();
   let r = null; try { r = await officeAuth.fetch('/api/public-url', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: $('#pair-address').value }) }); } catch (_) {}
   if (r && r.ok) { newPairCode(); return; }
+  // The office says why when it refuses an address for more than its form, such as one of this computer's own.
+  const said = r && r.status === 400 ? (await r.json().catch(() => ({}))).message : '';
   const err = $('#pair-address-error'); err.hidden = false;
-  err.textContent = r && r.status === 400 ? 'Type the whole address, starting with https://, such as https://office.example.com.'
+  err.textContent = said || (r && r.status === 400 ? 'Type the whole address, starting with https://, such as https://office.example.com.'
     : r && r.status === 409 ? 'The office server sets this address when it starts (AGENT_OFFICE_PUBLIC_URL). Change it there.'
-    : 'Couldn’t save the address. Check that the office server is running, then try again.';
+    : 'Couldn’t save the address. Check that the office server is running, then try again.');
 };
 $('#pair-copy').onclick = () => navigator.clipboard.writeText($('#pair-link').textContent)
   .then(() => { $('#pair-copy').textContent = 'Copied'; }, () => getSelection().selectAllChildren($('#pair-link')));

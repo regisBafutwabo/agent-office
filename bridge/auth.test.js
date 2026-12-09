@@ -75,6 +75,27 @@ test('the public address is an https origin, read from the environment first, th
   }
 });
 
+test('a public address this computer already answers to is ignored, so a visitor through the tunnel never passes for you', { skip: process.platform === 'win32' }, () => {
+  const dir = tmp(), was = process.env.AGENT_OFFICE_PUBLIC_URL, local = h => hostOk(h, 4747, ['my-mac.local']);
+  try {
+    delete process.env.AGENT_OFFICE_PUBLIC_URL;
+    for (const t of ['https://localhost:4747', 'https://127.0.0.1:4747', 'https://192.168.1.20:4747', 'https://My-Mac.local:4747']) {
+      fs.writeFileSync(path.join(dir, 'public-url'), `${t}\n`);
+      assert.equal(publicUrl(dir, local), null, t);
+      assert.ok(publicUrl(dir), `${t} is a valid address otherwise`);
+    }
+    for (const t of ['https://office.example.com', 'https://localhost', 'https://my-mac.local:8443']) {
+      fs.writeFileSync(path.join(dir, 'public-url'), `${t}\n`);
+      assert.deepEqual(publicUrl(dir, local), parsePublicUrl(t), `${t}: not this computer's address on the office's port`);
+    }
+    process.env.AGENT_OFFICE_PUBLIC_URL = 'https://127.0.0.1:4747';
+    assert.equal(publicUrl(dir, local), null, 'from the environment too');
+  } finally {
+    if (was === undefined) delete process.env.AGENT_OFFICE_PUBLIC_URL; else process.env.AGENT_OFFICE_PUBLIC_URL = was;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('through the tunnel, Host must be the public address and Origin, if sent, that same https origin', () => {
   const url = parsePublicUrl('https://office.example.com');
   for (const [host, origin] of [['office.example.com', undefined], ['Office.Example.com', 'https://office.example.com'], ['office.example.com', 'HTTPS://OFFICE.EXAMPLE.COM']])

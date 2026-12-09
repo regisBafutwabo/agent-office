@@ -195,19 +195,26 @@ pub fn parse_public_url(text: &str) -> Option<PublicUrl> {
     Some(PublicUrl { origin: format!("https://{host}"), host })
 }
 
-pub fn public_url(dir: &Path) -> Option<PublicUrl> {
+/// `local(host)` says whether the office already answers that Host as this computer (host_ok). Such an address is
+/// ignored: a visitor through the tunnel would pass for you, and reach what only this computer may.
+pub fn public_url(dir: &Path, local: impl Fn(&str) -> bool) -> Option<PublicUrl> {
     static IGNORED: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
     let raw = std::env::var("AGENT_OFFICE_PUBLIC_URL").ok().filter(|v| !v.is_empty())
         .or_else(|| std::fs::read_to_string(dir.join(PUBLIC_URL_FILE)).ok()).unwrap_or_default();
     let url = parse_public_url(&raw);
-    if url.is_none() && !raw.trim().is_empty() {
+    let mine = url.as_ref().is_some_and(|u| local(&u.host));
+    if (url.is_none() || mine) && !raw.trim().is_empty() {
         let mut ignored = IGNORED.lock().unwrap();
         if *ignored != raw { // said once, not on every request
-            eprintln!("Ignored the public address \"{}\": it must look like https://office.example.com. The office's key must not cross the internet unencrypted.", raw.trim());
+            if mine {
+                eprintln!("Ignored the public address \"{}\": the office already answers it as this computer, so a visitor through the tunnel would pass for you. Use the address of your tunnel, such as https://office.example.com.", raw.trim());
+            } else {
+                eprintln!("Ignored the public address \"{}\": it must look like https://office.example.com. The office's key must not cross the internet unencrypted.", raw.trim());
+            }
             *ignored = raw;
         }
     }
-    url
+    url.filter(|_| !mine)
 }
 
 pub fn save_public_url(dir: &Path, text: &str) -> std::io::Result<Option<PublicUrl>> {
@@ -436,6 +443,26 @@ mod tests {
         assert_eq!(std::fs::read_to_string(dir.join("public-url")).unwrap(), "https://office.example.com\n");
         assert_eq!(std::fs::metadata(dir.join("public-url")).unwrap().permissions().mode() & 0o777, 0o600);
         assert_eq!(parse_public_url(&std::fs::read_to_string(dir.join("public-url")).unwrap()), Some(office));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_public_address_this_computer_already_answers_to_is_ignored() {
+        // Not through AGENT_OFFICE_PUBLIC_URL: tests share this process's environment, and the bridge's test covers it.
+        if std::env::var_os("AGENT_OFFICE_PUBLIC_URL").is_some() { return; }
+        let dir = std::env::temp_dir().join(format!("office-public-mine-{}-{}", std::process::id(), random_hex()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let extra = vec!["my-mac.local".to_string()];
+        let local = |h: &str| host_ok(Some(h), 4747, &extra);
+        for t in ["https://localhost:4747", "https://127.0.0.1:4747", "https://192.168.1.20:4747", "https://My-Mac.local:4747"] {
+            std::fs::write(dir.join("public-url"), format!("{t}\n")).unwrap();
+            assert_eq!(public_url(&dir, local), None, "{t}");
+            assert!(public_url(&dir, |_| false).is_some(), "{t} is a valid address otherwise");
+        }
+        for t in ["https://office.example.com", "https://localhost", "https://my-mac.local:8443"] {
+            std::fs::write(dir.join("public-url"), format!("{t}\n")).unwrap();
+            assert_eq!(public_url(&dir, local), parse_public_url(t), "{t}: not this computer's address on the office's port");
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

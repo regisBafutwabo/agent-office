@@ -79,6 +79,23 @@ struct Shared {
 }
 type AppState = Arc<Shared>;
 
+impl Shared {
+    /// Whether the office answers this Host as this computer (auth::host_ok).
+    fn local_host(&self, host: &str) -> bool {
+        auth::host_ok(Some(host), self.port, &self.extra_hosts)
+    }
+    /// The public address, unless it is one this computer answers to (auth::public_url). Read again each time, so
+    /// setting it from the page works at once.
+    fn public_url(&self) -> Option<auth::PublicUrl> {
+        auth::public_url(&self.creds.dir, |h| self.local_host(h))
+    }
+}
+
+/// Host names besides localhost and IP addresses that may address this office.
+fn allowed_hosts() -> Vec<String> {
+    std::env::var("AGENT_OFFICE_ALLOWED_HOSTS").unwrap_or_default().split(',').map(|h| h.trim().to_ascii_lowercase()).filter(|h| !h.is_empty()).collect()
+}
+
 fn broadcast(st: &Shared, msg: Value) {
     let _ = st.tx.send(msg.to_string());
 }
@@ -94,7 +111,7 @@ pub fn router(port: u16, creds: Credentials, on_change: OnChange) -> Router {
         seq: AtomicU64::new(0),
         creds,
         port,
-        extra_hosts: std::env::var("AGENT_OFFICE_ALLOWED_HOSTS").unwrap_or_default().split(',').map(|h| h.trim().to_ascii_lowercase()).filter(|h| !h.is_empty()).collect(),
+        extra_hosts: allowed_hosts(),
         music: Mutex::new(Value::Null),
         music_listeners: AtomicUsize::new(0),
         outdated: Mutex::new(Vec::new()),
@@ -157,7 +174,8 @@ async fn save_face(Path((session, mood)): Path<(String, String)>, body: Bytes) -
 /// Serve on 127.0.0.1 (and ::1, so http://localhost works everywhere). If the port is taken by another
 /// office (say `npm start`), the window uses that one meanwhile and this server takes over once it stops.
 pub async fn run(port: u16, creds: Credentials, on_change: OnChange) {
-    let public = auth::public_url(&creds.dir);
+    let extra = allowed_hosts();
+    let public = auth::public_url(&creds.dir, |h| auth::host_ok(Some(h), port, &extra));
     let app = router(port, creds, on_change);
     let mut waiting = false;
     let listener = loop {
@@ -278,18 +296,21 @@ fn key_for(path: &str) -> Key {
 
 /// Every request must name this office in Host (a rebound web domain can't), come from this office if a browser
 /// sent it (Origin), and carry the key its path needs. Responses are never sniffed into another type.
-/// A request through a tunnel names the office's public address instead (auth::public_url, read each time so setting
-/// it from the page works at once).
+/// A request through a tunnel names the office's public address instead, and must have reached Cloudflare over https.
+/// The public address is checked first, so it never passes for this computer.
 async fn guard(State(st): State<AppState>, req: Request, next: Next) -> Response {
     let h = req.headers();
     let get = |name: header::HeaderName| h.get(name).and_then(|v| v.to_str().ok());
     let host = get(header::HOST);
     // An Origin that isn't text counts as foreign, not as missing.
     let origin = h.get(header::ORIGIN).map(|v| v.to_str().unwrap_or("\0"));
-    let local = auth::host_ok(host, st.port, &st.extra_hosts) && auth::origin_ok(origin, host);
-    let public = !local && auth::public_ok(host, origin, auth::public_url(&st.creds.dir).as_ref())
-        && auth::visitor_https(get(header::HeaderName::from_static("x-forwarded-proto")), get(header::HeaderName::from_static("cf-visitor")));
-    if !local && !public {
+    let public = auth::public_ok(host, origin, st.public_url().as_ref());
+    let reached = if public {
+        auth::visitor_https(get(header::HeaderName::from_static("x-forwarded-proto")), get(header::HeaderName::from_static("cf-visitor")))
+    } else {
+        host.is_some_and(|h| st.local_host(h)) && auth::origin_ok(origin, host)
+    };
+    if !reached {
         return StatusCode::FORBIDDEN.into_response();
     }
     if public && matches!(key_for(req.uri().path()), Key::Hook | Key::LocalPage) {
@@ -364,7 +385,7 @@ async fn login(State(st): State<AppState>, body: Bytes) -> Response {
 /// "Connect a device": a pairing code (auth::CodeKind::Pair) and the link that carries it to the public address.
 /// 409: none set yet. bridge/server.js answers the same.
 async fn pair(State(st): State<AppState>) -> Response {
-    let Some(url) = auth::public_url(&st.creds.dir) else { return StatusCode::CONFLICT.into_response() };
+    let Some(url) = st.public_url() else { return StatusCode::CONFLICT.into_response() };
     match auth::issue(&st.creds.dir, auth::CodeKind::Pair) {
         Ok(code) => ([(header::CACHE_CONTROL, "no-store")], Json(json!({
             "code": format!("{}-{}", &code[..4], &code[4..]), "link": format!("{}/#code={code}", url.origin),
@@ -374,12 +395,17 @@ async fn pair(State(st): State<AppState>) -> Response {
     }
 }
 
-/// The page saves the public address. 400: not an https address. 409: AGENT_OFFICE_PUBLIC_URL sets it instead.
+/// The page saves the public address. 400: not an https address, or one this computer answers to itself (with a
+/// message for the page). 409: AGENT_OFFICE_PUBLIC_URL sets it instead. bridge/server.js answers the same.
 async fn set_public_url(State(st): State<AppState>, body: Bytes) -> Response {
     if std::env::var_os("AGENT_OFFICE_PUBLIC_URL").is_some_and(|v| !v.is_empty()) {
         return StatusCode::CONFLICT.into_response();
     }
     let text = serde_json::from_slice::<Value>(&body).ok().and_then(|v| v["url"].as_str().map(String::from)).unwrap_or_default();
+    if auth::parse_public_url(&text).is_some_and(|u| st.local_host(&u.host)) {
+        let message = "That is an address of this computer, not of your tunnel. Type the address that Cloudflare gives the office, such as https://office.example.com.";
+        return (StatusCode::BAD_REQUEST, Json(json!({ "message": message }))).into_response();
+    }
     match auth::save_public_url(&st.creds.dir, &text) {
         Ok(Some(url)) => Json(json!({ "address": url.origin })).into_response(),
         Ok(None) => StatusCode::BAD_REQUEST.into_response(),
@@ -1110,7 +1136,17 @@ mod tests {
             for bad in ["http://office.example.com", "office.example.com", "https://office.example.com/office", ""] {
                 assert_eq!(save(bad, with_key), 400, "{bad}");
             }
+            for mine in [format!("https://127.0.0.1:{port}"), format!("https://localhost:{port}")] { // this computer's own address: a visitor would pass for you
+                let (status, _, body) = request(port, "PUT", "/api/public-url", &[("Authorization", &key), ("Content-Type", "application/json")], json!({ "url": mine }).to_string().as_bytes());
+                assert_eq!(status, 400, "{mine}");
+                assert!(serde_json::from_str::<Value>(&body).unwrap()["message"].as_str().unwrap().starts_with("That is an address of this computer, not of your tunnel."), "{body}");
+            }
             assert!(!dir.join("public-url").exists());
+            std::fs::write(dir.join("public-url"), format!("https://127.0.0.1:{port}\n")).unwrap(); // or set by hand: ignored all the same
+            assert_eq!(pair(&[]).0, 409);
+            let origin = format!("https://127.0.0.1:{port}");
+            assert_eq!(request(port, "GET", "/api/state", &[&[("Authorization", key.as_str()), ("Origin", origin.as_str())], &TUNNEL[..]].concat(), b"").0, 403);
+            std::fs::remove_file(dir.join("public-url")).unwrap();
             let (status, _, body) = request(port, "PUT", "/api/public-url", &[("Authorization", &key), ("Content-Type", "application/json")], br#"{"url":"https://Office.Example.com/"}"#);
             assert_eq!((status, serde_json::from_str::<Value>(&body).unwrap()), (200, json!({ "address": "https://office.example.com" })));
             #[cfg(unix)]

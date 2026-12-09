@@ -136,16 +136,19 @@ export function parsePublicUrl(text) {
   const host = m[1].toLowerCase() + (port === 443 ? '' : `:${port}`);
   return { origin: `https://${host}`, host };
 }
+// `local(host)` says whether the office already answers that Host as this computer (hostOk). Such an address is
+// ignored: a visitor through the tunnel would pass for you, and reach what only this computer may.
 let ignoredPublicUrl = '';
-export function publicUrl(dir = dataDir()) {
+export function publicUrl(dir = dataDir(), local = () => false) {
   let raw = process.env.AGENT_OFFICE_PUBLIC_URL || '';
   if (!raw) try { raw = fs.readFileSync(path.join(dir, PUBLIC_URL_FILE), 'utf8'); } catch {}
-  const url = parsePublicUrl(raw);
-  if (!url && raw.trim() && raw !== ignoredPublicUrl) {                // said once, not on every request
+  const url = parsePublicUrl(raw), mine = !!url && local(url.host);
+  if ((!url || mine) && raw.trim() && raw !== ignoredPublicUrl) {      // said once, not on every request
     ignoredPublicUrl = raw;
-    console.error(`[office] Ignored the public address "${raw.trim()}": it must look like https://office.example.com. The office's key must not cross the internet unencrypted.`);
+    console.error(mine ? `[office] Ignored the public address "${raw.trim()}": the office already answers it as this computer, so a visitor through the tunnel would pass for you. Use the address of your tunnel, such as https://office.example.com.`
+      : `[office] Ignored the public address "${raw.trim()}": it must look like https://office.example.com. The office's key must not cross the internet unencrypted.`);
   }
-  return url;
+  return mine ? null : url;
 }
 export function savePublicUrl(text, dir = dataDir()) {
   const url = parsePublicUrl(text), file = path.join(dir, PUBLIC_URL_FILE);
