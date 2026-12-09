@@ -72,7 +72,7 @@ When a newer version of the app carries a newer plugin, the app updates the plug
    npm start
    ```
 
-   Then open the link it prints (`http://localhost:4747/#k=…`). The link carries the office's key, so keep it to yourself; your browser remembers the key after the first visit. The office runs as long as that terminal is open.
+   Then open the link that it shows (`http://localhost:4747/#code=…`). The link works one time, for one minute, and only on this computer. Your browser keeps the office's key after the first visit. For a new link, press Enter in the terminal. The office runs as long as that terminal is open.
 
    **Or build the Mac app:**
 

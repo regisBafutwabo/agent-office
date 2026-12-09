@@ -329,8 +329,16 @@ server.on('error', err => {
 server.listen(PORT, HOST, () => {
   const here = `http://${HOST === '0.0.0.0' || HOST === '::' ? 'localhost' : HOST.includes(':') ? `[${HOST}]` : HOST}:${PORT}`;
   console.log(`Agent Office is running at ${here}`);
-  // The key rides in the fragment, which never reaches a server or a log; the page keeps it and drops it from the address.
-  console.log(`Open it with its key (keep this link to yourself): ${here}/#k=${CREDS.ui}`);
+  // A link with a one-time code (auth.js), like the desktop app's "Open in browser": it works once, within a minute,
+  // and only on this computer, so this terminal's scrollback or a screenshot of it can't let anyone in later. The key
+  // itself is never printed. The code rides in the fragment, which never reaches a server; the page trades it for the
+  // key, keeps that, and drops the code from the address.
+  const link = () => { try { return `${here}/#code=${issueCode('login', DATA)}`; } catch (err) { return `(no link: ${err.message})`; } };
+  console.log(`Open the office with this link. It works once, within a minute: ${link()}`);
+  if (process.stdin.isTTY) {
+    console.log('For a new link, press Enter here.');
+    process.stdin.on('data', () => console.log(`Open the office with this link. It works once, within a minute: ${link()}`));
+  }
   const pub = publicAddress();
   if (pub) console.log(`Also open through your tunnel at ${pub.origin}`);
   console.log('Waiting for Claude Code sessions (desktop app or terminal)…');

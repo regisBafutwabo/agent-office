@@ -14,7 +14,7 @@ import WebSocket from 'ws';
 import { issueCode, codeFile } from './auth.js';
 
 const SERVER = fileURLToPath(new URL('./server.js', import.meta.url));
-let root, data, port, child, ui, hook, repo, outside;
+let root, data, port, child, ui, hook, repo, outside, started;
 
 const freePort = () => new Promise(resolve => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); }); });
 function request(method, url, { headers = {}, body } = {}) {
@@ -72,13 +72,26 @@ before(async () => {
   const home = path.join(root, 'home'); fs.mkdirSync(home);
   child = spawn(process.execPath, [SERVER], { env: { ...process.env, HOME: home, AGENT_OFFICE_DATA: data, AGENT_OFFICE_PACKS: path.join(root, 'packs'), AGENT_OFFICE_PORT: String(port), AGENT_OFFICE_HOST: '127.0.0.1' }, stdio: ['ignore', 'pipe', 'pipe'] });
   let out = ''; child.stdout.on('data', d => { out += d; }); child.stderr.on('data', d => { out += d; });
-  for (let i = 0; i < 100 && !/#k=/.test(out); i++) await new Promise(r => setTimeout(r, 50));
+  for (let i = 0; i < 100 && !/Waiting for/.test(out); i++) await new Promise(r => setTimeout(r, 50));
   ui = fs.readFileSync(path.join(data, 'ui-token'), 'utf8').trim();
   hook = fs.readFileSync(path.join(data, 'hook-token'), 'utf8').trim().split(': ')[1];
-  assert.ok(out.includes(`#k=${ui}`), out);
+  started = out;
   assert.equal((await sendHook({ hook_event_name: 'SessionStart', session_id: 'sec-test', cwd: repo })).status, 204);
 });
 after(() => { child?.kill(); fs.rmSync(root, { recursive: true, force: true }); });
+
+test('the office prints a one-time link, never its key: it works once, on this computer only', async () => {
+  assert.ok(!started.includes(ui) && !started.includes(hook), started);
+  const code = new RegExp(`http://127\\.0\\.0\\.1:${port}/#code=([0-9a-f]{64})`).exec(started)?.[1];
+  assert.ok(code, started);
+  const login = h => request('POST', '/api/login', { headers: { 'content-type': 'application/json', ...h }, body: JSON.stringify({ code }) });
+  const file = path.join(data, 'public-url');
+  fs.writeFileSync(file, 'https://office.example.com\n');
+  try { assert.equal((await login({ ...TUNNEL, host: 'office.example.com' })).status, 401, 'not through the tunnel'); } finally { fs.rmSync(file, { force: true }); }
+  const r = await login({});
+  assert.equal(r.status, 200); assert.equal(r.json().token, ui);
+  assert.equal((await login({})).status, 401, 'once');
+});
 
 test('reading the office needs the page key; the hook key and no key are refused', async () => {
   assert.equal((await request('GET', '/api/state')).status, 401);

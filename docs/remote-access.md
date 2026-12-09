@@ -177,7 +177,7 @@ The device keeps the office key in its browser. The next time, go to the public 
 
 - **To close the public address:** delete the file `public-url` from the data folder. If you set `AGENT_OFFICE_PUBLIC_URL`, remove it and start the office again. The office then refuses all requests through the tunnel. In a second, it also closes the connections that devices opened through the tunnel.
 - **To stop the tunnel:** stop `cloudflared`. To remove the service, run `cloudflared service uninstall`.
-- **To sign out all devices:** quit the office. Delete the file `ui-token` from the data folder. Start the office again. This also signs out the browsers on your computer. Open the office again from the app menu, or with the link that `npm start` shows.
+- **To sign out all devices:** quit the office. Delete the file `ui-token` from the data folder. Start the office again. This also signs out the browsers on your computer. Open the office again from the app menu. If you use `npm start`, press Enter in its terminal and open the new link.
 
 The data folder is `~/Library/Application Support/Agent Office` on a Mac, and `~/.config/agent-office` on Linux.
 

@@ -30,5 +30,5 @@ function explainLocked() {
   if (live.lockedSaid) return; live.lockedSaid = true;
   officeAuth.fetch('/api/auth').then(r => { if (r.status !== 401) return;
     if (!LOCAL_PAGE) askForCode();
-    else toast('This office needs its key. Open it from the Agent Office menu (Open in browser), or with the link the office server printed. Showing the demo meanwhile.'); }).catch(() => {});
+    else toast('This office needs its key. Open it from the Agent Office menu (Open in browser), or press Enter in the terminal where the office runs and open the new link. Showing the demo meanwhile.'); }).catch(() => {});
 }
