@@ -3,10 +3,11 @@ import { test, expect, open } from './office.mjs';
 const cwd = '/tmp/e2e-hear';
 const edit = (office, file, id = 'h1') => office.hook({ hook_event_name: 'PreToolUse', session_id: id, cwd, tool_name: 'Edit', tool_input: { file_path: `${cwd}/${file}`, old_string: 'a', new_string: 'b' } });
 
-// Notes every sound the office plays (each cue in foley.js, with its options and the bus it goes to), every Web Audio
-// source it starts, every linear fade, and every connection between audio nodes. keepLive(node) lets a test read the
-// node's levels as they are now: Chromium updates an AudioParam's value only while a sound flows through its node, so
-// between two sounds it reads what the level was at the last one. A silent source keeps one flowing.
+// Notes every sound the office plays (each cue in foley.js, with its options, the bus it goes to and how soon it's
+// due), every Web Audio source it starts, every linear fade (with the audio time it was set at), and every connection
+// between audio nodes. keepLive(node) lets a test read the node's levels as they are now: Chromium updates an
+// AudioParam's value only while a sound flows through its node, so between two sounds it reads what the level was at
+// the last one. A silent source keeps one flowing.
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
     window.started = 0;
@@ -15,10 +16,10 @@ test.beforeEach(async ({ page }) => {
     for (const N of [AudioBufferSourceNode, OscillatorNode]) { const start = N.prototype.start; N.prototype.start = function (...a) { started++; return start.apply(this, a); }; }
     window.keepLive = node => { if (node.live) return; const p = node.live = actx.createConstantSource(); p.offset.value = 0; p.connect(node); p.start(); };
     window.ramps = []; const ramp = AudioParam.prototype.linearRampToValueAtTime;
-    AudioParam.prototype.linearRampToValueAtTime = function (v, t) { ramps.push({ param: this, v, t }); return ramp.call(this, v, t); };
+    AudioParam.prototype.linearRampToValueAtTime = function (v, t) { ramps.push({ param: this, v, t, at: actx?.currentTime }); return ramp.call(this, v, t); };
     addEventListener('DOMContentLoaded', () => {
       window.heard = [];
-      for (const [k, f] of Object.entries(FOLEY)) if (typeof f === 'function' && k !== 'typingSchedule') FOLEY[k] = (ctx, dest, t, o) => { heard.push({ cue: k, dest, ...o, rng: undefined }); return f(ctx, dest, t, o); };
+      for (const [k, f] of Object.entries(FOLEY)) if (typeof f === 'function' && k !== 'typingSchedule') FOLEY[k] = (ctx, dest, t, o) => { heard.push({ cue: k, dest, in: t - ctx.currentTime, ...o, rng: undefined }); return f(ctx, dest, t, o); };
     });
   });
 });
@@ -156,7 +157,7 @@ test('the games are heard: the hoop machine shot by shot, and the arcade with it
   // Walking off, the tune fades out over 0.8 s and stops.
   const fade = await page.evaluate(async () => { const a = agents.find(x => x.kind === 'main'), v = listening[0].tune.v.gain;
     place(a, a.home, true); ramps.length = 0; await agentOffice.advance(.05);
-    const r = ramps.find(r => r.param === v && r.v === 0); return { tune: listening[0].tune, in: r && r.t - actx.currentTime }; });
+    const r = ramps.find(r => r.param === v && r.v === 0); return { tune: listening[0].tune, in: r && r.t - r.at }; });
   expect(fade.tune).toBeNull();
   expect(fade.in).toBeCloseTo(.8, 1);
   expect(count(await inRealTime(800), 'chiptune')).toBe(0);
@@ -232,29 +233,33 @@ test('“Hear the selected agent at work” turns the sounds off on its own, and
   expect((await listen(page, 2)).cues).toEqual([]);
 });
 
-// Rendered offline, the way hear.js mixes them with the camera close. Each must be heard, end soon, and stay under the chime.
+// Rendered offline, the way hear.js mixes them with the camera close. Each must be heard, end when it should, and stay under the chime.
 test('every sound is short, can be heard, and is quieter than the chime', async ({ page, office }) => {
   await open(page, office);
   const levels = await page.evaluate(async () => {
     const RATE = 48000, cues = { keyStroke: [{ kind: 'key' }, { kind: 'space' }, { kind: 'enter' }, { kind: 'backspace' }],
       footstep: [{ pace: 'walk', surface: 'wood' }, { pace: 'run', surface: 'wood' }, { pace: 'walk', surface: 'carpet' }],
       skid: [{}], pageTurn: [{}], cupSetDown: [{}], ballRelease: [{}], hoopShot: [{ result: 'swish' }, { result: 'rim' }, { result: 'board' }],
-      chuteBounce: [{}], scoreBleep: [{}], arcadeButton: [{}], chiptune: [{ step: 0 }, { step: 1 }], coinBlip: [{}] };
+      chuteBounce: [{}], scoreBleep: [{}], arcadeButton: [{}], chiptune: [{ step: 0 }, { step: 1 }], coinBlip: [{}],
+      doorOpen: [{}], doorClose: [{}], coffeeMachine: [{}], cupPickUp: [{}],
+      cushionSit: [{ seat: 'sofa' }, { seat: 'beanbag' }, { seat: 'pouf' }, { seat: 'armchair' }],
+      cushionRise: [{ seat: 'sofa' }, { seat: 'beanbag' }, { seat: 'pouf' }, { seat: 'armchair' }] };
+    const lasts = { coffeeMachine: 4.8 };                          // the machine runs while the cup fills; the rest are short
     const loudest = (d, from = 0, to = d.length) => { let m = 0; for (let i = from; i + 2400 <= to; i += 600) { let e = 0; for (let j = i; j < i + 2400; j++) e += d[j] * d[j]; m = Math.max(m, Math.sqrt(e / 2400)); } return m; };
-    const render = async play => { const ctx = new OfflineAudioContext(1, 2 * RATE, RATE); play(ctx); return (await ctx.startRendering()).getChannelData(0); };
+    const render = async play => { const ctx = new OfflineAudioContext(1, 6 * RATE, RATE); play(ctx); return (await ctx.startRendering()).getChannelData(0); };
     const chime = loudest(await render(ctx => { const o = ctx.createOscillator(), v = ctx.createGain(); o.frequency.value = 309;
       v.gain.setValueAtTime(0, .1); v.gain.linearRampToValueAtTime(.2, .115); v.gain.exponentialRampToValueAtTime(.001, 1.25); o.connect(v).connect(ctx.destination); o.start(.1); o.stop(1.3); }));
     const out = [];
     for (const [cue, variants] of Object.entries(cues)) for (const o of variants) {
       const d = await render(ctx => { const bus = ctx.createGain(); bus.gain.value = HEAR_GAIN; bus.connect(ctx.destination); FOLEY[cue](ctx, bus, .1, { gain: 1, ...o }); });
-      out.push({ cue: `${cue} ${JSON.stringify(o)}`, under: 20 * Math.log10(chime / loudest(d)), after: loudest(d, RATE) });
+      out.push({ cue: `${cue} ${JSON.stringify(o)}`, under: 20 * Math.log10(chime / loudest(d)), after: loudest(d, RATE * (.2 + (lasts[cue] ?? .8))), lasts: lasts[cue] ?? .8 });
     }
     return out;
   });
   for (const l of levels) {
     expect(l.under, `${l.cue}: dB under the chime`).toBeGreaterThan(6);
     expect(l.under, `${l.cue}: dB under the chime`).toBeLessThan(40);
-    expect(l.after, `${l.cue}: still sounding after 0.9 s`).toBeLessThan(1e-4);
+    expect(l.after, `${l.cue}: still sounding ${l.lasts + .1} s after it began`).toBeLessThan(1e-4);
   }
 });
 
@@ -277,7 +282,7 @@ test('the speaker button fades out every sound, chimes too, and stays muted afte
   await mute.click();
   await expect(mute).toHaveAttribute('aria-pressed', 'true');
   await expect(mute).toHaveAttribute('title', /Turn sounds back on/);
-  const fade = await page.evaluate(() => { const r = ramps.find(r => r.param === soundOut.gain); return r && { v: r.v, in: r.t - actx.currentTime }; });
+  const fade = await page.evaluate(() => { const r = ramps.find(r => r.param === soundOut.gain); return r && { v: r.v, in: r.t - r.at }; });
   expect(fade.v).toBe(0);
   expect(fade.in).toBeCloseTo(.15, 1);                              // a short fade, not a cut
   await chimes();
@@ -342,7 +347,7 @@ test('Customize plays each sound to try, one at a time, and the speaker button m
     const got = await page.evaluate(() => ({
       cues: heard.map(h => [h.cue, h.pace, h.surface, h.result].filter(Boolean).join(' ')), onItsBus: heard.every(h => h.dest === soundTrial),
       level: soundTrial.gain.value, focused: HEAR_GAIN, sources: started - before.started,
-      fade: before.bus && ramps.filter(r => r.param === before.bus.gain && r.v === 0).map(r => r.t - actx.currentTime)[0] }));
+      fade: before.bus && ramps.filter(r => r.param === before.bus.gain && r.v === 0).map(r => r.t - r.at)[0] }));
     check(tally(got.cues));
     expect(got.onItsBus, `${name}: on its own bus`).toBe(true);
     expect(got.level, `${name}: as loud as a selected agent, or a chime`).toBeCloseTo(name === 'Chime' ? 1 : got.focused, 5);
@@ -357,4 +362,134 @@ test('Customize plays each sound to try, one at a time, and the speaker button m
   await sounds.getByRole('button', { name: 'Typing', exact: true }).click();
   expect(await page.evaluate(() => wires.some(([from, to]) => from === soundTrial && to === hearMaster) && wires.some(([from, to]) => from === hearMaster && to === soundOut))).toBe(true);
   await expect.poll(() => speakers(page)).toEqual({ onlyThroughMute: true, level: 0 });
+});
+
+// The lift doors' cues as they're called: where the doors are (0 shut, 1 open), how loud and how open the filter of what
+// they play through is, how soon they're due, and whether that goes on through the listened agent's own bus.
+const watchDoors = page => page.evaluate(() => {
+  window.doors = [];
+  for (const k of ['doorOpen', 'doorClose']) {
+    const f = FOLEY[k];
+    FOLEY[k] = (ctx, dest, t, o) => { const lp = wires.findLast(([from]) => from === dest)?.[1], bus = listening.find(s => s.a.kind === 'main');
+      doors.push({ cue: k, lift: lift.open, gain: dest.gain.value, hz: lp?.frequency.value, in: t - ctx.currentTime, throughBus: wires.some(([from, to]) => from === lp && to === bus?.near), dest });
+      return f(ctx, dest, t, o); };
+  }
+});
+// Where a bus's fade has got to on the audio clock, which the doors copy. Tests run the office faster than that clock,
+// so wait for a fade to finish there before an agent reaches the doors.
+const settled = (page, gain) => expect.poll(() => page.evaluate(() => hearLevel(listening[0], actx.currentTime).gain)).toBeCloseTo(gain, 2);
+// Runs the office until `done` (an expression of the agent `a`) is true, and says whether it got there.
+const until = (page, done) => page.evaluate(async done => { const a = agents.find(x => x.kind === 'main'), ok = new Function('a', 'return ' + done);
+  for (let i = 0; i < 600 && !ok(a); i++) await agentOffice.advance(.1); return ok(a); }, done);
+const goTo = (page, where) => page.evaluate(where => { const a = agents.find(x => x.kind === 'main'); heard.length = 0;
+  place(a, where === 'home' ? a.home : where === 'lift' ? DOOR : freeSpots([where], a.floor)[0], true); }, where);
+
+test('the lift doors are heard opening and shutting as the agent you follow leaves through them, in time with them', async ({ page, office }) => {
+  await onABreak(page, office);
+  await selectWithAClick(page);
+  await settled(page, 1);
+  await watchDoors(page);
+  await office.hook({ hook_event_name: 'SessionEnd', session_id: 'h1', cwd });
+  expect(await until(page, '!agents.includes(a)')).toBe(true);
+  await page.evaluate(() => agentOffice.advance(.5));
+  const d = await page.evaluate(() => doors.map(({ dest, ...x }) => ({ ...x, fades: ramps.some(r => r.param === dest.gain) })));
+  expect(d.map(x => x.cue)).toEqual(['doorOpen', 'doorClose']);
+  expect(d[0].lift, 'opens as the doors start to move').toBeLessThan(.05);
+  expect(d[1].lift, 'shuts as they start back').toBeGreaterThan(.95);
+  for (const x of d) {
+    expect(x).toMatchObject({ gain: expect.closeTo(1, 2), hz: expect.closeTo(16000, -2), in: expect.closeTo(.05, 2), throughBus: true });
+    expect(x.fades, `${x.cue}: not faded out with the agent that left`).toBe(false);
+  }
+  expect(await page.evaluate(() => listening.length), 'the agent itself is no longer heard').toBe(0);
+});
+
+test('at the coffee bar the machine runs while the hands wait, then the cup comes out, and later goes down by the keys', async ({ page, office }) => {
+  await onABreak(page, office);
+  await selectWithAClick(page);
+  await goTo(page, 'coffee');
+  expect(await until(page, '!a.path.length')).toBe(true);
+  expect(await page.evaluate(() => ({ cues: heard.filter(h => !/footstep|door/.test(h.cue)).map(h => h.cue), cup: agents.find(x => x.kind === 'main').coffee.visible })))
+    .toEqual({ cues: ['coffeeMachine'], cup: false });
+  // The cup comes out as it's picked up, about 5 s later: both go by the clock on the wall, as the machine's sound does.
+  const out = await page.evaluate(async () => { const a = agents.find(x => x.kind === 'main'), t0 = performance.now(); let early = false;
+    while (performance.now() - t0 < 9000 && !heard.some(h => h.cue === 'cupPickUp')) { early ||= a.coffee.visible; await agentOffice.advance(.05); await new Promise(r => setTimeout(r, 20)); }
+    return { early, picked: heard.some(h => h.cue === 'cupPickUp'), cup: a.coffee.visible, after: (performance.now() - t0) / 1000 }; });
+  expect(out).toMatchObject({ early: false, picked: true, cup: true });
+  expect(out.after).toBeGreaterThan(3.5);
+
+  await page.evaluate(() => { agents.find(x => x.kind === 'main').arrivedAt = -1e9; });   // at the bar long enough to move on
+  await edit(office, 'cart.js');                                   // back to work: it carries the cup and puts it down to type
+  expect(await until(page, 'a.cupDown.visible')).toBe(true);
+  await page.evaluate(() => agentOffice.advance(.1));
+  const visit = await page.evaluate(() => heard.map(h => h.cue).filter(c => ['coffeeMachine', 'cupPickUp', 'cupSetDown'].includes(c)));
+  expect(visit).toEqual(['coffeeMachine', 'cupPickUp', 'cupSetDown']);
+
+  // Called away before the cup is out: the machine fades behind it, and there's no cup to pick up.
+  await page.evaluate(() => { agents.find(x => x.kind === 'main').arrivedAt = -1e9; });
+  await goTo(page, 'coffee');
+  expect(await until(page, '!a.path.length && a.brewing')).toBe(true);
+  const left = await page.evaluate(async () => { const a = agents.find(x => x.kind === 'main'), brew = listening[0].brew; ramps.length = 0;
+    place(a, a.home, true); await agentOffice.advance(.1);
+    const r = ramps.find(r => r.param === brew.gain && r.v === 0); return { cues: heard.map(h => h.cue).filter(c => !/footstep|door/.test(c)), fade: r && r.t - r.at }; });
+  expect(left.cues).toEqual(['coffeeMachine']);
+  expect(left.fade).toBeGreaterThan(.2);
+  expect(left.fade).toBeLessThanOrEqual(.31);
+});
+
+test('sitting down on a soft seat is heard as the body settles, and standing up as it goes', async ({ page, office }) => {
+  await onABreak(page, office);
+  await selectWithAClick(page);
+  const visits = [];
+  for (const seat of ['sofa', 'armchair', 'pouf', 'beanbag']) {
+    await goTo(page, seat);
+    expect(await until(page, '!a.path.length')).toBe(true);
+    await page.evaluate(() => agentOffice.advance(.3));
+    visits.push(await page.evaluate(() => heard.filter(h => h.cue.startsWith('cushion') || h.cue === 'footstep')
+      .map(h => h.cue === 'footstep' ? 'step' : [h.cue, h.seat, h.in.toFixed(2)].join(' ')).filter((c, i, all) => c !== 'step' || all[i - 1] !== 'step')));   // a run of steps as one
+  }
+  expect(visits).toEqual([
+    ['step', 'cushionSit sofa 0.15'],                              // as the body sinks into it: HEAR_LEAD and 0.1 s
+    ['cushionRise sofa 0.05', 'step', 'cushionSit armchair 0.15'], // up as it starts to walk, before the first step
+    ['cushionRise armchair 0.05', 'step', 'cushionSit pouf 0.15'],
+    ['cushionRise pouf 0.05', 'step', 'cushionSit beanbag 0.15'],
+  ]);
+  // Heard again while it sits, it doesn't sit down twice.
+  await page.getByRole('tab', { name: 'Customize' }).click();
+  await page.getByLabel('Hear the selected agent at work').uncheck();
+  await page.getByLabel('Hear the selected agent at work').check();
+  await expect.poll(() => page.evaluate(() => listening.length)).toBe(1);
+  expect((await listen(page, 1)).cues).toEqual([]);
+});
+
+test('the doors, the coffee machine and the seats are faint for the agent in the background, and silent with its sounds off', async ({ page, office }) => {
+  await onABreak(page, office);
+  const id = await selectWithAClick(page);
+  await page.getByRole('button', { name: 'Close agent details' }).click();
+  await page.evaluate(() => agentOffice.advance(.1));
+  await expect.poll(() => levels(page, id)).toMatchObject({ state: 'background', gain: expect.closeTo(.15, 2), hz: expect.closeTo(700, -1) });
+  await settled(page, .15);
+  await watchDoors(page);
+  const onItsBus = () => page.evaluate(() => heard.filter(h => !/footstep|door/.test(h.cue)).map(h => [h.cue, h.dest === listening[0].gain || h.dest === listening[0].brew]));
+  await goTo(page, 'lift');
+  expect(await until(page, '!a.path.length')).toBe(true);
+  await goTo(page, 'sofa');
+  expect(await until(page, '!a.path.length')).toBe(true);
+  await page.evaluate(() => agentOffice.advance(.3));
+  expect(await onItsBus()).toEqual([['cushionSit', true]]);
+  await goTo(page, 'coffee');
+  expect(await until(page, '!a.path.length')).toBe(true);
+  expect(await onItsBus()).toEqual([['cushionRise', true], ['coffeeMachine', true]]);
+  const background = { gain: expect.closeTo(.15, 2), hz: expect.closeTo(700, -1), throughBus: true };
+  expect(await page.evaluate(() => doors.map(({ cue, gain, hz, throughBus }) => ({ cue, gain, hz, throughBus }))))
+    .toEqual([{ cue: 'doorOpen', ...background }, { cue: 'doorClose', ...background }]);
+
+  await page.getByRole('tab', { name: 'Customize' }).click();
+  await page.getByLabel('Hear the selected agent at work').uncheck();
+  for (const to of ['lift', 'sofa', 'coffee']) {
+    await goTo(page, to);
+    expect(await until(page, '!a.path.length')).toBe(true);
+    await page.evaluate(() => agentOffice.advance(.3));
+    expect(await page.evaluate(() => heard.map(h => h.cue)), `${to}, with its sounds off`).toEqual([]);
+  }
+  expect(await page.evaluate(() => doors.length)).toBe(2);
 });
