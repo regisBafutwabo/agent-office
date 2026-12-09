@@ -1,10 +1,10 @@
 /* ---------- hearing the selected agent at work ---------- */
-// The agent you've selected sounds like what it's doing: keys while it types, steps while it walks. Only that one, so
-// the office stays quiet until you pick someone, and only while you can see it. foley.js makes the sounds.
+// The agent you've selected sounds like what it's doing: keys while it types, steps while it walks. When you let go of
+// it or pick another, it stays in the background, faint and muffled, like someone working across the room.
+// foley.js makes the sounds.
 const hearOn = () => uiPrefs.hear !== false;
 const HEAR_GAIN = .6;                                              // with the camera close; the chimes stay louder
-const HEAR_FAR = .35;                                              // a far camera still hears it, at this share
-const HEAR_FADE = { in: .4, out: .4, hidden: .2 };                 // seconds: picking an agent, letting go or switching, the tab going away
+const HEAR_FAR = .35;                                              // a far camera, or an agent off screen, still sounds at this share
 const HEAR_LEAD = .05;                                             // each sound plays this late: the longest frame, so none is due in the past
 // Its own random numbers, so listening never changes what the demo agents do next (the trailer seeds Math.random).
 let hearSeed = Date.now() % 2147483647 || 1;
@@ -49,51 +49,84 @@ const HEARD = {
     .map(([t, foot]) => [t, 'footstep', { foot, pace: 'walk', surface: 'wood', gain: Math.abs(Math.cos(t * PACE_RATE)) }]).filter(c => c[2].gain > .25),
 };
 
-// One set of nodes for each time you pick an agent: fade (coming and going) → near (camera distance) → pan → speakers.
-// Letting go fades it out and drops it, so switching agents crossfades the two.
-let hearing = null;                                                // { a, pose, m, fade, near, pan, mixIn } while the selected agent is heard
+// Where an agent's sound can be. Focused comes forward on exponential ramps. Background and off recede on curves that
+// slow as they arrive, the highs going first, as a sound does across a room. Times in seconds.
+const HEAR_STATES = {
+  focused: { gain: 1, hz: 16000, ramp: .3 },
+  background: { gain: .15, hz: 700, gainTau: .6 / 2.5, hzTau: .6 / 3 },
+  off: { gain: 1e-4, hz: 700, gainTau: .6 / 2.5, hzTau: .6 / 3, dropAfter: 1.5 },
+};
+const HEAR_HIDDEN = .2;                                            // every sound fades this fast while the tab is away, and back
+// The agent you've selected is focused, and the one you had before it stays in the background. Each one's sound runs
+// through its own bus: gain → lowpass → near (camera distance) → pan → master (the tab) → speakers.
+const listening = [];                                              // [{ a, state, gain, lp, near, pan, pose, m, mixIn }]
+let hearMaster = null;
 const audible = () => !document.hidden || renderer.xr.isPresenting;
-function hearSelected(dt, sdt) {
-  const a = hearOn() && selected && selected.g.visible && audible() && actx && actx.state === 'running' ? selected : null;
-  if (hearing && hearing.a !== a) stopHearing(HEAR_FADE.out);
-  if (!a) return;
-  const now = actx.currentTime;
-  if (!hearing) {
-    const fade = actx.createGain(), near = actx.createGain(), pan = actx.createStereoPanner ? actx.createStereoPanner() : null;
-    fade.connect(near).connect(pan || actx.destination); pan?.connect(actx.destination);
-    fade.gain.setValueAtTime(0, now); fade.gain.linearRampToValueAtTime(1, now + HEAR_FADE.in);
-    hearing = { a, fade, near, pan, pose: null, m: {}, mixIn: 0 };
-    mixHearing(hearing, now, true);
-  }
-  const h = hearing;
-  if ((h.mixIn -= dt) <= 0) { h.mixIn = .1; mixHearing(h, now); }
-  const pose = animationPose(a, a.path.length > 0);
-  if (pose !== h.pose) { h.pose = pose; h.m = {}; }
-  const voice = HEARD[pose];
-  if (!voice || !sdt) return;
-  for (const [t, cue, opts] of voice(a, a.animT - sdt, a.animT, h.m))
-    FOLEY[cue](actx, h.fade, Math.max(now, now + HEAR_LEAD + (t - a.animT) / speed), { gain: 1, rng: hearRand, ...opts });
+// Stops whatever a param was doing and holds it where it is now, so the next move starts there and never jumps.
+// (Canceling alone would drop a ramp still under way and snap back to where it began.)
+function holdParam(p, now) {
+  if (p.cancelAndHoldAtTime) { p.cancelAndHoldAtTime(now); return; }
+  const v = p.value; p.cancelScheduledValues(now); p.setValueAtTime(v, now);
 }
-// Closer is louder, and the sound leans toward the side of the screen the agent is on. In VR the page can't tell
-// where you look, so it plays straight ahead.
+function steer(s, state) {
+  const S = HEAR_STATES[state], now = actx.currentTime, g = s.gain.gain, f = s.lp.frequency;
+  s.state = state; holdParam(g, now); holdParam(f, now);
+  if (S.ramp) { g.exponentialRampToValueAtTime(S.gain, now + S.ramp); f.exponentialRampToValueAtTime(S.hz, now + S.ramp); }
+  else { g.setTargetAtTime(S.gain, now, S.gainTau); f.setTargetAtTime(S.hz, now, S.hzTau); }
+  if (state !== 'off') return;
+  listening.splice(listening.indexOf(s), 1);
+  setTimeout(() => [s.gain, s.lp, s.near, s.pan].forEach(n => n?.disconnect()), S.dropAfter * 1000);
+}
+function listenTo(a) {
+  if (!hearMaster) { hearMaster = actx.createGain(); hearMaster.connect(actx.destination); }
+  const now = actx.currentTime, gain = actx.createGain(), lp = actx.createBiquadFilter(), near = actx.createGain(), pan = actx.createStereoPanner ? actx.createStereoPanner() : null;
+  lp.type = 'lowpass'; lp.Q.value = .5;
+  gain.gain.setValueAtTime(HEAR_STATES.background.gain, now); lp.frequency.setValueAtTime(HEAR_STATES.background.hz, now);   // it comes into focus from across the room
+  gain.connect(lp).connect(near).connect(pan || hearMaster); pan?.connect(hearMaster);
+  const s = { a, state: null, gain, lp, near, pan, pose: null, m: {}, mixIn: 0 };
+  mixHearing(s, now, true); listening.push(s);
+  return s;
+}
+function hearSelected(dt, sdt) {
+  if (!actx || actx.state !== 'running') return;
+  const want = hearOn() ? selected : null, focused = listening.find(s => s.state === 'focused');
+  for (const s of listening.slice()) if (!hearOn() || !agents.includes(s.a) || s.a !== want && (s.a.gone || s.a.exiting)) steer(s, 'off');
+  if ((focused?.a || null) !== want) {
+    for (const s of listening.slice()) if (s.state === 'background' && s.a !== want) steer(s, 'off');
+    if (focused?.state === 'focused') steer(focused, 'background');
+    if (want) steer(listening.find(s => s.a === want) || listenTo(want), 'focused');
+  }
+  if (!audible()) return;
+  const now = actx.currentTime;
+  for (const s of listening) {
+    const a = s.a;
+    if ((s.mixIn -= dt) <= 0) { s.mixIn = .1; mixHearing(s, now); }
+    const pose = animationPose(a, a.path.length > 0);
+    if (pose !== s.pose) { s.pose = pose; s.m = {}; }
+    const voice = HEARD[pose];
+    if (!voice || !sdt) continue;
+    for (const [t, cue, opts] of voice(a, a.animT - sdt, a.animT, s.m))
+      FOLEY[cue](actx, s.gain, Math.max(now, now + HEAR_LEAD + (t - a.animT) / speed), { gain: 1, rng: hearRand, ...opts });
+  }
+}
+// Closer is louder, and the sound leans toward the side of the screen the agent is on. An agent off screen sounds far
+// away. In VR the page can't tell where you look, so it plays straight ahead.
 const hearPos = new THREE.Vector3();
-function mixHearing(h, now, at) {
-  let near = 1, side = 0;
-  if (!renderer.xr.isPresenting) {
-    hearPos.copy(worldPos(h.a)); near = clamp(14 / camera.position.distanceTo(hearPos), HEAR_FAR, 1);
+function mixHearing(s, now, at) {
+  let near = HEAR_FAR, side = 0;
+  if (renderer.xr.isPresenting) near = 1;
+  else if (s.a.g.visible) {
+    hearPos.copy(worldPos(s.a)); near = clamp(14 / camera.position.distanceTo(hearPos), HEAR_FAR, 1);
     side = clamp(hearPos.project(camera).x, -1, 1) * .6;
   }
-  if (at) { h.near.gain.value = HEAR_GAIN * near; if (h.pan) h.pan.pan.value = side; return; }
-  h.near.gain.setTargetAtTime(HEAR_GAIN * near, now, .1);
-  h.pan?.pan.setTargetAtTime(side, now, .1);
+  if (at) { s.near.gain.value = HEAR_GAIN * near; if (s.pan) s.pan.pan.value = side; return; }
+  s.near.gain.setTargetAtTime(HEAR_GAIN * near, now, .1);
+  s.pan?.pan.setTargetAtTime(side, now, .1);
 }
-// Fades from wherever the sound is now, so letting go mid-fade-in never jumps. Sounds already playing end inside the fade.
-function stopHearing(seconds) {
-  if (!hearing) return;
-  const { fade, near, pan } = hearing, g = fade.gain, now = actx.currentTime, v = g.value; hearing = null;
-  g.cancelScheduledValues(now); g.setValueAtTime(v, now); g.linearRampToValueAtTime(0, now + seconds);
-  setTimeout(() => { fade.disconnect(); near.disconnect(); pan?.disconnect(); }, seconds * 1000 + 100);
-}
-document.addEventListener('visibilitychange', () => { if (!audible()) stopHearing(HEAR_FADE.hidden); });
+document.addEventListener('visibilitychange', () => {
+  if (!hearMaster) return;
+  const g = hearMaster.gain, now = actx.currentTime;
+  holdParam(g, now); g.linearRampToValueAtTime(audible() ? 1 : 0, now + HEAR_HIDDEN);
+});
 $('#opt-hear').checked = hearOn();
 $('#opt-hear').onchange = e => { uiPrefs.hear = e.target.checked; saveUi(); if (e.target.checked) audio(); };
