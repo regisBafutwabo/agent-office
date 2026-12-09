@@ -14,7 +14,7 @@ import { scan, archivedChats } from './discover.js';
 import { pollOllama } from './ollama.js';
 import { listPacks, packFile, packsFolder, openPacksFolder, PACK_HEADERS } from './packs.js';
 import { changes, fileDiff, rootOf } from './changes.js';
-import { credentials, dataDir, same, hostOk, originOk, parsePublicUrl, publicUrl, savePublicUrl, publicOk, visitorHttps, bearer, hookToken, wsToken, CODES, codeKind, issueCode, redeemCode, wrongCodes, WS_PROTOCOL } from './auth.js';
+import { credentials, dataDir, same, hostOk, originOk, parsePublicUrl, publicUrl, savePublicUrl, publicOk, visitorHttps, bearer, hookToken, wsToken, CODES, codeKind, issueCode, redeemCode, wrongCodes, pairingClient, WS_PROTOCOL } from './auth.js';
 import { outdatedPlugin } from './upgrade.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -115,7 +115,7 @@ function readBody(req) {
   });
 }
 
-// Pairing codes are short enough to guess, so wrong ones pause pairing for a minute (auth.js).
+// Pairing codes are short enough to guess, so wrong ones make the client that typed them wait a minute (auth.js).
 const pairing = wrongCodes();
 
 // Pending permission requests, keyed by id: { approval, resolve }.
@@ -183,15 +183,16 @@ async function handle(req, res) {
   // works: launch codes are for this computer. The kind is checked first, so a code of the wrong kind isn't used up.
   if (req.method === 'POST' && url.pathname === '/api/login') {
     let code; try { code = JSON.parse(await readBody(req))?.code; } catch {}
-    const kind = codeKind(code), wait = kind === 'pair' ? pairing.paused() : 0;
+    // From the check to the count nothing waits, so two requests at once can't both slip past a pause.
+    const kind = codeKind(code), client = pairingClient(via, req.headers), wait = kind === 'pair' ? pairing.paused(client) : 0;
     if (wait) { res.writeHead(429, { 'Retry-After': String(Math.ceil(wait / 1000)) }); res.end(); return; }
     if (kind && (via === 'local' || kind === 'pair') && redeemCode(code, DATA)) {
       res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify({ token: CREDS.ui })); return;
     }
-    if (kind === 'pair' && pairing.add()) {
-      console.warn(`[office] Someone typed 5 wrong pairing codes. For a minute no device can connect with a code; the codes waiting work again after that. If it wasn't you, protect the public address with Cloudflare Access (docs/remote-access.md).`);
-      broadcast({ type: 'pairing-paused', seconds: pairing.pauseMs / 1000 });
-    }
+    const paused = kind === 'pair' ? pairing.add(client) : null;
+    if (paused === 'client') console.warn(`[office] A device typed 5 wrong pairing codes. It must wait a minute before it can try again; other devices can still connect. If it wasn't you, protect the public address with Cloudflare Access (docs/remote-access.md).`);
+    if (paused === 'tunnel') console.warn(`[office] Devices typed ${pairing.tunnelLimit} wrong pairing codes through the tunnel. For a minute no device can connect with a code through the tunnel; the codes waiting work again after that. If it wasn't you, protect the public address with Cloudflare Access (docs/remote-access.md).`);
+    if (paused) broadcast({ type: 'pairing-paused', who: paused, seconds: pairing.pauseMs / 1000 });
     res.writeHead(401); res.end(); return;
   }
   // Everything else under /api/ needs the page's key. App icons need it only through the tunnel: on this computer they

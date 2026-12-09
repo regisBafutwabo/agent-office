@@ -317,8 +317,8 @@ test('a pairing code signs a device in through the tunnel, once', async () => {
   } finally { fs.rmSync(file, { force: true }); }
 });
 
-test('five wrong pairing codes pause pairing for a minute and keep the codes; nothing else counts', async () => {
-  // An office of its own: the pause would hold up the other tests' pairing codes.
+test('five wrong pairing codes make that device wait a minute and keep the codes; other devices and this computer still sign in', async () => {
+  // An office of its own: the pauses would hold up the other tests' pairing codes.
   const dir = path.join(root, 'data-paused'), p = await freePort();
   fs.mkdirSync(dir, { mode: 0o700 }); fs.writeFileSync(path.join(dir, 'public-url'), 'https://office.example.com\n');
   const office = spawn(process.execPath, [SERVER], { env: { ...process.env, HOME: path.join(root, 'home'), AGENT_OFFICE_DATA: dir, AGENT_OFFICE_PORT: String(p), AGENT_OFFICE_HOST: '127.0.0.1' }, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -326,25 +326,41 @@ test('five wrong pairing codes pause pairing for a minute and keep the codes; no
   try {
     for (let i = 0; i < 100 && !/Waiting for/.test(out); i++) await new Promise(r => setTimeout(r, 50));
     const key = fs.readFileSync(path.join(dir, 'ui-token'), 'utf8').trim();
-    const login = body => new Promise((resolve, reject) => {
-      const req = http.request({ host: '127.0.0.1', port: p, method: 'POST', path: '/api/login', headers: { ...TUNNEL, host: 'office.example.com', 'content-type': 'application/json' } }, res => { res.resume(); res.on('end', () => resolve(res)); });
+    // ip: the visitor's address, as Cloudflare names it in Cf-Connecting-IP; null for this computer.
+    const login = (body, ip) => new Promise((resolve, reject) => {
+      const headers = ip === null ? { host: `127.0.0.1:${p}` } : { ...TUNNEL, host: 'office.example.com', ...(ip ? { 'cf-connecting-ip': ip } : {}) };
+      const req = http.request({ host: '127.0.0.1', port: p, method: 'POST', path: '/api/login', headers: { ...headers, 'content-type': 'application/json' } }, res => { res.resume(); res.on('end', () => resolve(res)); });
       req.on('error', reject); req.end(body);
     });
+    const code = c => JSON.stringify({ code: c });
     const watcher = new WebSocket(`ws://127.0.0.1:${p}/ws`, ['agent-office', `agent-office.token.${key}`], { headers: { host: `127.0.0.1:${p}` } });
-    const notices = []; watcher.on('message', m => notices.push(JSON.parse(m).type));
+    const notices = []; watcher.on('message', m => { const n = JSON.parse(m); if (n.type === 'pairing-paused') notices.push(n.who); });
     await new Promise(r => watcher.on('open', r));
-    const a = issueCode('pair', dir), launch = issueCode('login', dir);
-    for (const body of ['{', 'null', '{"code":5}', '{"code":"nope"}', JSON.stringify({ code: launch }), JSON.stringify({ code: '0'.repeat(64) })])
-      for (let i = 0; i < 2; i++) assert.equal((await login(body)).statusCode, 401, body);   // twelve refusals that are not pairing guesses
-    for (let i = 0; i < 5; i++) assert.equal((await login(JSON.stringify({ code: 'ZZZZ-ZZZZ' }))).statusCode, 401);
-    const paused = await login(JSON.stringify({ code: a }));
+    const a = issueCode('pair', dir), b = issueCode('pair', dir), launch = issueCode('login', dir);
+    for (const body of ['{', 'null', '{"code":5}', '{"code":"nope"}', code(launch), code('0'.repeat(64))])
+      for (let i = 0; i < 2; i++) assert.equal((await login(body, '203.0.113.7')).statusCode, 401, body);   // twelve refusals that are not pairing guesses
+    for (let i = 0; i < 5; i++) assert.equal((await login(code('ZZZZ-ZZZZ'), '203.0.113.7')).statusCode, 401);
+    const paused = await login(code(a), '203.0.113.7');
     assert.equal(paused.statusCode, 429, 'even the right code waits');
     assert.ok(Number(paused.headers['retry-after']) > 55 && Number(paused.headers['retry-after']) <= 60, paused.headers['retry-after']);
     assert.ok(fs.existsSync(codeFile('pair', a, dir)), 'the code is kept for after the pause');
     assert.ok(fs.existsSync(codeFile('login', launch, dir)), 'a launch code refused through the tunnel is kept too');
-    for (let i = 0; i < 50 && !notices.includes('pairing-paused'); i++) await new Promise(r => setTimeout(r, 20));
-    assert.ok(notices.includes('pairing-paused'), 'the office pages are told');
-    assert.match(out, /Someone typed 5 wrong pairing codes/);
+    assert.equal((await login(code(b), '198.51.100.2')).statusCode, 200, 'another device still signs in');
+    assert.equal((await login(code(issueCode('login', dir)), null)).statusCode, 200, 'and so does this computer');
+    for (let i = 0; i < 50 && !notices.includes('client'); i++) await new Promise(r => setTimeout(r, 20));
+    assert.deepEqual(notices, ['client'], 'the office pages are told that one device waits');
+    assert.match(out, /A device typed 5 wrong pairing codes/);
+
+    // Many addresses, one wrong code each: with the five above, 50 through the tunnel pause the tunnel.
+    for (let i = 0; i < 44; i++) assert.equal((await login(code('ZZZZ-ZZZZ'), `10.0.0.${i}`)).statusCode, 401, i);
+    assert.equal((await login(code('ZZZZ-ZZZZ'), '10.0.1.1')).statusCode, 401);
+    const c = issueCode('pair', dir);
+    assert.equal((await login(code(c), '192.0.2.50')).statusCode, 429, 'a new address waits too');
+    assert.equal((await login(code(c))).statusCode, 429, 'and so does a visitor Cloudflare named no address for');
+    assert.equal((await login(code(c), null)).statusCode, 200, 'this computer is never paused by the tunnel');
+    for (let i = 0; i < 50 && !notices.includes('tunnel'); i++) await new Promise(r => setTimeout(r, 20));
+    assert.deepEqual(notices, ['client', 'tunnel']);
+    assert.match(out, /Devices typed 50 wrong pairing codes through the tunnel/);
     watcher.close();
   } finally { office.kill(); }
 });

@@ -80,7 +80,10 @@ $('#signin-form').onsubmit = async e => {
   $('#signin-error').hidden = false; $('#signin-code').select();
 };
 // Wrong codes paused pairing (bridge/auth.js): tell the person on the computer, who may not be the one typing them.
-function onPairingPaused() {
-  if (LOCAL_PAGE) toast({ title: 'No device can connect for a minute', detail: 'Someone typed 5 wrong pairing codes. If it wasn’t you, protect the address with Cloudflare Access.', ms: 15000 });
+// 'client': one device typed 5 and must wait; 'tunnel': devices typed many, and none can connect through the tunnel.
+function onPairingPaused(who) {
+  if (!LOCAL_PAGE) return;
+  if (who === 'client') toast({ title: 'A device must wait a minute', detail: 'It typed 5 wrong pairing codes. Other devices can still connect. If it wasn’t you, protect the address with Cloudflare Access.', ms: 15000 });
+  else toast({ title: 'No device can connect for a minute', detail: 'Devices typed many wrong pairing codes. If it wasn’t you, protect the address with Cloudflare Access.', ms: 15000 });
 }
 $('#signin-later').onclick = () => $('#signin').close();

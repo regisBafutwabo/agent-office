@@ -77,7 +77,7 @@ struct Shared {
     /// Kinds of hooks refused for a missing or wrong key ({agent, reason, count, at}), so the office can say they
     /// need updating instead of silently showing no sessions.
     outdated: Mutex<Vec<Value>>,
-    /// Wrong pairing codes typed at /api/login, which pause pairing for a minute (auth::WrongCodes).
+    /// Wrong pairing codes typed at /api/login, which make the client that typed them wait a minute (auth::WrongCodes).
     wrong_codes: Mutex<auth::WrongCodes>,
 }
 type AppState = Arc<Shared>;
@@ -375,23 +375,35 @@ fn refused_hook(st: &Shared, h: &HeaderMap, query: Option<&str>) {
 /// A one-time code (auth::issue) trades for the page's key: the "Open in browser" link, or the pairing code a phone,
 /// tablet or TV was given. Any office holding the port redeems them. Through the tunnel only a pairing code works:
 /// launch codes are for this computer. The kind is checked first, so a code of the wrong kind isn't used up. Pairing
-/// codes are short enough to guess, so wrong ones pause pairing for a minute (auth::WrongCodes). bridge/server.js
-/// answers the same.
-async fn login(State(st): State<AppState>, Extension(via): Extension<Via>, body: Bytes) -> Response {
+/// codes are short enough to guess, so wrong ones make the client that typed them wait a minute (auth::WrongCodes).
+/// The check, the code and the count happen under one lock, so two requests at once can't both slip past a pause.
+/// bridge/server.js answers the same.
+async fn login(State(st): State<AppState>, Extension(via): Extension<Via>, headers: HeaderMap, body: Bytes) -> Response {
     let code = serde_json::from_slice::<Value>(&body).ok().and_then(|v| v["code"].as_str().map(String::from));
     let kind = code.as_deref().and_then(auth::CodeKind::of);
     let pair = kind == Some(auth::CodeKind::Pair);
-    if let Some(wait) = st.wrong_codes.lock().unwrap().paused(Instant::now()).filter(|_| pair) {
-        let secs = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
-        return (StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER, secs.to_string())]).into_response();
+    let client = auth::pairing_client(via != Via::Local, headers.get("cf-connecting-ip").and_then(|v| v.to_str().ok()));
+    let paused = {
+        let mut wrong = st.wrong_codes.lock().unwrap();
+        let now = Instant::now();
+        if let Some(wait) = wrong.paused(&client, now).filter(|_| pair) {
+            let secs = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
+            return (StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER, secs.to_string())]).into_response();
+        }
+        let allowed = kind.is_some_and(|k| via == Via::Local || k == auth::CodeKind::Pair);
+        if allowed && code.is_some_and(|c| auth::redeem(&st.creds.dir, &c).is_some()) {
+            return ([(header::CACHE_CONTROL, "no-store")], Json(json!({ "token": st.creds.ui }))).into_response();
+        }
+        if pair { wrong.add(&client, now) } else { None }
+    };
+    match paused {
+        Some(auth::Pause::Client) => eprintln!("A device typed 5 wrong pairing codes. It must wait a minute before it can try again; other devices can still connect. If it wasn't you, protect the public address with Cloudflare Access (docs/remote-access.md)."),
+        Some(auth::Pause::Tunnel) => eprintln!("Devices typed {} wrong pairing codes through the tunnel. For a minute no device can connect with a code through the tunnel; the codes waiting work again after that. If it wasn't you, protect the public address with Cloudflare Access (docs/remote-access.md).", auth::WrongCodes::TUNNEL_LIMIT),
+        None => {}
     }
-    let allowed = kind.is_some_and(|k| via == Via::Local || k == auth::CodeKind::Pair);
-    if allowed && code.is_some_and(|c| auth::redeem(&st.creds.dir, &c).is_some()) {
-        return ([(header::CACHE_CONTROL, "no-store")], Json(json!({ "token": st.creds.ui }))).into_response();
-    }
-    if pair && st.wrong_codes.lock().unwrap().add(Instant::now()) {
-        eprintln!("Someone typed 5 wrong pairing codes. For a minute no device can connect with a code; the codes waiting work again after that. If it wasn't you, protect the public address with Cloudflare Access (docs/remote-access.md).");
-        broadcast(&st, json!({ "type": "pairing-paused", "seconds": auth::WrongCodes::PAUSE.as_secs() }));
+    if let Some(p) = paused {
+        let who = if p == auth::Pause::Client { "client" } else { "tunnel" };
+        broadcast(&st, json!({ "type": "pairing-paused", "who": who, "seconds": auth::WrongCodes::PAUSE.as_secs() }));
     }
     StatusCode::UNAUTHORIZED.into_response()
 }
@@ -1183,7 +1195,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_pairing_code_signs_a_device_in_through_the_tunnel_once_and_five_wrong_ones_pause_pairing_but_keep_the_codes() {
+    async fn a_pairing_code_signs_a_device_in_through_the_tunnel_once_and_five_wrong_ones_make_that_device_wait_but_keep_the_codes() {
         let dir = std::env::temp_dir().join(format!("office-pair-login-{}-{}", std::process::id(), auth::random_hex()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("public-url"), "https://office.example.com\n").unwrap();
@@ -1213,7 +1225,20 @@ mod tests {
             assert!((56..=60).contains(&wait), "{wait}");
             assert!(auth::code_file(&dir, auth::CodeKind::Pair, &b).exists(), "the code is kept for after the pause");
             assert!(auth::code_file(&dir, auth::CodeKind::Login, &launch).exists(), "a launch code refused through the tunnel is kept too");
-            assert_eq!(watcher.next("pairing-paused").unwrap()["seconds"], 60, "the office pages are told");
+            let notice = watcher.next("pairing-paused").unwrap();
+            assert_eq!((&notice["who"], &notice["seconds"]), (&json!("client"), &json!(60)), "the office pages are told that one device waits");
+            // ip: the visitor's address, as Cloudflare names it in Cf-Connecting-IP.
+            let from = |ip: &str, c: &str| request(port, "POST", "/api/login", &[&[("Host", "office.example.com"), ("Content-Type", "application/json"), ("Cf-Connecting-IP", ip)], &TUNNEL[..]].concat(), json!({ "code": c }).to_string().as_bytes()).0;
+            let here = |c: &str| request(port, "POST", "/api/login", &[("Content-Type", "application/json")], json!({ "code": c }).to_string().as_bytes()).0;
+            assert_eq!(from("198.51.100.2", &issue()), 200, "another device still signs in");
+            assert_eq!(here(&auth::issue(&dir, auth::CodeKind::Login).unwrap()), 200, "and so does this computer");
+
+            // Many addresses, one wrong code each: with the five above, 50 through the tunnel pause the tunnel.
+            for i in 0..45 { assert_eq!(from(&format!("10.0.0.{i}"), "ZZZZ-ZZZZ"), 401, "{i}"); }
+            let c = issue();
+            assert_eq!(from("192.0.2.50", &c), 429, "a new address waits too");
+            assert_eq!(here(&c), 200, "this computer is never paused by the tunnel");
+            assert_eq!(watcher.next("pairing-paused").unwrap()["who"], "tunnel");
             let _ = std::fs::remove_dir_all(&dir);
         }).await.unwrap();
     }

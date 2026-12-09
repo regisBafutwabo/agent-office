@@ -98,7 +98,7 @@ test('the link from Connect a device opens the office on another device, once', 
   } finally { await Promise.all(devices.map(d => d.close())); t.close(); }
 });
 
-test('after 5 wrong codes, the device says to wait a minute, and this computer says why no device can connect', async ({ page, office, browser }) => {
+test('after 5 wrong codes, the device says to wait a minute, and this computer says that device must wait', async ({ page, office, browser }) => {
   const t = await tunnel(Number(new URL(office.url).port), office.root), devices = [];
   try {
     await open(page, office);
@@ -113,7 +113,7 @@ test('after 5 wrong codes, the device says to wait a minute, and this computer s
     await phone.page.locator('#signin-code').fill('ZZZZ-ZZZY');
     await phone.page.locator('#signin-go').click();
     await expect(phone.page.locator('#signin-error')).toHaveText(/^That code didn’t work\./);
-    await expect(page.locator('#toasts')).toContainText('No device can connect for a minute');
+    await expect(page.locator('#toasts')).toContainText('A device must wait a minute');
     await phone.page.locator('#signin-code').fill(right);                       // even the right code waits now
     await phone.page.locator('#signin-go').click();
     await expect(phone.page.locator('#signin-error')).toHaveText('Too many wrong codes. Wait a minute and try again.');
