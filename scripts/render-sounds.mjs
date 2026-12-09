@@ -30,6 +30,7 @@ const files = await page.evaluate(async gain => {
     'walking-rug': [4, () => steps(WALK, 10, { pace: 'walk', surface: 'carpet' })],
     running: [3, () => [...steps(RUN, 10, { pace: 'run', surface: 'wood' }), [.3 + 10 * RUN, 'skid', {}]]],
     reading: [6, () => [[.3, 'pageTurn', {}], [3.2, 'pageTurn', {}]]],
+    cup: [3, () => [[.3, 'cupSetDown', {}], [1.6, 'cupSetDown', {}]]],
   };
   const wav = data => {
     const b = new DataView(new ArrayBuffer(44 + data.length * 2)), s = (o, t) => [...t].forEach((c, i) => b.setUint8(o + i, c.charCodeAt(0)));

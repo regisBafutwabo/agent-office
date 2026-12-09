@@ -2,7 +2,7 @@
 // The agent you've selected sounds like what it's doing: keys while it types, steps while it walks. Only that one, so
 // the office stays quiet until you pick someone, and only while you can see it. foley.js makes the sounds.
 const hearOn = () => uiPrefs.hear !== false;
-const HEAR_GAIN = .5;                                              // with the camera close; the chimes stay louder
+const HEAR_GAIN = .6;                                              // with the camera close; the chimes stay louder
 const HEAR_FAR = .35;                                              // a far camera still hears it, at this share
 const HEAR_FADE = { in: .4, out: .4, hidden: .2 };                 // seconds: picking an agent, letting go or switching, the tab going away
 const HEAR_LEAD = .05;                                             // each sound plays this late: the longest frame, so none is due in the past

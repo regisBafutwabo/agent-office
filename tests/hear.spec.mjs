@@ -123,7 +123,7 @@ test('every sound is short, can be heard, and is quieter than the chime', async 
   const levels = await page.evaluate(async () => {
     const RATE = 48000, cues = { keyStroke: [{ kind: 'key' }, { kind: 'space' }, { kind: 'enter' }, { kind: 'backspace' }],
       footstep: [{ pace: 'walk', surface: 'wood' }, { pace: 'run', surface: 'wood' }, { pace: 'walk', surface: 'carpet' }],
-      skid: [{}], pageTurn: [{}] };
+      skid: [{}], pageTurn: [{}], cupSetDown: [{}] };
     const loudest = (d, from = 0, to = d.length) => { let m = 0; for (let i = from; i + 2400 <= to; i += 600) { let e = 0; for (let j = i; j < i + 2400; j++) e += d[j] * d[j]; m = Math.max(m, Math.sqrt(e / 2400)); } return m; };
     const render = async play => { const ctx = new OfflineAudioContext(1, 2 * RATE, RATE); play(ctx); return (await ctx.startRendering()).getChannelData(0); };
     const chime = loudest(await render(ctx => { const o = ctx.createOscillator(), v = ctx.createGain(); o.frequency.value = 309;
