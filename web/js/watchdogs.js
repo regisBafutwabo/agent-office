@@ -159,19 +159,35 @@ const soundOn = () => uiPrefs.sound !== false;
 const STEPS = [-3, -2, 0, 2, 3];
 // An agent's pitch follows its project and color, so the same agent sounds the same every day: a few notes around 309 Hz.
 const pitchOf = a => 309 * 2 ** (STEPS[hashStr(`${a.cwd || a.project.key}|${a.color}`) % STEPS.length] / 12);
-let actx = null;
+let actx = null, soundOut = null;
 function audio() {
-  if (!actx) { const Ctx = window.AudioContext || window.webkitAudioContext; if (!Ctx) return null; actx = new Ctx(); }
+  if (!actx) {
+    const Ctx = window.AudioContext || window.webkitAudioContext; if (!Ctx) return null;
+    actx = new Ctx(); soundOut = actx.createGain(); soundOut.gain.value = soundMuted() ? 0 : 1; soundOut.connect(actx.destination);
+  }
   if (actx.state === 'suspended') actx.resume().catch(() => {});
   return actx;
 }
+// The speaker button silences everything the office plays, chimes and agents alike: every sound goes out through
+// soundOut. It fades rather than cuts, so a sound already playing never clicks off. The checkboxes in Customize choose
+// which sounds play; this only says whether you hear them right now.
+const soundMuted = () => uiPrefs.mute === true;
+function setMuted(on) {
+  if (on !== soundMuted()) { uiPrefs.mute = on; saveUi(); }
+  const b = $('#mute-btn'); b.setAttribute('aria-pressed', on); b.title = on ? 'Turn sounds back on  M' : 'Mute sounds  M';
+  if (!soundOut) return;
+  const g = soundOut.gain, now = actx.currentTime;
+  holdParam(g, now); g.linearRampToValueAtTime(on ? 0 : 1, now + .15);
+}
+setMuted(soundMuted());
+$('#mute-btn').onclick = () => setMuted(!soundMuted());
 ['pointerdown', 'keydown'].forEach(ev => addEventListener(ev, () => { if (soundOn() || hearOn()) audio(); }, { passive: true }));
 function tone(t, freq, vol, len) {
   const o = actx.createOscillator(), v = actx.createGain();
   o.type = 'sine'; o.frequency.value = freq;
   v.gain.setValueAtTime(0, t); v.gain.linearRampToValueAtTime(vol, t + .015);   // a short fade-in, so it never clicks
   v.gain.exponentialRampToValueAtTime(.001, t + len);
-  o.connect(v); v.connect(actx.destination); o.start(t); o.stop(t + len + .02);
+  o.connect(v); v.connect(soundOut); o.start(t); o.stop(t + len + .02);
 }
 const lastChime = new Map();
 function chime(kind, a, preview) {
