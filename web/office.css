@@ -23,6 +23,7 @@
   --fs-title:16px;    /* card and dialog titles */
   --fs-display:20px;  /* the biggest headings and numbers */
   --fs-hero:32px;     /* a code a person reads across a room or types with a TV remote */
+  --qr-ink:#000000; --qr-paper:#FFFFFF;  /* the same in dark mode: phone cameras read a QR code only dark on light */
   --panel-w:344px;
 }
 @media (prefers-color-scheme: dark){
@@ -256,6 +257,10 @@ details.cust-agent[open] summary::after{transform:rotate(180deg)}
 .pair-code{display:block;padding:var(--sp-3);border:1px solid var(--line);border-radius:var(--r-md);background:var(--panel-2);font:500 var(--fs-hero)/40px var(--font-m);letter-spacing:.08em;text-align:center;color:var(--ink)}
 .pair-code.gone{color:var(--muted);text-decoration:line-through}
 .city-picker .pair-timer{margin:var(--sp-2) 0 var(--sp-4);font-size:var(--fs-body);text-align:center}
+.pair-scan{display:flex;align-items:center;gap:var(--sp-4);margin:0 0 var(--sp-4)}
+.city-picker .pair-scan p{margin:0;font-size:var(--fs-body)}
+.pair-qr{flex:none;border-radius:var(--r-sm);background:var(--qr-paper)}
+.pair-qr path{fill:var(--qr-ink)}
 .pair-link{display:flex;align-items:center;gap:var(--sp-2);margin:0 0 var(--sp-2)}
 .pair-link code{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:400 var(--fs-caption)/16px var(--font-m);color:var(--ink-2)}
 .city-picker .pair-note{font-size:var(--fs-body)}

@@ -365,6 +365,10 @@ test('the page runs only its own scripts: inline ones by hash, files from this o
   assert.ok(!/<script[^>]*\bsrc=["']?https?:/i.test(r.text.replace(/document\.write\([^)]*\)/g, '')), 'no external script tags');
   assert.ok(!/\son[a-z]+=["']/i.test(r.text), 'no inline event handlers, which the policy would block');
   for (const d of ["object-src 'none'", "base-uri 'none'", "frame-ancestors 'none'", `connect-src 'self' ws://127.0.0.1:${port}`]) assert.ok(csp.includes(d), d);
+  for (const [, src] of r.text.matchAll(/<script src="([^"]+)"><\/script>/g)) {   // and this office serves every one it names
+    const js = await request('GET', `/${src}`);
+    assert.equal(js.status, 200, src); assert.match(js.headers['content-type'], /javascript/, src);
+  }
 });
 
 test('the bridge refuses to listen beyond this computer', async () => {

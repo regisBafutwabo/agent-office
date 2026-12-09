@@ -1165,6 +1165,12 @@ mod tests {
             for d in ["object-src 'none'", "base-uri 'none'", "frame-ancestors 'none'", &format!("connect-src 'self' ws://127.0.0.1:{port}")] {
                 assert!(csp.contains(d), "{d}");
             }
+            // and this office serves every script it names, the vendored ones too
+            for src in body.split("<script src=\"").skip(1).filter_map(|s| s.split_once("\"></script>").map(|(src, _)| src)) {
+                let (status, head, _) = request(port, "GET", &format!("/{src}"), &[], b"");
+                assert_eq!(status, 200, "{src}");
+                assert!(head.lines().any(|l| l.starts_with("content-type: ") && l.contains("javascript")), "{src}: {head}");
+            }
         }).await.unwrap();
     }
 

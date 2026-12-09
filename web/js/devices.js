@@ -8,6 +8,18 @@ const pairEl = $('#pair');
 let pairTimer = 0;
 $('#devices-title').hidden = $('#devices').hidden = !LOCAL_PAGE;
 
+// The link as a QR code, so a phone's camera opens it. Whole pixels per module and the standard quiet zone of 4
+// modules keep it sharp and readable; office.css keeps it dark on light in both themes.
+function drawPairQr(link) {
+  const qr = qrcode(0, 'M'); qr.addData(link); qr.make();
+  const n = qr.getModuleCount(), side = n + 8, px = side * Math.max(2, Math.floor(160 / side));
+  let d = '';
+  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (qr.isDark(r, c)) d += `M${c + 4} ${r + 4}h1v1h-1z`;
+  const svg = $('#pair-qr'), path = document.createElementNS(svg.namespaceURI, 'path');
+  path.setAttribute('d', d);
+  svg.setAttribute('viewBox', `0 0 ${side} ${side}`); svg.setAttribute('width', px); svg.setAttribute('height', px);
+  svg.setAttribute('shape-rendering', 'crispEdges'); svg.replaceChildren(path);
+}
 function pairView(view) {
   $('#pair-ask').hidden = view !== 'ask'; $('#pair-show').hidden = view !== 'show';
   $('#pair-address-error').hidden = true;
@@ -22,9 +34,11 @@ async function newPairCode() {
   const { code, link, address, expiresIn } = await r.json(), ends = Date.now() + expiresIn * 1000;
   $('#pair-code').textContent = code; $('#pair-link').textContent = link; $('#pair-copy').textContent = 'Copy link';
   $('#pair-host').textContent = address.replace(/^https:\/\//, ''); $('#pair-address').value = address;
+  drawPairQr(link);
   const tick = () => {
     const left = Math.max(0, Math.ceil((ends - Date.now()) / 1000));
     $('#pair-code').classList.toggle('gone', !left);
+    $('#pair-scan').hidden = !left;                // a camera would open a link that no longer works
     $('#pair-timer').textContent = left ? `Works once in the next ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : 'This code has run out. Make a new one.';
     if (!left) clearInterval(pairTimer);
   };

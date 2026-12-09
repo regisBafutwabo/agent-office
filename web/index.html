@@ -267,6 +267,7 @@
       <p>On the other device, go to <b id="pair-host"></b> and type this code.</p>
       <output class="pair-code" id="pair-code" aria-live="polite"></output>
       <p class="pair-timer" id="pair-timer"></p>
+      <div class="pair-scan" id="pair-scan"><svg class="pair-qr" id="pair-qr" role="img" aria-label="QR code that opens the office on the other device"></svg><p>Or scan this with the camera of a phone or tablet.</p></div>
       <div class="pair-link"><code id="pair-link"></code><button type="button" class="btn sm" id="pair-copy">Copy link</button></div>
       <p class="pair-note">Or send the link to the device. It opens the office there, once.</p>
       <div class="guide-actions"><button type="button" class="btn ghost" id="pair-change">Change address</button><button type="button" class="btn" id="pair-new">New code</button><button type="button" class="btn primary" id="pair-done">Done</button></div>
@@ -311,6 +312,7 @@
 <script src="js/events.js"></script>
 <script src="js/recap.js"></script>
 <script src="js/update.js"></script>
+<script src="vendor/qrcode.js"></script>
 <script src="js/devices.js"></script>
 <script src="js/tour.js"></script>
 <script src="js/connection.js"></script>

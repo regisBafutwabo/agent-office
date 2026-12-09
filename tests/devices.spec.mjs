@@ -30,6 +30,14 @@ test('a phone types the code this computer shows and sees the office live throug
     await expect(page.locator('#pair-host')).toHaveText(new URL(t.url).host);
     const typed = await code.textContent();
     await expect(page.locator('#pair-link')).toHaveText(`${t.url}/#code=${typed.replace('-', '')}`);
+    await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
+    const qr = await page.locator('#pair-qr').evaluate(svg => {                // what a phone camera needs to read it
+      const box = svg.viewBox.baseVal, ink = svg.querySelector('path').getBBox();
+      return { size: svg.getBoundingClientRect().width, quiet: Math.min(ink.x, ink.y, box.width - ink.x - ink.width, box.height - ink.y - ink.height),
+        paper: getComputedStyle(svg).backgroundColor, ink: getComputedStyle(svg.querySelector('path')).fill };
+    });
+    expect(qr).toEqual({ size: expect.any(Number), quiet: 4, paper: 'rgb(255, 255, 255)', ink: 'rgb(0, 0, 0)' });   // dark on light, in the dark theme too
+    expect(qr.size).toBeGreaterThanOrEqual(120);
 
     const phone = await device(browser, { width: 390, height: 844 }); devices.push(phone);
     await phone.page.goto(t.url + '/');
@@ -59,9 +67,10 @@ test('the link from Connect a device opens the office on another device, once', 
     await page.locator('[data-tab="custom"]').click();
     await page.locator('#pair-open').click();
     await expect(page.locator('#pair-show')).toBeVisible();                      // the address is set: straight to a code
-    const first = await page.locator('#pair-code').textContent();
+    const first = await page.locator('#pair-code').textContent(), qr = () => page.locator('#pair-qr path').getAttribute('d'), firstQr = await qr();
     await page.locator('#pair-new').click();
     await expect(page.locator('#pair-code')).not.toHaveText(first);
+    expect(await qr()).not.toBe(firstQr);                                         // the QR code follows the new link
     const link = await page.locator('#pair-link').textContent();
     await page.locator('#pair-done').click();
     await expect(page.locator('#pair')).toBeHidden();
