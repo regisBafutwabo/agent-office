@@ -16,6 +16,7 @@ import { listPacks, packFile, packsFolder, openPacksFolder, PACK_HEADERS } from 
 import { changes, fileDiff, rootOf } from './changes.js';
 import { credentials, dataDir, same, hostOk, originOk, parsePublicUrl, publicUrl, savePublicUrl, publicOk, visitorHttps, bearer, hookToken, wsToken, CODES, codeKind, issueCode, redeemCode, wrongCodes, pairingClient, WS_PROTOCOL } from './auth.js';
 import { outdatedPlugin } from './upgrade.js';
+import { threadsGone } from './t3.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const WEB = path.join(ROOT, 'web');
@@ -59,8 +60,11 @@ const LOCAL_ONLY = new Set(['/hook', '/permission', '/api/pair', '/api/public-ur
 const PUBLIC_IS_LOCAL = 'That is an address of this computer, not of your tunnel. Type the address that Cloudflare gives the office, such as https://office.example.com.';
 const isPage = req => same(bearer(req), CREDS.ui);
 const isHook = req => same(hookToken(req), CREDS.hook);
-// Where the hook came from: app, terminal, tty and chat id, for "Open in …" and "Open chat".
-const originOf = req => ({ app: req.headers['x-agent-office-app'], term: req.headers['x-agent-office-term'], tty: req.headers['x-agent-office-tty'], chat: req.headers['x-agent-office-chat'], t3Thread: req.headers['x-agent-office-t3-thread'] });
+// Where the hook came from: app, terminal, tty and chat id, for "Open in …" and "Open chat", and the Multica agent's name.
+// Node reads header bytes as Latin-1; curl sends the name as UTF-8, so read it back as UTF-8, like server.rs.
+const utf8Header = v => v ? Buffer.from(String(v), 'latin1').toString('utf8') : '';
+const originOf = req => ({ app: req.headers['x-agent-office-app'], term: req.headers['x-agent-office-term'], tty: req.headers['x-agent-office-tty'], chat: req.headers['x-agent-office-chat'], t3Thread: req.headers['x-agent-office-t3-thread'],
+                           multicaAgent: utf8Header(req.headers['x-agent-office-multica-agent']) });
 
 const store = new Store();
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json',
@@ -327,9 +331,10 @@ setImmediate(() => rescan());
 function rescan() {
   for (const f of scan()) { const e = store.adopt(f); for (const x of [e, ...store.adoptSubs(f)]) if (x) broadcast({ type: 'event', event: x }); }
   for (const id of store.dropArchived(archivedChats())) broadcast({ type: 'event', event: { type: 'SessionEnd', sessionId: id, at: Date.now(), reason: 'Archived in the Claude app' } });
+  const threads = [...store.sessions.values()].map(s => s.t3Thread).filter(Boolean);
+  for (const id of store.dropSettled(threadsGone(threads))) broadcast({ type: 'event', event: { type: 'SessionEnd', sessionId: id, at: Date.now(), reason: 'Settled in T3 Code' } });
   syncOllama();
-  const before = [...store.sessions.keys()]; store.prune();
-  for (const id of before) if (!store.sessions.has(id)) broadcast({ type: 'event', event: { type: 'SessionEnd', sessionId: id, at: Date.now(), reason: 'No news for a while' } });
+  for (const id of store.prune()) broadcast({ type: 'event', event: { type: 'SessionEnd', sessionId: id, at: Date.now(), reason: 'No news for a while' } });
 }
 // AGENT_OFFICE_SCAN_MS only exists so browser tests can keep this timer out of their way.
 setInterval(rescan, Number(process.env.AGENT_OFFICE_SCAN_MS) || 10_000).unref();

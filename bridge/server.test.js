@@ -518,6 +518,15 @@ test('hooks without the key are refused with an empty body, and the office says 
   watcher.ws.close();
 });
 
+test('the real hook names a Multica task after its agent, even outside plain ASCII', async () => {
+  const workdir = path.join(root, 'multica_workspaces_test', 'shop-0123456789ab', 'che-200-67e3209151d1', 'workdir');
+  const env = { ...process.env, AGENT_OFFICE_DATA: data, AGENT_OFFICE_PORT: String(port), CLAUDE_CODE_ENTRYPOINT: 'sdk-cli', CLAUDE_PROJECT_DIR: workdir, MULTICA_AGENT_NAME: 'Réviseur' };
+  for (const k of ['CODEX_THREAD_ID', 'CODEX_SESSION_ID', 'CODEX_APP_TOOLS_PIPE_PATH']) delete env[k];
+  execFileSync('sh', [fileURLToPath(new URL('../plugin/hooks/send.sh', import.meta.url))], { env, input: JSON.stringify({ hook_event_name: 'SessionStart', session_id: 'multica-1', cwd: workdir }) });
+  const s = (await request('GET', '/api/state', { headers: page() })).json().sessions.find(x => x.id === 'multica-1');
+  assert.deepEqual([s.project, s.title, s.entrypoint], ['shop', 'Réviseur · CHE-200', 'multica']);
+});
+
 test('the real permission hook with a stale key prints nothing, so Claude Code asks as usual', async () => {
   const stale = fs.mkdtempSync(path.join(os.tmpdir(), 'office-stale-'));
   try {

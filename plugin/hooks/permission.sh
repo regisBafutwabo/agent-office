@@ -21,6 +21,7 @@ OFFICE_KEY="${AGENT_OFFICE_DATA:-$OFFICE_DATA}/hook-token"
 [ -r "$OFFICE_KEY" ] || exit 0   # the office has never run here
 
 # App, terminal, tty, chat id and T3 Code thread let the office bring this agent's chat, window or terminal tab to the front.
+# Multica names the agent that runs a task; the office shows that name on the robot.
 RESPONSE=$(curl -sf -m 65 -X POST \
   -H 'Content-Type: application/json' \
   -H @"$OFFICE_KEY" \
@@ -31,6 +32,7 @@ RESPONSE=$(curl -sf -m 65 -X POST \
   -H "X-Agent-Office-Tty: $(ps -o tty= -p $$ 2>/dev/null | tr -d ' ')" \
   -H "X-Agent-Office-Chat: ${CLAUDE_CODE_HOST_SESSION_ID:-}" \
   -H "X-Agent-Office-T3-Thread: ${T3CODE_THREAD_ID:-}" \
+  -H "X-Agent-Office-Multica-Agent: ${MULTICA_AGENT_NAME:-}" \
   --data-binary @- \
   "http://127.0.0.1:${AGENT_OFFICE_PORT:-4747}/permission" 2>/dev/null)
 [ -n "$RESPONSE" ] && printf '%s' "$RESPONSE"

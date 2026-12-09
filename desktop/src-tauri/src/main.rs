@@ -14,6 +14,7 @@ mod packs;
 mod server;
 mod setup;
 mod store;
+mod t3;
 mod transcript;
 mod update;
 
