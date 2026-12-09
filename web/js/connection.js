@@ -5,7 +5,7 @@ function connectLive() {
   catch (_) { startDemo(); return; }
   const fallback = setTimeout(() => { if (!live.everConnected) { try { ws.close(); } catch (_) {} explainLocked(); startDemo(); } }, 2500);
   live.ws = ws;
-  ws.onopen = () => { live.connected = live.everConnected = true; clearTimeout(fallback); setModeLine(); sendPresence(); loadSetup();
+  ws.onopen = () => { live.connected = live.everConnected = true; live.openedAt = Date.now(); clearTimeout(fallback); setModeLine(); sendPresence(); loadSetup();
     if (musicOn) ws.send(JSON.stringify({ type: 'music', on: true }));
     if (uiPrefs.code === false) ws.send(JSON.stringify({ type: 'code', show: false })); };
   ws.onmessage = m => { let msg; try { msg = JSON.parse(m.data); } catch (_) { return; }
@@ -20,7 +20,13 @@ function connectLive() {
   ws.onclose = () => {
     clearTimeout(fallback);
     if (!live.everConnected) { explainLocked(); startDemo(); return; }
-    live.connected = false; onDisconnect(); setModeLine(); updateMusicBtn(); setTimeout(connectLive, 2000);
+    // Each new connection starts with a fresh snapshot, so nothing missed meanwhile stays missing: the office closes a
+    // page that fell too far behind (4000) for that. Each try waits twice as long as the last, up to 30 s, so an office
+    // that is down, or a device that keeps falling behind, isn't asked again and again; a connection that stayed up
+    // for a while starts over at 2 s.
+    if (Date.now() - (live.openedAt || 0) > 30_000) live.retryMs = 0;
+    live.retryMs = Math.min(30_000, (live.retryMs || 1000) * 2);
+    live.connected = false; onDisconnect(); setModeLine(); updateMusicBtn(); setTimeout(connectLive, live.retryMs);
   };
 }
 

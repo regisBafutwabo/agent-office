@@ -272,9 +272,17 @@ let music = null;                                               // what the roof
 const snapshot = () => ({ ...store.snapshot(), showCode: store.showCode, approvals: [...pending.values()].map(p => p.approval), music, musicSupported: process.platform === 'darwin', outdatedHooks: [...outdatedHooks.values()] });
 // Office pages report whether they're visible; requests are only held while at least one is.
 const watchers = () => [...wss.clients].filter(c => c.readyState === 1 && c.visible).length;
+// A page that can't keep up (a slow phone through the tunnel) would make the office hold every message for it, without
+// end. Once more than BEHIND_BYTES wait for it, its socket closes with BEHIND (4000): the page connects again and starts
+// from a fresh snapshot. desktop/src-tauri/src/server.rs does the same.
+const BEHIND_BYTES = 2 * 1024 * 1024, BEHIND = 4000;
 function broadcast(msg) {
   const data = JSON.stringify(msg);
-  for (const c of wss.clients) if (c.readyState === 1) c.send(data);
+  for (const c of wss.clients) {
+    if (c.readyState !== 1) continue;
+    if (c.bufferedAmount > BEHIND_BYTES) c.close(BEHIND, 'Too far behind');
+    else c.send(data);
+  }
 }
 wss.on('connection', (ws, req) => {
   ws.via = reached(req); ws.host = String(req.headers.host).toLowerCase();

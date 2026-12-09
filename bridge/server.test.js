@@ -278,6 +278,33 @@ test('malformed URLs, bodies and socket messages are refused without stopping th
   await alive();
 });
 
+test('a page that falls too far behind is closed with 4000, so it connects again for a fresh snapshot', async () => {
+  const slow = socket(); await slow.opened; await slow.next('snapshot');
+  slow.ws.send(JSON.stringify({ type: 'presence', visible: true }));
+  await new Promise(r => setTimeout(r, 100));
+  slow.ws._socket.pause();                                             // it reads nothing more
+  const closed = new Promise(r => slow.ws.on('close', code => r(code)));
+  // While the slow page counts as watching, a permission request waits for it; once it is closed, none does.
+  const watched = () => new Promise(resolve => {
+    const req = http.request({ host: '127.0.0.1', port, method: 'POST', path: '/permission', headers: hookHeaders({ host: `127.0.0.1:${port}` }) }, res => { res.resume(); resolve(res.statusCode !== 204); });
+    req.setTimeout(300, () => { req.destroy(); resolve(true); });
+    req.on('error', () => resolve(true));
+    req.end(JSON.stringify({ hook_event_name: 'PermissionRequest', session_id: 'slow', cwd: repo, tool_name: 'Bash', tool_input: { command: 'ls' } }));
+  });
+  const write = i => sendHook({ hook_event_name: 'PostToolUse', session_id: 'slow', cwd: repo, tool_name: 'Write', tool_input: { file_path: `${repo}/f${i}.txt`, content: Array.from({ length: 6 }, (_, l) => `${i}-${l} ${'x'.repeat(150)}`).join('\n') }, tool_response: {} });
+  let sent = 0;
+  while (await watched()) {
+    assert.ok(sent < 40_000, 'the slow page was never closed');
+    await Promise.all(Array.from({ length: 250 }, () => write(sent++)));
+  }
+  slow.ws._socket.resume();
+  assert.equal(await closed, 4000);
+  const again = socket(); await again.opened;
+  assert.ok(Array.isArray((await again.next('snapshot')).sessions), 'a new connection starts from a fresh snapshot');
+  again.ws.close();
+  await alive();
+});
+
 test('a diff is only for a file the card lists: not unchanged, ignored, or a symlink out of the checkout', async () => {
   const diff = async p => (await request('GET', `/api/changes/diff?session=sec-test&path=${encodeURIComponent(p)}`, { headers: page() })).json();
   const ok = await diff('changed.txt');

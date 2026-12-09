@@ -49,6 +49,13 @@ const MAX_WS_MESSAGE: usize = 64 * 1024;
 /// How often a socket that came through the tunnel checks that the office still has that public address.
 const ADDRESS_CHECK: Duration = Duration::from_secs(1);
 
+/// A page that can't keep up (a slow phone through the tunnel) falls behind the 256 messages the office keeps for
+/// it, or takes longer than WRITE_TIMEOUT to take one. Its socket then closes with BEHIND (4000): the page connects
+/// again and starts from a fresh snapshot, instead of silently missing what it fell behind on. bridge/server.js
+/// does the same.
+const WRITE_TIMEOUT: Duration = if cfg!(test) { Duration::from_secs(1) } else { Duration::from_secs(10) };
+const BEHIND: u16 = 4000;
+
 /// Called after every accepted event, with the store still locked, so the app can update its tray and notify.
 pub type OnChange = Box<dyn Fn(&Store, &Value) + Send + Sync>;
 
@@ -633,7 +640,7 @@ async fn client(mut socket: WebSocket, st: AppState, via: Via) {
     let mut rx = st.tx.subscribe();
     let mut first = snapshot(&st);
     first["type"] = "snapshot".into();
-    if socket.send(Message::Text(first.to_string().into())).await.is_err() {
+    if !send_within(&mut socket, Message::Text(first.to_string().into())).await {
         return;
     }
     let mut visible = false;
@@ -642,8 +649,10 @@ async fn client(mut socket: WebSocket, st: AppState, via: Via) {
         tokio::select! {
             _ = recheck.tick(), if public.is_some() => if st.public_url().map(|u| u.host) != public { break },
             msg = rx.recv() => match msg {
-                Ok(text) => if socket.send(Message::Text(text.into())).await.is_err() { break },
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                // A page that takes nothing for WRITE_TIMEOUT wouldn't take a close message either: dropping the
+                // socket ends the connection, and the page connects again all the same.
+                Ok(text) => if !send_within(&mut socket, Message::Text(text.into())).await { break },
+                Err(broadcast::error::RecvError::Lagged(_)) => { too_far_behind(&mut socket).await; break }
                 Err(_) => break,
             },
             incoming = socket.recv() => match incoming {
@@ -677,7 +686,7 @@ async fn client(mut socket: WebSocket, st: AppState, via: Via) {
                                 None => Err("That session has ended".into()),
                             };
                             let reply = match result { Ok(m) => json!({ "type": "focus-result", "ok": true, "message": m }), Err(m) => json!({ "type": "focus-result", "ok": false, "message": m }) };
-                            if socket.send(Message::Text(reply.to_string().into())).await.is_err() { break; }
+                            if !send_within(&mut socket, Message::Text(reply.to_string().into())).await { break; }
                         }
                         Some("code") => {
                             // "Show code" in Customize
@@ -688,7 +697,7 @@ async fn client(mut socket: WebSocket, st: AppState, via: Via) {
                         Some("rescan") => {
                             // "Check again" on an empty office: look for running chats now instead of within 10 s.
                             rescan(&st).await;
-                            if socket.send(Message::Text(json!({ "type": "rescanned" }).to_string().into())).await.is_err() { break; }
+                            if !send_within(&mut socket, Message::Text(json!({ "type": "rescanned" }).to_string().into())).await { break; }
                         }
                         Some("decide") => {
                             let decision = match msg["decision"].as_str() { Some("allow") => "allow", Some("deny") => "deny", _ => "defer" };
@@ -709,6 +718,17 @@ async fn client(mut socket: WebSocket, st: AppState, via: Via) {
     if wants_music {
         st.music_listeners.fetch_sub(1, Ordering::SeqCst);
     }
+}
+
+/// Sends one message; false when the page is gone or doesn't take it within WRITE_TIMEOUT.
+async fn send_within(socket: &mut WebSocket, msg: Message) -> bool {
+    matches!(tokio::time::timeout(WRITE_TIMEOUT, socket.send(msg)).await, Ok(Ok(())))
+}
+
+/// Closes a page's socket with BEHIND, so it connects again for a fresh snapshot.
+async fn too_far_behind(socket: &mut WebSocket) {
+    use axum::extract::ws::CloseFrame;
+    let _ = send_within(socket, Message::Close(Some(CloseFrame { code: BEHIND, reason: "Too far behind".into() }))).await;
 }
 
 async fn three() -> impl IntoResponse {
@@ -1158,6 +1178,44 @@ mod tests {
             std::thread::sleep(Duration::from_millis(100));
             // Nobody watching: Claude Code asks as usual, at once.
             assert_eq!(hook(port, "/permission", r#"{"hook_event_name":"PermissionRequest","session_id":"perm","cwd":"/tmp","tool_name":"Bash"}"#).0, 204);
+        }).await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_page_that_falls_too_far_behind_is_closed_so_it_connects_again_for_a_fresh_snapshot() {
+        let port = serve().await;
+        tokio::task::spawn_blocking(move || {
+            let mut slow = page_ws(port);
+            slow.next("snapshot").unwrap();
+            slow.text(r#"{"type":"presence","visible":true}"#);
+            std::thread::sleep(Duration::from_millis(100));
+            // From here on it reads nothing. While it counts as watching, a permission request waits for it.
+            let watched = || {
+                let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+                let body = r#"{"hook_event_name":"PermissionRequest","session_id":"slow","cwd":"/tmp","tool_name":"Bash","tool_input":{"command":"ls"}}"#;
+                write!(s, "POST /permission HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nX-Agent-Office-Token: {HOOK}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+                s.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+                let mut head = [0u8; 12];
+                !(s.read_exact(&mut head).is_ok() && head.ends_with(b"204"))
+            };
+            let line = format!("{} {}", "x".repeat(150), "y");
+            let content = [line.as_str(); 6].join("\n");
+            let mut sent = 0;
+            while watched() {
+                assert!(sent < 40_000, "the slow page was never closed");
+                let threads: Vec<_> = (0..8).map(|t| {
+                    let content = content.clone();
+                    std::thread::spawn(move || for i in 0..50 {
+                        let ev = json!({ "hook_event_name": "PostToolUse", "session_id": "slow", "cwd": "/tmp", "tool_name": "Write", "tool_input": { "file_path": format!("/tmp/f{t}-{sent}-{i}.txt"), "content": content }, "tool_response": {} });
+                        hook(port, "/hook", &ev.to_string());
+                    })
+                }).collect();
+                for t in threads { t.join().unwrap(); }
+                sent += 400;
+            }
+            assert!(slow.closes_within(Duration::from_secs(10)), "the office ended the slow page's connection");
+            let mut again = page_ws(port);
+            assert!(again.next("snapshot").is_some(), "a new connection starts from a fresh snapshot");
         }).await.unwrap();
     }
 
