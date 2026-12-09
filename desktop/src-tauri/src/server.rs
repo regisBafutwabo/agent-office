@@ -17,7 +17,7 @@ use axum::{
     http::{header, HeaderMap, HeaderValue, StatusCode, Uri},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{get, post, put},
     Json, Router,
 };
 use rust_embed::RustEmbed;
@@ -110,6 +110,8 @@ pub fn router(port: u16, creds: Credentials, on_change: OnChange) -> Router {
         .route("/api/state", get(state_json))
         .route("/api/auth", get(|| async { StatusCode::NO_CONTENT }))
         .route("/api/login", post(login))
+        .route("/api/pair", post(pair))
+        .route("/api/public-url", put(set_public_url))
         .route("/api/changes", get(changes_json))
         .route("/api/changes/diff", get(changes_diff))
         .route("/api/log", post(client_log))
@@ -257,7 +259,9 @@ async fn rescan(st: &AppState) {
     }
 }
 
-enum Key { None, Page, Hook }
+/// Hook and LocalPage paths answer only on this computer, never through the tunnel: hooks run here, and new devices
+/// are let in from here, so a device that came in through the tunnel can't make pairing codes or move the address.
+enum Key { None, Page, Hook, LocalPage }
 
 /// Which key a path needs. Everything under /api/ but app icons (plain <img> tags, nothing private) and the
 /// one-time-code login needs the page's; the page itself, its scripts and pack models are public.
@@ -266,6 +270,7 @@ fn key_for(path: &str) -> Key {
         "/hook" | "/permission" => Key::Hook,
         "/ws" => Key::Page,
         "/api/login" => Key::None,
+        "/api/pair" | "/api/public-url" => Key::LocalPage,
         p if p.starts_with("/api/") && !p.starts_with("/api/app-icon/") => Key::Page,
         _ => Key::None,
     }
@@ -286,15 +291,14 @@ async fn guard(State(st): State<AppState>, req: Request, next: Next) -> Response
     if !local && !public {
         return StatusCode::FORBIDDEN.into_response();
     }
-    // Hooks run on this computer, so nothing reaches them from the internet.
-    if public && matches!(key_for(req.uri().path()), Key::Hook) {
+    if public && matches!(key_for(req.uri().path()), Key::Hook | Key::LocalPage) {
         return StatusCode::FORBIDDEN.into_response();
     }
     let allowed = match key_for(req.uri().path()) {
         Key::None => true,
         Key::Hook => auth::same(h.get(auth::HOOK_HEADER).and_then(|v| v.to_str().ok()), &st.creds.hook),
         Key::Page if req.uri().path() == "/ws" => auth::same(auth::ws_token(get(header::SEC_WEBSOCKET_PROTOCOL)), &st.creds.ui),
-        Key::Page => auth::same(auth::bearer(get(header::AUTHORIZATION)), &st.creds.ui),
+        Key::Page | Key::LocalPage => auth::same(auth::bearer(get(header::AUTHORIZATION)), &st.creds.ui),
     };
     if !allowed {
         if matches!(key_for(req.uri().path()), Key::Hook) {
@@ -354,6 +358,32 @@ async fn login(State(st): State<AppState>, body: Bytes) -> Response {
         wrong.clear();
     }
     StatusCode::UNAUTHORIZED.into_response()
+}
+
+/// "Connect a device": a pairing code (auth::CodeKind::Pair) and the link that carries it to the public address.
+/// 409: none set yet. bridge/server.js answers the same.
+async fn pair(State(st): State<AppState>) -> Response {
+    let Some(url) = auth::public_url(&st.creds.dir) else { return StatusCode::CONFLICT.into_response() };
+    match auth::issue(&st.creds.dir, auth::CodeKind::Pair) {
+        Ok(code) => ([(header::CACHE_CONTROL, "no-store")], Json(json!({
+            "code": format!("{}-{}", &code[..4], &code[4..]), "link": format!("{}/#code={code}", url.origin),
+            "address": url.origin, "expiresIn": auth::CodeKind::Pair.life().as_secs(),
+        }))).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/// The page saves the public address. 400: not an https address. 409: AGENT_OFFICE_PUBLIC_URL sets it instead.
+async fn set_public_url(State(st): State<AppState>, body: Bytes) -> Response {
+    if std::env::var_os("AGENT_OFFICE_PUBLIC_URL").is_some_and(|v| !v.is_empty()) {
+        return StatusCode::CONFLICT.into_response();
+    }
+    let text = serde_json::from_slice::<Value>(&body).ok().and_then(|v| v["url"].as_str().map(String::from)).unwrap_or_default();
+    match auth::save_public_url(&st.creds.dir, &text) {
+        Ok(Some(url)) => Json(json!({ "address": url.origin })).into_response(),
+        Ok(None) => StatusCode::BAD_REQUEST.into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
 }
 
 /// Other agents (Codex, Cursor, Gemini CLI…) send their own payloads through adapters/hook.sh with the tool's
@@ -1034,6 +1064,46 @@ mod tests {
             assert_eq!(login("ZZZZ-ZZZZ").0, 401);
             assert_eq!(login(&c).0, 401, "the fifth wrong code deleted it");
             assert_eq!(std::fs::read_dir(dir.join("pair-codes")).unwrap().count(), 0);
+            let _ = std::fs::remove_dir_all(&dir);
+        }).await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn this_mac_saves_the_public_address_and_makes_pairing_codes_and_a_device_through_the_tunnel_cannot() {
+        let dir = std::env::temp_dir().join(format!("office-pair-route-{}-{}", std::process::id(), auth::random_hex()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let port = serve_with(dir.clone(), Box::new(|_, _| {})).await;
+        tokio::task::spawn_blocking(move || {
+            let key = format!("Bearer {UI}");
+            let tunnel: &[(&str, &str)] = &[("Host", "office.example.com"), ("Origin", "https://office.example.com")];
+            let pair = |extra: &[(&str, &str)]| request(port, "POST", "/api/pair", &[&[("Authorization", key.as_str())], extra].concat(), b"");
+            let save = |url: &str, extra: &[(&str, &str)]| request(port, "PUT", "/api/public-url", &[&[("Content-Type", "application/json")], extra].concat(), json!({ "url": url }).to_string().as_bytes()).0;
+            let with_key: &[(&str, &str)] = &[("Authorization", &key)];
+            assert_eq!(pair(&[]).0, 409, "no public address yet: the page asks for one");
+            assert_eq!(save("https://office.example.com", &[]), 401, "the page key is needed");
+            for bad in ["http://office.example.com", "office.example.com", "https://office.example.com/office", ""] {
+                assert_eq!(save(bad, with_key), 400, "{bad}");
+            }
+            assert!(!dir.join("public-url").exists());
+            let (status, _, body) = request(port, "PUT", "/api/public-url", &[("Authorization", &key), ("Content-Type", "application/json")], br#"{"url":"https://Office.Example.com/"}"#);
+            assert_eq!((status, serde_json::from_str::<Value>(&body).unwrap()), (200, json!({ "address": "https://office.example.com" })));
+            #[cfg(unix)]
+            assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(dir.join("public-url")).unwrap().permissions()) & 0o777, 0o600);
+
+            let (status, head, body) = pair(&[]);
+            assert_eq!(status, 200);
+            assert!(head.to_lowercase().contains("cache-control: no-store"), "{head}");
+            let r: Value = serde_json::from_str(&body).unwrap();
+            let code = r["code"].as_str().unwrap();
+            assert!(code.len() == 9 && code.as_bytes()[4] == b'-' && code.bytes().filter(|&b| b != b'-').all(|b| b.is_ascii_uppercase() || (b'2'..=b'9').contains(&b)), "{code}");
+            assert_eq!(r["link"], format!("https://office.example.com/#code={}", code.replace('-', "")));
+            assert_eq!((r["address"].as_str(), r["expiresIn"].as_u64()), (Some("https://office.example.com"), Some(300)));
+            let (_, _, login) = request(port, "POST", "/api/login", &[tunnel, &[("Content-Type", "application/json")]].concat(), json!({ "code": code }).to_string().as_bytes());
+            assert_eq!(serde_json::from_str::<Value>(&login).unwrap()["token"], UI, "the code signs the device in through the tunnel");
+
+            assert_eq!(pair(tunnel).0, 403, "a device that came through the tunnel cannot let in more");
+            assert_eq!(save("https://elsewhere.example.com", &[with_key, tunnel].concat()), 403);
+            assert_eq!(std::fs::read_to_string(dir.join("public-url")).unwrap(), "https://office.example.com\n");
             let _ = std::fs::remove_dir_all(&dir);
         }).await.unwrap();
     }

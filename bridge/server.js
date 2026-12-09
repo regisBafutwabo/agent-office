@@ -14,7 +14,7 @@ import { scan, archivedChats } from './discover.js';
 import { pollOllama } from './ollama.js';
 import { listPacks, packFile, packsFolder, openPacksFolder, PACK_HEADERS } from './packs.js';
 import { changes, fileDiff, rootOf } from './changes.js';
-import { credentials, dataDir, same, hostOk, originOk, publicUrl, publicOk, bearer, hookToken, wsToken, CODES, redeemCode, forgetCodes, WS_PROTOCOL } from './auth.js';
+import { credentials, dataDir, same, hostOk, originOk, publicUrl, savePublicUrl, publicOk, bearer, hookToken, wsToken, CODES, issueCode, redeemCode, forgetCodes, WS_PROTOCOL } from './auth.js';
 import { outdatedPlugin } from './upgrade.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -48,8 +48,9 @@ function reached(req) {
   if (hostOk(host, PORT, EXTRA_HOSTS) && originOk(origin, host)) return 'local';
   return publicOk(host, origin, publicUrl(DATA)) ? 'public' : null;
 }
-// Hooks run on this computer, so nothing reaches them from the internet.
-const LOCAL_ONLY = new Set(['/hook', '/permission']);
+// Hooks run on this computer, so nothing reaches them from the internet. New devices are let in from this computer
+// too: a device that came in through the tunnel can't make pairing codes or move the public address.
+const LOCAL_ONLY = new Set(['/hook', '/permission', '/api/pair', '/api/public-url']);
 const isPage = req => same(bearer(req), CREDS.ui);
 const isHook = req => same(hookToken(req), CREDS.hook);
 // Where the hook came from: app, terminal, tty and chat id, for "Open in …" and "Open chat".
@@ -194,6 +195,24 @@ async function handle(req, res) {
   }
   if (req.method === 'POST' && url.pathname.startsWith('/api/face/')) { req.resume(); res.writeHead(204); res.end(); return; }   // only the desktop app's banners use faces
   if (req.method === 'POST' && url.pathname === '/api/packs/open') { req.resume(); res.writeHead(openPacksFolder() ? 204 : 500); res.end(); return; }
+  // "Connect a device": a pairing code (auth.js) and the link that carries it to the public address. 409: none set yet.
+  if (req.method === 'POST' && url.pathname === '/api/pair') {
+    req.resume();
+    const pub = publicUrl(DATA);
+    if (!pub) return deny(req, res, 409);
+    const code = issueCode('pair', DATA);
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify({ code: `${code.slice(0, 4)}-${code.slice(4)}`, link: `${pub.origin}/#code=${code}`, address: pub.origin, expiresIn: CODES.pair.lifeMs / 1000 }));
+    return;
+  }
+  // The page saves the public address. 400: not an https address. 409: AGENT_OFFICE_PUBLIC_URL sets it instead.
+  if (req.method === 'PUT' && url.pathname === '/api/public-url') {
+    if (process.env.AGENT_OFFICE_PUBLIC_URL) return deny(req, res, 409);
+    let text; try { text = JSON.parse(await readBody(req))?.url; } catch {}
+    const saved = savePublicUrl(text, DATA);
+    if (!saved) { res.writeHead(400); res.end(); return; }
+    res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ address: saved.origin })); return;
+  }
   if (req.method !== 'GET') return deny(req, res, 405);
   if (url.pathname === '/api/auth') { res.writeHead(204); res.end(); return; }   // the page asks whether its key still works
   if (url.pathname === '/api/state') { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(snapshot())); return; }
