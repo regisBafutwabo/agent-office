@@ -227,7 +227,7 @@ async function runSub(parent, type, task) {
 }
 function removeAgent(a) {
   seeAgent(a);
-  scene.remove(a.g); const i = agents.indexOf(a); if (i >= 0) agents.splice(i, 1);
+  a.g.parent?.remove(a.g); freeAgent(a); const i = agents.indexOf(a); if (i >= 0) agents.splice(i, 1);   // the parent is roofGroup on the terrace
   const pi = pickables.indexOf(a.hit); if (pi >= 0) pickables.splice(pi, 1);
   if (selected === a) select(null);
   uiDirty = true;
