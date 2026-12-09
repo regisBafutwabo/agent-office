@@ -24,7 +24,6 @@ function swingEnds(t0, t1, w) {
 // What each pose sounds like. A voice gets the stretch (t0, t1] of the agent's animation clock (a.animT) that this frame
 // moved through, and a memory m that lasts as long as the pose, and returns the sounds due in that stretch as
 // [time on that clock, cue in FOLEY, options]. Poses with no voice are quiet: thinking, waiting, idling, dancing.
-// Every floor and the roof deck are planks, so steps land on wood.
 const HEARD = {
   type(a, t0, t1, m) {
     m.keys ||= []; m.until ??= t0;
@@ -33,7 +32,7 @@ const HEARD = {
     return due;
   },
   read(a, t0, t1, m) {                                             // a page as it opens the book, then one now and then
-    m.next ??= t0;
+    m.next ??= t0 + .6;                                            // after any cup it sets down first
     if (m.next > t1) return [];
     const t = m.next; m.next = Math.max(m.next, t0) + 5 + 4 * hearRand();
     return [[t, 'pageTurn', {}]];
@@ -43,11 +42,20 @@ const HEARD = {
     m.skid = skidding;
     if (S && (S.hold > 0 || skidding)) return due;                 // crouched to go, or sliding: the feet stay put
     const pace = S ? 'run' : 'walk';
-    return due.concat(swingEnds(t0, t1, STRIDE[pace]).map(([t, foot]) => [t, 'footstep', { foot, pace, surface: 'wood' }]));
+    return due.concat(swingEnds(t0, t1, STRIDE[pace]).map(([t, foot]) => [t, 'footstep', { foot, pace, surface: groundUnder(a) }]));
   },
   pace: (a, t0, t1) => swingEnds(t0, t1, STRIDE.walk)              // softer as it slows to turn
-    .map(([t, foot]) => [t, 'footstep', { foot, pace: 'walk', surface: 'wood', gain: Math.abs(Math.cos(t * PACE_RATE)) }]).filter(c => c[2].gain > .25),
+    .map(([t, foot]) => [t, 'footstep', { foot, pace: 'walk', surface: groundUnder(a), gain: Math.abs(Math.cos(t * PACE_RATE)) }]).filter(c => c[2].gain > .25),
 };
+// The floors and the roof deck are planks, but the rugs muffle steps. Rugs never move, so their outlines are read off
+// the scene once.
+let hearRugs = null;
+function groundUnder(a) {
+  if (a.onRoof) return 'wood';
+  hearRugs ||= scene.children.filter(o => o.isMesh && (o.material === mats.rug || o.material === mats.rug2)).map(o => new THREE.Box3().setFromObject(o));
+  const p = worldPos(a);
+  return hearRugs.some(b => p.x >= b.min.x && p.x <= b.max.x && p.z >= b.min.z && p.z <= b.max.z) ? 'carpet' : 'wood';
+}
 
 // Where an agent's sound can be. Focused comes forward on exponential ramps. Background and off recede on curves that
 // slow as they arrive, the highs going first, as a sound does across a room. Times in seconds.
@@ -83,7 +91,7 @@ function listenTo(a) {
   lp.type = 'lowpass'; lp.Q.value = .5;
   gain.gain.setValueAtTime(HEAR_STATES.background.gain, now); lp.frequency.setValueAtTime(HEAR_STATES.background.hz, now);   // it comes into focus from across the room
   gain.connect(lp).connect(near).connect(pan || hearMaster); pan?.connect(hearMaster);
-  const s = { a, state: null, gain, lp, near, pan, pose: null, m: {}, mixIn: 0 };
+  const s = { a, state: null, gain, lp, near, pan, pose: null, m: {}, mixIn: 0, cup: !!a.cupDown?.visible };
   mixHearing(s, now, true); listening.push(s);
   return s;
 }
@@ -96,16 +104,16 @@ function hearSelected(dt, sdt) {
     if (focused?.state === 'focused') steer(focused, 'background');
     if (want) steer(listening.find(s => s.a === want) || listenTo(want), 'focused');
   }
-  if (!audible()) return;
-  const now = actx.currentTime;
+  // With the tab away the voices still run, so nothing piles up to play all at once on the way back.
+  const now = actx.currentTime, hear = audible();
   for (const s of listening) {
-    const a = s.a;
-    if ((s.mixIn -= dt) <= 0) { s.mixIn = .1; mixHearing(s, now); }
-    const pose = animationPose(a, a.path.length > 0);
+    const a = s.a, pose = animationPose(a, a.path.length > 0), cup = !!a.cupDown?.visible;
+    if (hear && (s.mixIn -= dt) <= 0) { s.mixIn = .1; mixHearing(s, now); }
     if (pose !== s.pose) { s.pose = pose; s.m = {}; }
-    const voice = HEARD[pose];
-    if (!voice || !sdt) continue;
-    for (const [t, cue, opts] of voice(a, a.animT - sdt, a.animT, s.m))
+    const due = HEARD[pose] && sdt ? HEARD[pose](a, a.animT - sdt, a.animT, s.m) : [];
+    if (cup && !s.cup) due.push([a.animT, 'cupSetDown', {}]);       // a takeaway coffee set down, to free the hands
+    s.cup = cup;
+    if (hear) for (const [t, cue, opts] of due)
       FOLEY[cue](actx, s.gain, Math.max(now, now + HEAR_LEAD + (t - a.animT) / speed), { gain: 1, rng: hearRand, ...opts });
   }
 }
