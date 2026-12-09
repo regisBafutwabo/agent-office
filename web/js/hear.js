@@ -86,7 +86,7 @@ const HEAR_STATES = {
 const HEAR_HIDDEN = .2;                                            // every sound fades this fast while the tab is away, and back
 // The agent you've selected is focused, and the one you had before it stays in the background. Each one's sound runs
 // through its own bus: gain → lowpass → near (camera distance) → pan → master (the tab) → speakers.
-const listening = [];                                              // [{ a, state, gain, lp, near, pan, pose, m, mixIn }]
+const listening = [];                                              // [{ a, state, gain, lp, near, pan, pose, m, mixIn, move }]
 let hearMaster = null;
 const audible = () => !document.hidden || renderer.xr.isPresenting;
 // Stops whatever a param was doing and holds it where it is now, so the next move starts there and never jumps.
@@ -95,9 +95,19 @@ function holdParam(p, now) {
   if (p.cancelAndHoldAtTime) { p.cancelAndHoldAtTime(now); return; }
   const v = p.value; p.cancelScheduledValues(now); p.setValueAtTime(v, now);
 }
+// How loud a bus is and how far its filter is open at `now`, partway through the last move steer gave it.
+function hearLevel(s, now) {
+  const { at, from, to } = s.move, S = HEAR_STATES[to], dt = now - at;
+  if (S.ramp) { const u = Math.min(1, dt / S.ramp); return { gain: from.gain * (S.gain / from.gain) ** u, hz: from.hz * (S.hz / from.hz) ** u }; }
+  return { gain: S.gain + (from.gain - S.gain) * Math.exp(-dt / S.gainTau), hz: S.hz + (from.hz - S.hz) * Math.exp(-dt / S.hzTau) };
+}
+// Each move starts from where the last one has got to, worked out here rather than held: Chrome's cancelAndHoldAtTime
+// holds 0 or a wrong level when it cuts into these curves, and a param's value stops updating while nothing sounds
+// through the bus. Either way an agent you pick again would drop out of hearing for a moment.
 function steer(s, state) {
-  const S = HEAR_STATES[state], now = actx.currentTime, g = s.gain.gain, f = s.lp.frequency;
-  s.state = state; holdParam(g, now); holdParam(f, now);
+  const S = HEAR_STATES[state], now = actx.currentTime, g = s.gain.gain, f = s.lp.frequency, from = hearLevel(s, now);
+  s.state = state; s.move = { at: now, from, to: state };
+  g.cancelScheduledValues(now); g.setValueAtTime(from.gain, now); f.cancelScheduledValues(now); f.setValueAtTime(from.hz, now);
   if (S.ramp) { g.exponentialRampToValueAtTime(S.gain, now + S.ramp); f.exponentialRampToValueAtTime(S.hz, now + S.ramp); }
   else { g.setTargetAtTime(S.gain, now, S.gainTau); f.setTargetAtTime(S.hz, now, S.hzTau); }
   if (state !== 'off') return;
@@ -137,7 +147,8 @@ function listenTo(a) {
   lp.type = 'lowpass'; lp.Q.value = .5;
   gain.gain.setValueAtTime(HEAR_STATES.background.gain, now); lp.frequency.setValueAtTime(HEAR_STATES.background.hz, now);   // it comes into focus from across the room
   gain.connect(lp).connect(near).connect(pan || hearMaster); pan?.connect(hearMaster);
-  const s = { a, state: null, gain, lp, near, pan, pose: null, m: {}, mixIn: 0, cup: !!a.cupDown?.visible, tune: null };
+  const s = { a, state: null, gain, lp, near, pan, pose: null, m: {}, mixIn: 0, cup: !!a.cupDown?.visible, tune: null,
+    move: { at: now, from: HEAR_STATES.background, to: 'background' } };
   mixHearing(s, now, true); listening.push(s);
   return s;
 }
