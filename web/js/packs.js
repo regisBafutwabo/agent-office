@@ -9,8 +9,25 @@ function vendorScript(src) {
 }
 async function gltf(url) {
   if (!THREE.GLTFLoader) await vendorScript('vendor/GLTFLoader.js');
-  if (!packModels.has(url)) packModels.set(url, new THREE.GLTFLoader().loadAsync(url).then(m => { m.scene.traverse(o => o.isMesh && [].concat(o.material).forEach(r128Look)); return m.scene; }));
+  if (!packModels.has(url)) packModels.set(url, loadPackModel(url).then(m => { m.scene.traverse(o => o.isMesh && [].concat(o.material).forEach(r128Look)); return m.scene; }));
   return packModels.get(url);
+}
+// Through the tunnel pack files need the office's key (bridge/server.js), and the loader can't send it for a .gltf's
+// own buffers and textures in every browser (Firefox loads textures as plain images). So the page fetches each file
+// with the key and hands the loader the model, with blob: addresses in place of the files it names.
+async function loadPackModel(url) {
+  const get = async u => { const r = await officeAuth.fetch(u); if (!r.ok) throw new Error(`${u}: ${r.status}`); return r; };
+  const loader = new THREE.GLTFLoader(), base = url.slice(0, url.lastIndexOf('/') + 1), parse = data => new Promise((ok, fail) => loader.parse(data, base, ok, fail));
+  const r = await get(url);
+  if (!/\.gltf$/i.test(url)) return parse(await r.arrayBuffer());
+  const json = await r.json(), made = [];
+  await Promise.all([...(json.buffers || []), ...(json.images || [])].map(async item => {
+    if (typeof item.uri !== 'string' || /^(data|blob):/i.test(item.uri)) return;
+    const u = new URL(item.uri, location.origin + base);
+    if (u.origin !== location.origin) return;                         // the office serves no such file: left to fail as before
+    item.uri = URL.createObjectURL(await (await get(u.pathname + u.search)).blob()); made.push(item.uri);
+  }));
+  try { return await parse(JSON.stringify(json)); } finally { made.forEach(u => URL.revokeObjectURL(u)); }
 }
 // three r128 can't show velvet (KHR_materials_sheen) and the office has no environment map for metals to reflect,
 // so both would render near-black: velvet takes its sheen color, metals keep a little shine instead.

@@ -18,8 +18,8 @@ use axum::{
     http::{header, HeaderMap, HeaderValue, StatusCode, Uri},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post},
-    Json, Router,
+    routing::{get, post, put},
+    Extension, Json, Router,
 };
 use rust_embed::RustEmbed;
 use serde_json::{json, Value};
@@ -27,7 +27,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, oneshot};
 
 #[derive(RustEmbed)]
@@ -46,6 +46,16 @@ const APPROVAL_HOLD: Duration = Duration::from_secs(45);
 
 /// The largest message an office page may send over its WebSocket.
 const MAX_WS_MESSAGE: usize = 64 * 1024;
+
+/// How often a socket that came through the tunnel checks that the office still has that public address.
+const ADDRESS_CHECK: Duration = Duration::from_secs(1);
+
+/// A page that can't keep up (a slow phone through the tunnel) falls behind the 256 messages the office keeps for
+/// it, or takes longer than WRITE_TIMEOUT to take one. Its socket then closes with BEHIND (4000): the page connects
+/// again and starts from a fresh snapshot, instead of silently missing what it fell behind on. bridge/server.js
+/// does the same.
+const WRITE_TIMEOUT: Duration = if cfg!(test) { Duration::from_secs(1) } else { Duration::from_secs(10) };
+const BEHIND: u16 = 4000;
 
 /// Called after every accepted event, with the store still locked, so the app can update its tray and notify.
 pub type OnChange = Box<dyn Fn(&Store, &Value) + Send + Sync>;
@@ -75,8 +85,27 @@ struct Shared {
     /// Kinds of hooks refused for a missing or wrong key ({agent, reason, count, at}), so the office can say they
     /// need updating instead of silently showing no sessions.
     outdated: Mutex<Vec<Value>>,
+    /// Wrong pairing codes typed at /api/login, which make the client that typed them wait a minute (auth::WrongCodes).
+    wrong_codes: Mutex<auth::WrongCodes>,
 }
 type AppState = Arc<Shared>;
+
+impl Shared {
+    /// Whether the office answers this Host as this computer (auth::host_ok).
+    fn local_host(&self, host: &str) -> bool {
+        auth::host_ok(Some(host), self.port, &self.extra_hosts)
+    }
+    /// The public address, unless it is one this computer answers to (auth::public_url). Read again each time, so
+    /// setting it from the page works at once.
+    fn public_url(&self) -> Option<auth::PublicUrl> {
+        auth::public_url(&self.creds.dir, |h| self.local_host(h))
+    }
+}
+
+/// Host names besides localhost and IP addresses that may address this office.
+fn allowed_hosts() -> Vec<String> {
+    std::env::var("AGENT_OFFICE_ALLOWED_HOSTS").unwrap_or_default().split(',').map(|h| h.trim().to_ascii_lowercase()).filter(|h| !h.is_empty()).collect()
+}
 
 fn broadcast(st: &Shared, msg: Value) {
     let _ = st.tx.send(msg.to_string());
@@ -93,10 +122,11 @@ pub fn router(port: u16, creds: Credentials, on_change: OnChange) -> Router {
         seq: AtomicU64::new(0),
         creds,
         port,
-        extra_hosts: std::env::var("AGENT_OFFICE_ALLOWED_HOSTS").unwrap_or_default().split(',').map(|h| h.trim().to_ascii_lowercase()).filter(|h| !h.is_empty()).collect(),
+        extra_hosts: allowed_hosts(),
         music: Mutex::new(Value::Null),
         music_listeners: AtomicUsize::new(0),
         outdated: Mutex::new(Vec::new()),
+        wrong_codes: Mutex::new(auth::WrongCodes::default()),
     });
     // Chats that were already running move in from watch_logs' first scan, right after the office starts listening.
     // Reading project folders can wait on a macOS permission prompt (Documents, Desktop…); the office must open anyway.
@@ -108,6 +138,8 @@ pub fn router(port: u16, creds: Credentials, on_change: OnChange) -> Router {
         .route("/api/state", get(state_json))
         .route("/api/auth", get(|| async { StatusCode::NO_CONTENT }))
         .route("/api/login", post(login))
+        .route("/api/pair", post(pair))
+        .route("/api/public-url", put(set_public_url))
         .route("/api/changes", get(changes_json))
         .route("/api/changes/diff", get(changes_diff))
         .route("/api/log", post(client_log))
@@ -153,6 +185,8 @@ async fn save_face(Path((session, mood)): Path<(String, String)>, body: Bytes) -
 /// Serve on 127.0.0.1 (and ::1, so http://localhost works everywhere). If the port is taken by another
 /// office (say `npm start`), the window uses that one meanwhile and this server takes over once it stops.
 pub async fn run(port: u16, creds: Credentials, on_change: OnChange) {
+    let extra = allowed_hosts();
+    let public = auth::public_url(&creds.dir, |h| auth::host_ok(Some(h), port, &extra));
     let app = router(port, creds, on_change);
     let mut waiting = false;
     let listener = loop {
@@ -174,6 +208,9 @@ pub async fn run(port: u16, creds: Credentials, on_change: OnChange) {
         });
     }
     println!("Agent Office is running at http://localhost:{port}{}", if waiting { " (took over the port)" } else { "" });
+    if let Some(url) = public {
+        println!("Also open through your tunnel at {}", url.origin);
+    }
     if let Err(err) = axum::serve(listener, app).await {
         eprintln!("Agent Office server stopped: {err}");
     }
@@ -255,36 +292,60 @@ async fn rescan(st: &AppState) {
     }
 }
 
-enum Key { None, Page, Hook }
+/// How a request reached the office (guard): from this computer, or through the tunnel to the public address it names.
+#[derive(Clone, Debug, PartialEq)]
+enum Via { Local, Public(String) }
 
-/// Which key a path needs. Everything under /api/ but app icons (plain <img> tags, nothing private) and the
-/// one-time-code login needs the page's; the page itself, its scripts and pack models are public.
+/// Hook and LocalPage paths answer only on this computer, never through the tunnel: hooks run here, and new devices
+/// are let in from here, so a device that came in through the tunnel can't make pairing codes or move the address.
+/// TunnelPage paths need the page's key only through the tunnel: app icons and pack files are plain <img> tags and
+/// models on this computer, with nothing private in them, but through the tunnel each new icon asks macOS
+/// (focus::app_icon), and a pack's files are yours to share, not the internet's.
+enum Key { None, Page, Hook, LocalPage, TunnelPage }
+
+/// Which key a path needs. Everything under /api/ but app icons and the one-time-code login needs the page's; the
+/// page itself and its scripts are public, and pack files are public on this computer.
 fn key_for(path: &str) -> Key {
     match path {
         "/hook" | "/permission" => Key::Hook,
         "/ws" => Key::Page,
         "/api/login" => Key::None,
-        p if p.starts_with("/api/") && !p.starts_with("/api/app-icon/") => Key::Page,
+        "/api/pair" | "/api/public-url" => Key::LocalPage,
+        p if p.starts_with("/api/app-icon/") || p.starts_with("/packs/") => Key::TunnelPage,
+        p if p.starts_with("/api/") => Key::Page,
         _ => Key::None,
     }
 }
 
 /// Every request must name this office in Host (a rebound web domain can't), come from this office if a browser
 /// sent it (Origin), and carry the key its path needs. Responses are never sniffed into another type.
-async fn guard(State(st): State<AppState>, req: Request, next: Next) -> Response {
+/// A request through a tunnel names the office's public address instead, and must have reached Cloudflare over https.
+/// The public address is checked first, so it never passes for this computer.
+async fn guard(State(st): State<AppState>, mut req: Request, next: Next) -> Response {
     let h = req.headers();
     let get = |name: header::HeaderName| h.get(name).and_then(|v| v.to_str().ok());
     let host = get(header::HOST);
     // An Origin that isn't text counts as foreign, not as missing.
     let origin = h.get(header::ORIGIN).map(|v| v.to_str().unwrap_or("\0"));
-    if !auth::host_ok(host, st.port, &st.extra_hosts) || !auth::origin_ok(origin, host) {
+    let url = st.public_url().filter(|u| auth::public_ok(host, origin, Some(u)));
+    let public = url.is_some();
+    let reached = if public {
+        auth::visitor_https(get(header::HeaderName::from_static("x-forwarded-proto")), get(header::HeaderName::from_static("cf-visitor")))
+    } else {
+        host.is_some_and(|h| st.local_host(h)) && auth::origin_ok(origin, host)
+    };
+    if !reached {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if public && matches!(key_for(req.uri().path()), Key::Hook | Key::LocalPage) {
         return StatusCode::FORBIDDEN.into_response();
     }
     let allowed = match key_for(req.uri().path()) {
         Key::None => true,
+        Key::TunnelPage if !public => true,
         Key::Hook => auth::same(h.get(auth::HOOK_HEADER).and_then(|v| v.to_str().ok()), &st.creds.hook),
         Key::Page if req.uri().path() == "/ws" => auth::same(auth::ws_token(get(header::SEC_WEBSOCKET_PROTOCOL)), &st.creds.ui),
-        Key::Page => auth::same(auth::bearer(get(header::AUTHORIZATION)), &st.creds.ui),
+        Key::Page | Key::LocalPage | Key::TunnelPage => auth::same(auth::bearer(get(header::AUTHORIZATION)), &st.creds.ui),
     };
     if !allowed {
         if matches!(key_for(req.uri().path()), Key::Hook) {
@@ -293,6 +354,7 @@ async fn guard(State(st): State<AppState>, req: Request, next: Next) -> Response
         // No body: an old permission hook prints whatever comes back, and nothing means Claude Code asks as usual.
         return StatusCode::UNAUTHORIZED.into_response();
     }
+    req.extensions_mut().insert(url.map_or(Via::Local, |u| Via::Public(u.host)));
     let mut res = next.run(req).await;
     res.headers_mut().entry(header::X_CONTENT_TYPE_OPTIONS).or_insert(HeaderValue::from_static("nosniff"));
     res
@@ -323,12 +385,70 @@ fn refused_hook(st: &Shared, h: &HeaderMap, query: Option<&str>) {
     (st.on_change)(&store, &json!({ "type": "HooksOutdated", "agent": agent, "reason": reason }));
 }
 
-/// The app's "Open in browser" link carries a one-time code (auth::launch_code); the page trades it for its key.
-async fn login(State(st): State<AppState>, body: Bytes) -> Response {
+/// A one-time code (auth::issue) trades for the page's key: the "Open in browser" link, or the pairing code a phone,
+/// tablet or TV was given. Any office holding the port redeems them. Through the tunnel only a pairing code works:
+/// launch codes are for this computer. The kind is checked first, so a code of the wrong kind isn't used up. Pairing
+/// codes are short enough to guess, so wrong ones make the client that typed them wait a minute (auth::WrongCodes).
+/// The check, the code and the count happen under one lock, so two requests at once can't both slip past a pause.
+/// bridge/server.js answers the same.
+async fn login(State(st): State<AppState>, Extension(via): Extension<Via>, headers: HeaderMap, body: Bytes) -> Response {
     let code = serde_json::from_slice::<Value>(&body).ok().and_then(|v| v["code"].as_str().map(String::from));
-    match code {
-        Some(code) if auth::redeem(&st.creds.dir, &code) => Json(json!({ "token": st.creds.ui })).into_response(),
-        _ => StatusCode::UNAUTHORIZED.into_response(),
+    let kind = code.as_deref().and_then(auth::CodeKind::of);
+    let pair = kind == Some(auth::CodeKind::Pair);
+    let client = auth::pairing_client(via != Via::Local, headers.get("cf-connecting-ip").and_then(|v| v.to_str().ok()));
+    let paused = {
+        let mut wrong = st.wrong_codes.lock().unwrap();
+        let now = Instant::now();
+        if let Some(wait) = wrong.paused(&client, now).filter(|_| pair) {
+            let secs = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
+            return (StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER, secs.to_string())]).into_response();
+        }
+        let allowed = kind.is_some_and(|k| via == Via::Local || k == auth::CodeKind::Pair);
+        if allowed && code.is_some_and(|c| auth::redeem(&st.creds.dir, &c).is_some()) {
+            return ([(header::CACHE_CONTROL, "no-store")], Json(json!({ "token": st.creds.ui }))).into_response();
+        }
+        if pair { wrong.add(&client, now) } else { None }
+    };
+    match paused {
+        Some(auth::Pause::Client) => eprintln!("A device typed 5 wrong pairing codes. It must wait a minute before it can try again; other devices can still connect. If it wasn't you, protect the public address with Cloudflare Access (docs/remote-access.md)."),
+        Some(auth::Pause::Tunnel) => eprintln!("Devices typed {} wrong pairing codes through the tunnel. For a minute no device can connect with a code through the tunnel; the codes waiting work again after that. If it wasn't you, protect the public address with Cloudflare Access (docs/remote-access.md).", auth::WrongCodes::TUNNEL_LIMIT),
+        None => {}
+    }
+    if let Some(p) = paused {
+        let who = if p == auth::Pause::Client { "client" } else { "tunnel" };
+        broadcast(&st, json!({ "type": "pairing-paused", "who": who, "seconds": auth::WrongCodes::PAUSE.as_secs() }));
+    }
+    StatusCode::UNAUTHORIZED.into_response()
+}
+
+/// "Connect a device": a pairing code (auth::CodeKind::Pair) and the link that carries it to the public address.
+/// 409: none set yet. bridge/server.js answers the same.
+async fn pair(State(st): State<AppState>) -> Response {
+    let Some(url) = st.public_url() else { return StatusCode::CONFLICT.into_response() };
+    match auth::issue(&st.creds.dir, auth::CodeKind::Pair) {
+        Ok(code) => ([(header::CACHE_CONTROL, "no-store")], Json(json!({
+            "code": format!("{}-{}", &code[..4], &code[4..]), "link": format!("{}/#code={code}", url.origin),
+            "address": url.origin, "expiresIn": auth::CodeKind::Pair.life().as_secs(),
+        }))).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/// The page saves the public address. 400: not an https address, or one this computer answers to itself (with a
+/// message for the page). 409: AGENT_OFFICE_PUBLIC_URL sets it instead. bridge/server.js answers the same.
+async fn set_public_url(State(st): State<AppState>, body: Bytes) -> Response {
+    if std::env::var_os("AGENT_OFFICE_PUBLIC_URL").is_some_and(|v| !v.is_empty()) {
+        return StatusCode::CONFLICT.into_response();
+    }
+    let text = serde_json::from_slice::<Value>(&body).ok().and_then(|v| v["url"].as_str().map(String::from)).unwrap_or_default();
+    if auth::parse_public_url(&text).is_some_and(|u| st.local_host(&u.host)) {
+        let message = "That is an address of this computer, not of your tunnel. Type the address that Cloudflare gives the office, such as https://office.example.com.";
+        return (StatusCode::BAD_REQUEST, Json(json!({ "message": message }))).into_response();
+    }
+    match auth::save_public_url(&st.creds.dir, &text) {
+        Ok(Some(url)) => Json(json!({ "address": url.origin })).into_response(),
+        Ok(None) => StatusCode::BAD_REQUEST.into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
 
@@ -420,12 +540,16 @@ async fn permission(State(st): State<AppState>, Query(query): Query<HashMap<Stri
     Json(json!({ "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": decision_json } })).into_response()
 }
 
-/// Real app icons for the office (floor signs, lift, agent list): /api/app-icon/com.openai.codex.png
-async fn app_icon(Path(file): Path<String>) -> Response {
+/// Real app icons for the office (floor signs, lift, agent list): /api/app-icon/com.openai.codex.png. This computer
+/// keeps them a day. Through the tunnel an icon is for a device that showed the key: no browser or cache on the way
+/// may keep it. bridge/server.js answers the same.
+async fn app_icon(Extension(via): Extension<Via>, Path(file): Path<String>) -> Response {
     let bundle = file.trim_end_matches(".png").to_string();
+    let cache = if via == Via::Local { "max-age=86400" } else { "no-store" };
     match tokio::task::spawn_blocking(move || focus::app_icon(&bundle)).await.ok().flatten() {
-        Some(png) => ([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "max-age=86400")], png).into_response(),
-        None => StatusCode::NOT_FOUND.into_response(),
+        Some(png) => ([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, cache)], png).into_response(),
+        None if via == Via::Local => StatusCode::NOT_FOUND.into_response(),
+        None => (StatusCode::NOT_FOUND, [(header::CACHE_CONTROL, cache)]).into_response(),
     }
 }
 
@@ -512,24 +636,31 @@ async fn state_json(State(st): State<AppState>) -> Json<Value> {
 }
 
 /// The page offered its key as a subprotocol (checked in guard); it gets "agent-office" back, as browsers require.
-async fn ws(State(st): State<AppState>, upgrade: WebSocketUpgrade) -> Response {
-    upgrade.protocols([auth::WS_PROTOCOL]).max_message_size(MAX_WS_MESSAGE).max_frame_size(MAX_WS_MESSAGE).on_upgrade(move |socket| client(socket, st))
+async fn ws(State(st): State<AppState>, Extension(via): Extension<Via>, upgrade: WebSocketUpgrade) -> Response {
+    upgrade.protocols([auth::WS_PROTOCOL]).max_message_size(MAX_WS_MESSAGE).max_frame_size(MAX_WS_MESSAGE).on_upgrade(move |socket| client(socket, st, via))
 }
 
-async fn client(mut socket: WebSocket, st: AppState) {
+/// A device that came in through the tunnel keeps its socket only while the office keeps that address: changing or
+/// removing it (Connect a device, the public-url file) closes the socket, as a new one would be refused.
+async fn client(mut socket: WebSocket, st: AppState, via: Via) {
+    let public = match via { Via::Public(host) => Some(host), Via::Local => None };
+    let mut recheck = tokio::time::interval(ADDRESS_CHECK);
     let mut rx = st.tx.subscribe();
     let mut first = snapshot(&st);
     first["type"] = "snapshot".into();
-    if socket.send(Message::Text(first.to_string().into())).await.is_err() {
+    if !send_within(&mut socket, Message::Text(first.to_string().into())).await {
         return;
     }
     let mut visible = false;
     let mut wants_music = false;
     loop {
         tokio::select! {
+            _ = recheck.tick(), if public.is_some() => if st.public_url().map(|u| u.host) != public { break },
             msg = rx.recv() => match msg {
-                Ok(text) => if socket.send(Message::Text(text.into())).await.is_err() { break },
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                // A page that takes nothing for WRITE_TIMEOUT wouldn't take a close message either: dropping the
+                // socket ends the connection, and the page connects again all the same.
+                Ok(text) => if !send_within(&mut socket, Message::Text(text.into())).await { break },
+                Err(broadcast::error::RecvError::Lagged(_)) => { too_far_behind(&mut socket).await; break }
                 Err(_) => break,
             },
             incoming = socket.recv() => match incoming {
@@ -563,7 +694,7 @@ async fn client(mut socket: WebSocket, st: AppState) {
                                 None => Err("That session has ended".into()),
                             };
                             let reply = match result { Ok(m) => json!({ "type": "focus-result", "ok": true, "message": m }), Err(m) => json!({ "type": "focus-result", "ok": false, "message": m }) };
-                            if socket.send(Message::Text(reply.to_string().into())).await.is_err() { break; }
+                            if !send_within(&mut socket, Message::Text(reply.to_string().into())).await { break; }
                         }
                         Some("code") => {
                             // "Show code" in Customize
@@ -574,7 +705,7 @@ async fn client(mut socket: WebSocket, st: AppState) {
                         Some("rescan") => {
                             // "Check again" on an empty office: look for running chats now instead of within 10 s.
                             rescan(&st).await;
-                            if socket.send(Message::Text(json!({ "type": "rescanned" }).to_string().into())).await.is_err() { break; }
+                            if !send_within(&mut socket, Message::Text(json!({ "type": "rescanned" }).to_string().into())).await { break; }
                         }
                         Some("decide") => {
                             let decision = match msg["decision"].as_str() { Some("allow") => "allow", Some("deny") => "deny", _ => "defer" };
@@ -597,6 +728,17 @@ async fn client(mut socket: WebSocket, st: AppState) {
     }
 }
 
+/// Sends one message; false when the page is gone or doesn't take it within WRITE_TIMEOUT.
+async fn send_within(socket: &mut WebSocket, msg: Message) -> bool {
+    matches!(tokio::time::timeout(WRITE_TIMEOUT, socket.send(msg)).await, Ok(Ok(())))
+}
+
+/// Closes a page's socket with BEHIND, so it connects again for a fresh snapshot.
+async fn too_far_behind(socket: &mut WebSocket) {
+    use axum::extract::ws::CloseFrame;
+    let _ = send_within(socket, Message::Close(Some(CloseFrame { code: BEHIND, reason: "Too far behind".into() }))).await;
+}
+
 async fn three() -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "text/javascript")], THREE_JS)
 }
@@ -613,7 +755,8 @@ async fn pack_file(Path(rel): Path<String>) -> Response {
 
 /// The page's policy: it runs only its own scripts, the inline ones it shipped with (by hash) and files from this
 /// office, so markup that slips into the page can't run code or read its key. bridge/server.js sends the same one.
-fn page_policy(html: &[u8], host: &str) -> String {
+/// Its socket is wss:// through the tunnel: Safari doesn't count wss:// as 'self' for an https page.
+fn page_policy(html: &[u8], socket: &str) -> String {
     use base64::Engine;
     use sha2::Digest;
     let text = String::from_utf8_lossy(html);
@@ -629,22 +772,40 @@ fn page_policy(html: &[u8], host: &str) -> String {
     [
         "default-src 'self'".to_string(), format!("script-src 'self'{hashes}"),
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com".into(), "font-src 'self' https://fonts.gstatic.com".into(),
-        "img-src 'self' data: blob:".into(), format!("connect-src 'self' ws://{host} data: blob:"), "media-src 'self' data: blob:".into(),
+        "img-src 'self' data: blob:".into(), format!("connect-src 'self' {socket} data: blob:"), "media-src 'self' data: blob:".into(),
         "worker-src 'self' blob:".into(), "object-src 'none'".into(), "base-uri 'none'".into(), "form-action 'none'".into(), "frame-ancestors 'none'".into(),
     ].join("; ")
 }
 
-async fn asset(uri: Uri, headers: HeaderMap) -> Response {
+/// Whether `path` is a link out of web/. A release build holds web/ inside the app, so nothing on disk is read. A debug
+/// build reads web/ from disk, and rust-embed follows links there wherever they point, so those are refused, as
+/// bridge/server.js refuses them.
+fn link_out_of_web(path: &str) -> bool {
+    if !cfg!(debug_assertions) { return false; }
+    let web = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web");
+    match (web.join(path).canonicalize(), web.canonicalize()) {
+        (Ok(file), Ok(web)) => !file.starts_with(web),
+        _ => false,
+    }
+}
+
+async fn asset(Extension(via): Extension<Via>, uri: Uri, headers: HeaderMap) -> Response {
     let path = uri.path().trim_start_matches('/');
     let path = if path.is_empty() { "index.html" } else { path };
+    if link_out_of_web(path) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     match Web::get(path) {
         Some(file) => {
             let mime = mime_guess::from_path(path).first_or_octet_stream();
             // say it's UTF-8, or characters like "·" and "…" show up garbled
             let content_type = if mime.type_() == "text" { format!("{mime}; charset=utf-8") } else { mime.to_string() };
             let policy = (mime.subtype() == "html").then(|| {
-                // guard() already checked Host names this office, so it is safe to name in the policy.
-                page_policy(&file.data, headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("localhost"))
+                // guard() already checked Host names this office, so it is safe to name in the policy. Through the
+                // tunnel it is the public address, reached over https.
+                let host = headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("localhost");
+                let scheme = if via == Via::Local { "ws" } else { "wss" };
+                page_policy(&file.data, &format!("{scheme}://{host}"))
             });
             let mut res = ([(header::CONTENT_TYPE, content_type), (header::CACHE_CONTROL, "no-cache".to_string())], file.data.into_owned()).into_response();
             if let Some(policy) = policy.and_then(|p| HeaderValue::from_str(&p).ok()) {
@@ -667,6 +828,8 @@ mod tests {
 
     const UI: &str = "1111111111111111111111111111111111111111111111111111111111111111";
     const HOOK: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+    /// What Cloudflare adds to each request it sends through the tunnel: the visitor came over https.
+    const TUNNEL: [(&str, &str); 2] = [("X-Forwarded-Proto", "https"), ("Cf-Visitor", r#"{"scheme":"https"}"#)];
 
     /// A server on a free port with fixed test keys; never the running office.
     async fn serve() -> u16 {
@@ -732,6 +895,21 @@ mod tests {
             let _ = self.0.write_all(&f);
         }
         fn text(&mut self, t: &str) { self.send(1, t.as_bytes()); }
+        /// Whether the server closes this socket within `wait`, skipping any messages before that.
+        fn closes_within(&mut self, wait: Duration) -> bool {
+            let end = Instant::now() + wait;
+            let mut buf = [0u8; 4096];
+            loop {
+                let left = end.saturating_duration_since(Instant::now());
+                if left.is_zero() { return false; }
+                self.0.set_read_timeout(Some(left)).unwrap();
+                match self.0.read(&mut buf) {
+                    Ok(0) => return true,
+                    Ok(_) => {}
+                    Err(e) => return !matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut),
+                }
+            }
+        }
         /// The next text message of this type, skipping others; None when the server closed the socket.
         fn next(&mut self, kind: &str) -> Option<Value> {
             loop {
@@ -894,6 +1072,141 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn through_a_tunnel_the_office_answers_at_its_public_address_and_only_there() {
+        let dir = std::env::temp_dir().join(format!("office-public-{}-{}", std::process::id(), auth::random_hex()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let port = serve_with(dir.clone(), Box::new(|_, _| {})).await;
+        tokio::task::spawn_blocking(move || {
+            let (pub_host, key, file) = ("office.example.com", format!("Bearer {UI}"), dir.join("public-url"));
+            let state = |extra: &[(&str, &str)]| request(port, "GET", "/api/state", &[&[("Authorization", key.as_str())], &TUNNEL[..], extra].concat(), b"").0;
+            assert_eq!(state(&[("Host", pub_host)]), 403, "no public address set: refused");
+            std::fs::write(&file, "https://office.example.com\n").unwrap(); // what the page saves; read on each request, no restart
+            assert_eq!(state(&[("Host", pub_host)]), 200);
+            assert_eq!(state(&[("Host", pub_host), ("Origin", "https://office.example.com")]), 200);
+            let here = format!("{pub_host}:{port}");
+            let refused: [&[(&str, &str)]; 5] = [&[("Host", pub_host), ("Origin", "http://office.example.com")], &[("Host", pub_host), ("Origin", "https://evil.example")],
+                &[("Host", "evil.example")], &[("Host", &here)], &[("Host", "evil.example"), ("Origin", "https://office.example.com")]];
+            for h in refused {
+                assert_eq!(state(h), 403, "{h:?}");
+            }
+            assert_eq!(request(port, "GET", "/api/state", &[&[("Host", pub_host)], &TUNNEL[..]].concat(), b"").0, 401, "the key is still needed");
+            let (status, head, _) = request(port, "GET", "/", &[&[("Host", pub_host)], &TUNNEL[..]].concat(), b"");
+            assert_eq!(status, 200);
+            assert!(head.contains(&format!("connect-src 'self' wss://{pub_host} ")), "{head}");
+            let protocols = format!("agent-office, agent-office.token.{UI}");
+            let mut ws = Ws::open(port, &protocols, &[&[("Host", pub_host), ("Origin", "https://office.example.com")], &TUNNEL[..]].concat()).expect("the live socket opens through the tunnel");
+            assert!(ws.next("snapshot").unwrap()["sessions"].is_array());
+            assert_eq!(Ws::open(port, &protocols, &[&[("Host", pub_host), ("Origin", "http://office.example.com")], &TUNNEL[..]].concat()).err(), Some(403));
+            // Hooks run on this computer: the internet can't report events, even with the hook key, or make the office say hooks are outdated.
+            let ev = r#"{"hook_event_name":"SessionStart","session_id":"from-afar","cwd":"/tmp"}"#;
+            for path in ["/hook", "/permission"] {
+                assert_eq!(request(port, "POST", path, &[&[("Host", pub_host), ("X-Agent-Office-Token", HOOK)], &TUNNEL[..]].concat(), ev.as_bytes()).0, 403, "{path}");
+            }
+            // App icons: keyless on this computer, as <img> tags; through the tunnel each new one would ask macOS, so the key.
+            let icon = |extra: &[(&str, &str)]| request(port, "GET", "/api/app-icon/nope.png", extra, b"").0;
+            assert_eq!(icon(&[&[("Host", pub_host)], &TUNNEL[..]].concat()), 401);
+            assert_eq!(icon(&[&[("Host", pub_host), ("Authorization", key.as_str())], &TUNNEL[..]].concat()), 404, "with the key it is looked up: no such app");
+            assert_eq!(icon(&[]), 404, "on this computer no key is needed");
+            let cache = |bundle: &str, extra: &[(&str, &str)]| {
+                let (status, head, _) = request(port, "GET", &format!("/api/app-icon/{bundle}.png"), extra, b"");
+                (status, head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("cache-control: ").map(str::to_string)))
+            };
+            let far = [&[("Host", pub_host), ("Authorization", key.as_str())], &TUNNEL[..]].concat();
+            assert_eq!(cache("nope", &far), (404, Some("no-store".into())), "nothing on the way keeps an answer through the tunnel");
+            if cfg!(target_os = "macos") && cache("com.apple.finder", &[]).0 == 200 {   // a real icon, where macOS can look one up
+                assert_eq!(cache("com.apple.finder", &[]), (200, Some("max-age=86400".into())), "this computer keeps icons a day");
+                assert_eq!(cache("com.apple.finder", &far), (200, Some("no-store".into())));
+            }
+            std::fs::write(&file, "http://office.example.com\n").unwrap();
+            assert_eq!(state(&[("Host", pub_host)]), 403, "an http address is ignored");
+            std::fs::remove_file(&file).unwrap();
+            assert_eq!(state(&[("Host", pub_host)]), 403, "removing the address closes it again");
+            assert_eq!(state(&[]), 200);
+            let _ = std::fs::remove_dir_all(&dir);
+        }).await.unwrap();
+    }
+
+    /// A phone saves the office to its home screen without the key: iOS fetches the icon with no cookie or key at all.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_home_screen_icons_and_manifest_load_without_the_key_here_and_through_the_tunnel() {
+        let dir = std::env::temp_dir().join(format!("office-home-icon-{}-{}", std::process::id(), auth::random_hex()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("public-url"), "https://office.example.com\n").unwrap();
+        let port = serve_with(dir.clone(), Box::new(|_, _| {})).await;
+        tokio::task::spawn_blocking(move || {
+            let files = [("/manifest.webmanifest", "application/manifest+json"), ("/icons/apple-touch-icon.png", "image/png"), ("/icons/icon-192.png", "image/png"),
+                ("/icons/icon-512.png", "image/png"), ("/icons/maskable-512.png", "image/png"), ("/icons/favicon-32.png", "image/png")];
+            let tunnel = [&[("Host", "office.example.com")], &TUNNEL[..]].concat();
+            for extra in [&[][..], &tunnel[..]] {
+                for (path, mime) in files {
+                    let (status, head, _) = request(port, "GET", path, extra, b"");
+                    assert_eq!(status, 200, "{path} {extra:?}");
+                    assert!(head.to_lowercase().lines().any(|l| l == format!("content-type: {mime}")), "{path}: {head}");
+                }
+            }
+            let manifest: Value = serde_json::from_str(&request(port, "GET", "/manifest.webmanifest", &[], b"").2).unwrap();
+            assert_eq!((manifest["name"].as_str(), manifest["display"].as_str()), (Some("Agent Office"), Some("standalone")));
+            for icon in manifest["icons"].as_array().unwrap() {
+                assert_eq!(request(port, "GET", &format!("/{}", icon["src"].as_str().unwrap()), &[], b"").0, 200, "{icon}");
+            }
+            assert_eq!(request(port, "GET", "/api/state", &tunnel, b"").0, 401, "the rest still needs the key");
+            let _ = std::fs::remove_dir_all(&dir);
+        }).await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn through_a_tunnel_a_visitor_who_reached_cloudflare_over_plain_http_is_refused_even_with_the_key() {
+        let dir = std::env::temp_dir().join(format!("office-plain-{}-{}", std::process::id(), auth::random_hex()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("public-url"), "https://office.example.com\n").unwrap();
+        let port = serve_with(dir.clone(), Box::new(|_, _| {})).await;
+        tokio::task::spawn_blocking(move || {
+            let key = format!("Bearer {UI}");
+            let state = |extra: &[(&str, &str)]| request(port, "GET", "/api/state", &[&[("Authorization", key.as_str()), ("Host", "office.example.com")], extra].concat(), b"").0;
+            let refused: [&[(&str, &str)]; 5] = [&[], &[("X-Forwarded-Proto", "http")], &[("Cf-Visitor", r#"{"scheme":"http"}"#)], &[("Cf-Visitor", "https")],
+                &[("X-Forwarded-Proto", "http"), ("Cf-Visitor", r#"{"scheme":"http"}"#)]];
+            for h in refused { assert_eq!(state(h), 403, "{h:?}"); }
+            let allowed: [&[(&str, &str)]; 3] = [&[("X-Forwarded-Proto", "https")], &[("X-Forwarded-Proto", "HTTPS")], &[("Cf-Visitor", r#"{"scheme":"https"}"#)]];
+            for h in allowed { assert_eq!(state(h), 200, "{h:?}"); }
+            let login = request(port, "POST", "/api/login", &[("Host", "office.example.com"), ("X-Forwarded-Proto", "http"), ("Content-Type", "application/json")], br#"{"code":"ABCD-EFGH"}"#).0;
+            assert_eq!(login, 403, "a pairing code typed over http is refused");
+            let protocols = format!("agent-office, agent-office.token.{UI}");
+            assert_eq!(Ws::open(port, &protocols, &[("Host", "office.example.com"), ("Origin", "https://office.example.com"), ("X-Forwarded-Proto", "http")]).err(), Some(403), "and so is the live socket");
+            assert_eq!(request(port, "GET", "/api/state", &[("Authorization", key.as_str())], b"").0, 200, "this computer needs no such header");
+            let _ = std::fs::remove_dir_all(&dir);
+        }).await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_socket_that_came_through_the_tunnel_closes_when_the_public_address_changes_or_goes_and_one_here_stays() {
+        let dir = std::env::temp_dir().join(format!("office-moved-{}-{}", std::process::id(), auth::random_hex()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("public-url");
+        std::fs::write(&file, "https://office.example.com\n").unwrap();
+        let port = serve_with(dir.clone(), Box::new(|_, _| {})).await;
+        tokio::task::spawn_blocking(move || {
+            let protocols = format!("agent-office, agent-office.token.{UI}");
+            let through = || {
+                let mut ws = Ws::open(port, &protocols, &[&[("Host", "office.example.com"), ("Origin", "https://office.example.com")], &TUNNEL[..]].concat()).unwrap();
+                ws.next("snapshot").unwrap();
+                ws
+            };
+            let mut here = page_ws(port);
+            here.next("snapshot").unwrap();
+            let mut first = through();
+            assert!(!first.closes_within(Duration::from_millis(1500)), "the same address keeps it open");
+            std::fs::write(&file, "https://elsewhere.example.com\n").unwrap();
+            assert!(first.closes_within(Duration::from_secs(5)), "a new address closes it");
+            std::fs::write(&file, "https://office.example.com\n").unwrap();
+            let mut second = through();
+            std::fs::remove_file(&file).unwrap();
+            assert!(second.closes_within(Duration::from_secs(5)), "removing the address closes it");
+            assert!(!here.closes_within(Duration::from_millis(500)), "a socket on this computer stays");
+            let _ = std::fs::remove_dir_all(&dir);
+        }).await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn only_a_page_with_the_key_opens_the_socket_and_answers_a_permission_request() {
         let port = serve().await;
         tokio::task::spawn_blocking(move || {
@@ -916,6 +1229,44 @@ mod tests {
             std::thread::sleep(Duration::from_millis(100));
             // Nobody watching: Claude Code asks as usual, at once.
             assert_eq!(hook(port, "/permission", r#"{"hook_event_name":"PermissionRequest","session_id":"perm","cwd":"/tmp","tool_name":"Bash"}"#).0, 204);
+        }).await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_page_that_falls_too_far_behind_is_closed_so_it_connects_again_for_a_fresh_snapshot() {
+        let port = serve().await;
+        tokio::task::spawn_blocking(move || {
+            let mut slow = page_ws(port);
+            slow.next("snapshot").unwrap();
+            slow.text(r#"{"type":"presence","visible":true}"#);
+            std::thread::sleep(Duration::from_millis(100));
+            // From here on it reads nothing. While it counts as watching, a permission request waits for it.
+            let watched = || {
+                let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+                let body = r#"{"hook_event_name":"PermissionRequest","session_id":"slow","cwd":"/tmp","tool_name":"Bash","tool_input":{"command":"ls"}}"#;
+                write!(s, "POST /permission HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nX-Agent-Office-Token: {HOOK}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+                s.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+                let mut head = [0u8; 12];
+                !(s.read_exact(&mut head).is_ok() && head.ends_with(b"204"))
+            };
+            let line = format!("{} {}", "x".repeat(150), "y");
+            let content = [line.as_str(); 6].join("\n");
+            let mut sent = 0;
+            while watched() {
+                assert!(sent < 40_000, "the slow page was never closed");
+                let threads: Vec<_> = (0..8).map(|t| {
+                    let content = content.clone();
+                    std::thread::spawn(move || for i in 0..50 {
+                        let ev = json!({ "hook_event_name": "PostToolUse", "session_id": "slow", "cwd": "/tmp", "tool_name": "Write", "tool_input": { "file_path": format!("/tmp/f{t}-{sent}-{i}.txt"), "content": content }, "tool_response": {} });
+                        hook(port, "/hook", &ev.to_string());
+                    })
+                }).collect();
+                for t in threads { t.join().unwrap(); }
+                sent += 400;
+            }
+            assert!(slow.closes_within(Duration::from_secs(10)), "the office ended the slow page's connection");
+            let mut again = page_ws(port);
+            assert!(again.next("snapshot").is_some(), "a new connection starts from a fresh snapshot");
         }).await.unwrap();
     }
 
@@ -949,8 +1300,8 @@ mod tests {
             // A code the bridge's format would make (an empty file named by the code's SHA-256) works here too.
             let theirs = auth::random_hex();
             std::fs::create_dir_all(dir.join("login-codes")).unwrap();
-            std::fs::write(auth::code_file(&dir, &theirs), "").unwrap();
-            let code = auth::launch_code(&dir).unwrap();
+            std::fs::write(auth::code_file(&dir, auth::CodeKind::Login, &theirs), "").unwrap();
+            let code = auth::issue(&dir, auth::CodeKind::Login).unwrap();
             let login = |c: &str| request(port, "POST", "/api/login", &[("Content-Type", "application/json")], json!({ "code": c }).to_string().as_bytes());
             assert_eq!(login("0".repeat(64).as_str()).0, 401);
             let (status, _, body) = login(&code);
@@ -960,6 +1311,123 @@ mod tests {
             assert_eq!(request(port, "POST", "/api/login", &[], b"null").0, 401);
             assert_eq!(login(&theirs).0, 200);
             assert_eq!(login(&theirs).0, 401);
+            let _ = std::fs::remove_dir_all(&dir);
+        }).await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn through_the_tunnel_only_a_pairing_code_signs_in_and_a_launch_code_refused_there_still_works_here() {
+        let dir = std::env::temp_dir().join(format!("office-launch-{}-{}", std::process::id(), auth::random_hex()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("public-url"), "https://office.example.com\n").unwrap();
+        let port = serve_with(dir.clone(), Box::new(|_, _| {})).await;
+        tokio::task::spawn_blocking(move || {
+            let code = auth::issue(&dir, auth::CodeKind::Login).unwrap();
+            let body = json!({ "code": code }).to_string();
+            let through: &[(&str, &str)] = &[("Host", "office.example.com"), ("Origin", "https://office.example.com"), ("Content-Type", "application/json"), TUNNEL[0], TUNNEL[1]];
+            assert_eq!(request(port, "POST", "/api/login", through, body.as_bytes()).0, 401);
+            let (status, _, token) = request(port, "POST", "/api/login", &[("Content-Type", "application/json")], body.as_bytes());
+            assert_eq!(status, 200, "the refused code was not used up");
+            assert_eq!(serde_json::from_str::<Value>(&token).unwrap()["token"], UI);
+            let _ = std::fs::remove_dir_all(&dir);
+        }).await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_pairing_code_signs_a_device_in_through_the_tunnel_once_and_five_wrong_ones_make_that_device_wait_but_keep_the_codes() {
+        let dir = std::env::temp_dir().join(format!("office-pair-login-{}-{}", std::process::id(), auth::random_hex()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("public-url"), "https://office.example.com\n").unwrap();
+        let port = serve_with(dir.clone(), Box::new(|_, _| {})).await;
+        tokio::task::spawn_blocking(move || {
+            let send = |body: &str| request(port, "POST", "/api/login", &[&[("Host", "office.example.com"), ("Origin", "https://office.example.com"), ("Content-Type", "application/json")], &TUNNEL[..]].concat(), body.as_bytes());
+            let login = |c: &str| send(&json!({ "code": c }).to_string());
+            let issue = || auth::issue(&dir, auth::CodeKind::Pair).unwrap();
+            let (a, b) = (issue(), issue());
+            let (status, head, body) = login(&format!("{}-{}", a[..4].to_ascii_lowercase(), &a[4..]));
+            assert_eq!(status, 200);
+            assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["token"], UI);
+            assert!(head.to_lowercase().contains("cache-control: no-store"), "{head}");
+            assert_eq!(login(&a).0, 401, "a code works once");
+
+            let mut watcher = page_ws(port);
+            watcher.next("snapshot").unwrap();
+            let launch = auth::issue(&dir, auth::CodeKind::Login).unwrap();
+            let launch_body = json!({ "code": launch }).to_string();
+            for body in ["{", "null", r#"{"code":5}"#, r#"{"code":"nope"}"#, launch_body.as_str(), &json!({ "code": "0".repeat(64) }).to_string()] {
+                for _ in 0..2 { assert_eq!(send(body).0, 401, "{body}"); } // twelve refusals that are not pairing guesses
+            }
+            for _ in 0..4 { assert_eq!(login("ZZZZ-ZZZZ").0, 401); }  // with the one used twice above: five wrong pairing codes
+            let (status, head, _) = login(&b);
+            assert_eq!(status, 429, "even the right code waits");
+            let wait: u64 = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("retry-after: ").map(|v| v.trim().parse().unwrap())).expect(&head);
+            assert!((56..=60).contains(&wait), "{wait}");
+            assert!(auth::code_file(&dir, auth::CodeKind::Pair, &b).exists(), "the code is kept for after the pause");
+            assert!(auth::code_file(&dir, auth::CodeKind::Login, &launch).exists(), "a launch code refused through the tunnel is kept too");
+            let notice = watcher.next("pairing-paused").unwrap();
+            assert_eq!((&notice["who"], &notice["seconds"]), (&json!("client"), &json!(60)), "the office pages are told that one device waits");
+            // ip: the visitor's address, as Cloudflare names it in Cf-Connecting-IP.
+            let from = |ip: &str, c: &str| request(port, "POST", "/api/login", &[&[("Host", "office.example.com"), ("Content-Type", "application/json"), ("Cf-Connecting-IP", ip)], &TUNNEL[..]].concat(), json!({ "code": c }).to_string().as_bytes()).0;
+            let here = |c: &str| request(port, "POST", "/api/login", &[("Content-Type", "application/json")], json!({ "code": c }).to_string().as_bytes()).0;
+            assert_eq!(from("198.51.100.2", &issue()), 200, "another device still signs in");
+            assert_eq!(here(&auth::issue(&dir, auth::CodeKind::Login).unwrap()), 200, "and so does this computer");
+
+            // Many addresses, one wrong code each: with the five above, 50 through the tunnel pause the tunnel.
+            for i in 0..45 { assert_eq!(from(&format!("10.0.0.{i}"), "ZZZZ-ZZZZ"), 401, "{i}"); }
+            let c = issue();
+            assert_eq!(from("192.0.2.50", &c), 429, "a new address waits too");
+            assert_eq!(here(&c), 200, "this computer is never paused by the tunnel");
+            assert_eq!(watcher.next("pairing-paused").unwrap()["who"], "tunnel");
+            let _ = std::fs::remove_dir_all(&dir);
+        }).await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn this_mac_saves_the_public_address_and_makes_pairing_codes_and_a_device_through_the_tunnel_cannot() {
+        let dir = std::env::temp_dir().join(format!("office-pair-route-{}-{}", std::process::id(), auth::random_hex()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let port = serve_with(dir.clone(), Box::new(|_, _| {})).await;
+        tokio::task::spawn_blocking(move || {
+            let key = format!("Bearer {UI}");
+            let tunnel: &[(&str, &str)] = &[("Host", "office.example.com"), ("Origin", "https://office.example.com"), TUNNEL[0], TUNNEL[1]];
+            let pair = |extra: &[(&str, &str)]| request(port, "POST", "/api/pair", &[&[("Authorization", key.as_str())], extra].concat(), b"");
+            let save = |url: &str, extra: &[(&str, &str)]| request(port, "PUT", "/api/public-url", &[&[("Content-Type", "application/json")], extra].concat(), json!({ "url": url }).to_string().as_bytes()).0;
+            let with_key: &[(&str, &str)] = &[("Authorization", &key)];
+            assert_eq!(pair(&[]).0, 409, "no public address yet: the page asks for one");
+            assert_eq!(save("https://office.example.com", &[]), 401, "the page key is needed");
+            for bad in ["http://office.example.com", "office.example.com", "https://office.example.com/office", ""] {
+                assert_eq!(save(bad, with_key), 400, "{bad}");
+            }
+            for mine in [format!("https://127.0.0.1:{port}"), format!("https://localhost:{port}")] { // this computer's own address: a visitor would pass for you
+                let (status, _, body) = request(port, "PUT", "/api/public-url", &[("Authorization", &key), ("Content-Type", "application/json")], json!({ "url": mine }).to_string().as_bytes());
+                assert_eq!(status, 400, "{mine}");
+                assert!(serde_json::from_str::<Value>(&body).unwrap()["message"].as_str().unwrap().starts_with("That is an address of this computer, not of your tunnel."), "{body}");
+            }
+            assert!(!dir.join("public-url").exists());
+            std::fs::write(dir.join("public-url"), format!("https://127.0.0.1:{port}\n")).unwrap(); // or set by hand: ignored all the same
+            assert_eq!(pair(&[]).0, 409);
+            let origin = format!("https://127.0.0.1:{port}");
+            assert_eq!(request(port, "GET", "/api/state", &[&[("Authorization", key.as_str()), ("Origin", origin.as_str())], &TUNNEL[..]].concat(), b"").0, 403);
+            std::fs::remove_file(dir.join("public-url")).unwrap();
+            let (status, _, body) = request(port, "PUT", "/api/public-url", &[("Authorization", &key), ("Content-Type", "application/json")], br#"{"url":"https://Office.Example.com/"}"#);
+            assert_eq!((status, serde_json::from_str::<Value>(&body).unwrap()), (200, json!({ "address": "https://office.example.com" })));
+            #[cfg(unix)]
+            assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(dir.join("public-url")).unwrap().permissions()) & 0o777, 0o600);
+
+            let (status, head, body) = pair(&[]);
+            assert_eq!(status, 200);
+            assert!(head.to_lowercase().contains("cache-control: no-store"), "{head}");
+            let r: Value = serde_json::from_str(&body).unwrap();
+            let code = r["code"].as_str().unwrap();
+            assert!(code.len() == 9 && code.as_bytes()[4] == b'-' && code.bytes().filter(|&b| b != b'-').all(|b| b.is_ascii_uppercase() || (b'2'..=b'9').contains(&b)), "{code}");
+            assert_eq!(r["link"], format!("https://office.example.com/#code={}", code.replace('-', "")));
+            assert_eq!((r["address"].as_str(), r["expiresIn"].as_u64()), (Some("https://office.example.com"), Some(300)));
+            let (_, _, login) = request(port, "POST", "/api/login", &[tunnel, &[("Content-Type", "application/json")]].concat(), json!({ "code": code }).to_string().as_bytes());
+            assert_eq!(serde_json::from_str::<Value>(&login).unwrap()["token"], UI, "the code signs the device in through the tunnel");
+
+            assert_eq!(pair(tunnel).0, 403, "a device that came through the tunnel cannot let in more");
+            assert_eq!(save("https://elsewhere.example.com", &[with_key, tunnel].concat()), 403);
+            assert_eq!(std::fs::read_to_string(dir.join("public-url")).unwrap(), "https://office.example.com\n");
             let _ = std::fs::remove_dir_all(&dir);
         }).await.unwrap();
     }
@@ -997,6 +1465,25 @@ mod tests {
         assert_eq!(seen.lock().unwrap().len(), 3, "the app hears of each kind once");
     }
 
+    /// A release build holds web/ inside the app. A debug build reads it from disk, where a link in web/ could point
+    /// anywhere: only files that really lie in web/ are served. bridge/server.js checks the same.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_pages_files_are_served_only_from_web_never_through_a_link_out_of_it() {
+        let outside = std::env::temp_dir().join(format!("office-outside-{}-{}.txt", std::process::id(), auth::random_hex()));
+        std::fs::write(&outside, "AUDIT_FIXTURE_ONLY outside web").unwrap();
+        let name = format!("escape-test-rs-{}.txt", std::process::id());
+        let link = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web").join(&name);
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        let port = serve().await;
+        let (escape, inside) = tokio::task::spawn_blocking(move || (request(port, "GET", &format!("/{name}"), &[], b""), request(port, "GET", "/js/core.js", &[], b"").0)).await.unwrap();
+        let _ = std::fs::remove_file(&link);
+        let _ = std::fs::remove_file(&outside);
+        assert_eq!(escape.0, 403);
+        assert!(!escape.2.contains("AUDIT_FIXTURE_ONLY"));
+        assert_eq!(inside, 200, "files really in web/ are still served");
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn the_page_runs_only_its_own_scripts() {
         use base64::Engine;
@@ -1021,24 +1508,42 @@ mod tests {
             for d in ["object-src 'none'", "base-uri 'none'", "frame-ancestors 'none'", &format!("connect-src 'self' ws://127.0.0.1:{port}")] {
                 assert!(csp.contains(d), "{d}");
             }
+            // and this office serves every script it names, the vendored ones too
+            for src in body.split("<script src=\"").skip(1).filter_map(|s| s.split_once("\"></script>").map(|(src, _)| src)) {
+                let (status, head, _) = request(port, "GET", &format!("/{src}"), &[], b"");
+                assert_eq!(status, 200, "{src}");
+                assert!(head.lines().any(|l| l.starts_with("content-type: ") && l.contains("javascript")), "{src}: {head}");
+            }
         }).await.unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn packs_serve_models_inert_and_refuse_documents() {
+    async fn packs_serve_models_inert_and_refuse_documents_and_need_the_key_only_through_the_tunnel() {
         let base = std::env::temp_dir().join(format!("office-server-packs-{}-{}", std::process::id(), store::now_ms()));
         std::fs::create_dir_all(base.join("kit")).unwrap();
+        std::fs::create_dir_all(base.join("data")).unwrap();
+        std::fs::write(base.join("data/public-url"), "https://office.example.com\n").unwrap();
         std::fs::write(base.join("kit/sofa.glb"), "glTF-fixture").unwrap();
         std::fs::write(base.join("kit/evil.html"), "<script>fetch('/api/state')</script>").unwrap();
         std::fs::write(base.join("kit/evil.svg"), "<svg xmlns='http://www.w3.org/2000/svg'><script>1</script></svg>").unwrap();
         // Only this test reads packs through the server, so pointing the env at its folder is safe.
         std::env::set_var("AGENT_OFFICE_PACKS", &base);
-        let port = serve().await;
-        let (glb, html, svg) = tokio::task::spawn_blocking(move || (request(port, "GET", "/packs/kit/sofa.glb", &[], b""), request(port, "GET", "/packs/kit/evil.html", &[], b"").0, request(port, "GET", "/packs/kit/evil.svg", &[], b"").0)).await.unwrap();
+        let port = serve_with(base.join("data"), Box::new(|_, _| {})).await;
+        let (glb, html, svg, tunnel) = tokio::task::spawn_blocking(move || {
+            let through = |key: Option<&str>| {
+                let bearer = key.map(|k| format!("Bearer {k}"));
+                let mut h = vec![("Host", "office.example.com"), TUNNEL[0], TUNNEL[1]];
+                if let Some(b) = &bearer { h.push(("Authorization", b.as_str())); }
+                request(port, "GET", "/packs/kit/sofa.glb", &h, b"").0
+            };
+            (request(port, "GET", "/packs/kit/sofa.glb", &[], b""), request(port, "GET", "/packs/kit/evil.html", &[], b"").0, request(port, "GET", "/packs/kit/evil.svg", &[], b"").0,
+                (through(None), through(Some(HOOK)), through(Some(UI))))
+        }).await.unwrap();
         std::fs::remove_dir_all(&base).unwrap();
         let head = glb.1.to_lowercase();
-        assert_eq!(glb.0, 200);
+        assert_eq!(glb.0, 200, "on this computer no key is needed");
         assert!(head.contains("content-type: model/gltf-binary") && head.contains("x-content-type-options: nosniff") && head.contains("sandbox"), "{head}");
         assert_eq!((html, svg), (403, 403));
+        assert_eq!(tunnel, (401, 401, 200), "through the tunnel only the page's key reads a pack");
     }
 }
