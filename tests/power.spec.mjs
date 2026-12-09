@@ -94,7 +94,7 @@ test.describe('on a phone', () => {
     await openWith(page, office);
     await expect.poll(() => page.evaluate(() => window.agentOffice.agents.some(a => a.pose === 'type'))).toBe(true);
     await page.evaluate(() => setStuck(agents.find(a => a.kind === 'main'), { key: 'npm test', n: 3, label: 'npm test' }, true));
-    expect(await page.evaluate(() => agents.find(a => a.kind === 'main').pose)).toBe('raise');
+    expect(await page.evaluate(() => agents.find(a => a.kind === 'main').pose)).toMatch(/^(raise|frazzled)$/);   // a stuck agent at its desk is frazzled where that pose exists
     await page.waitForTimeout(2500);
     const stuck = await count(page, 2000);
     expect(stuck.frames).toBeLessThanOrEqual(13);

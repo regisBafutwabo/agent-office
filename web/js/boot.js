@@ -113,7 +113,7 @@ function officeStill() {
   // The night lights, the clouds, the rooftop party's lights and DJ and the rest of the scenery move all the time, so they
   // draw at 5 frames a second like everything else (an agent who dances keeps 30, by its pose). The helicopter is the exception: it crosses the sky in a few seconds, once in a
   // few minutes, and at 5 frames it would jump. heliFlight can be missing (a build without the helicopter), hence typeof.
-  if (fx.length || dust.length || (typeof heliFlight !== 'undefined' && heliFlight.on) || Math.abs(yOffTarget - yOff) > .001) return false;
+  if (fx.some(p => !p.steady) || dust.length || (typeof heliFlight !== 'undefined' && heliFlight.on) || Math.abs(yOffTarget - yOff) > .001) return false;
   if (Math.abs(vo.x - vo.tx) > .3 || Math.abs(vo.y - vo.ty) > .3 || camMoved()) return false;
   // An agent that comes, goes or changes what it does wakes the office too. Remembering the last state and pose on each
   // agent finds that without building a string every frame.
