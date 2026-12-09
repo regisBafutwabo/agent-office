@@ -4,6 +4,7 @@ import { tunnel } from './tunnel.mjs';
 // Another device opens the office through a stand-in for a Cloudflare Tunnel (tunnel.mjs): https, with the tunnel's
 // own address in Host and Origin. It has no key until it types the code this computer shows, or opens its link.
 // Each one is closed at the end of its test: a 3D office left drawing slows the next test's page.
+const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 async function device(browser, size) {
   const errors = [], context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: size }), p = await context.newPage();
   p.on('pageerror', e => errors.push(e.message));
@@ -42,6 +43,14 @@ test('a phone types the code this computer shows and sees the office live throug
     const phone = await device(browser, { width: 390, height: 844 }); devices.push(phone);
     await phone.page.goto(t.url + '/');
     await expect(phone.page.locator('#signin')).toBeVisible();                  // no key here: it asks for the code
+    expect(await phone.page.evaluate(() => fetch('/api/app-icon/com.anthropic.claudefordesktop.png').then(r => r.status))).toBe(401);
+    // App icons go through the tunnel with the key. This machine may not have the app: then a stand-in picture shows.
+    const icons = [];
+    await phone.page.route('**/api/app-icon/**', async route => {
+      const headers = await route.request().allHeaders(), r = await route.fetch({ headers });
+      icons.push({ status: r.status(), key: headers.authorization === `Bearer ${office.key}` });
+      await route.fulfill(r.status() === 404 ? { status: 200, contentType: 'image/png', body: Buffer.from(PNG, 'base64') } : { response: r });
+    });
     await phone.page.locator('#signin-code').fill('ZZZZ-ZZZZ');
     await phone.page.locator('#signin-go').click();
     await expect(phone.page.locator('#signin-error')).toBeVisible();
@@ -49,6 +58,9 @@ test('a phone types the code this computer shows and sees the office live throug
     await phone.page.locator('#signin-go').click();
     await expect(phone.page.locator('#mode-line')).toHaveText(/^Live · 1 session/);
     await expect(row(phone.page, 'listly')).toBeVisible();
+    await expect(row(phone.page, 'listly').locator('img.av-app')).toHaveAttribute('src', /^blob:/);
+    expect(icons.length).toBeGreaterThan(0);
+    for (const i of icons) { expect(i.key).toBe(true); expect([200, 404]).toContain(i.status); }
     await expect(phone.page.locator('#signin')).toBeHidden();
     await phone.page.locator('[data-tab="custom"]').click();
     await expect(phone.page.locator('#devices')).toBeHidden();                  // a device that came through the tunnel can't let in more

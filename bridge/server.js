@@ -194,8 +194,9 @@ async function handle(req, res) {
     }
     res.writeHead(401); res.end(); return;
   }
-  // Everything else under /api/ but app icons (plain <img> tags, nothing private) needs the page's key.
-  if (url.pathname.startsWith('/api/') && !url.pathname.startsWith('/api/app-icon/') && !isPage(req)) return deny(req, res, 401);
+  // Everything else under /api/ needs the page's key. App icons need it only through the tunnel: on this computer they
+  // are plain <img> tags with nothing private in them, but each new one asks macOS (focus.js).
+  if (url.pathname.startsWith('/api/') && !(via === 'local' && url.pathname.startsWith('/api/app-icon/')) && !isPage(req)) return deny(req, res, 401);
   if (req.method === 'POST' && url.pathname === '/api/log') {   // page errors and frame rate, for debugging
     try { console.error('[office page]', (await readBody(req)).slice(0, 2000)); } catch {}
     res.writeHead(204); res.end(); return;

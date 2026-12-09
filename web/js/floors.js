@@ -76,8 +76,9 @@ const tmpV3 = new THREE.Vector3();
 const worldPos = a => a.g.getWorldPosition(tmpV3);
 
 /* ---------- app logos ---------- */
-// Real icons of the apps installed on this Mac, served by the local office (/api/app-icon/<bundle id>.png).
-// Tools with no app installed, and the claude.ai preview, get a lettered badge instead.
+// Real icons of the apps installed on this Mac, served by the local office (/api/app-icon/<bundle id>.png). Through
+// the tunnel (https) the office wants its key for them, which an <img> can't send: the page fetches each one with the
+// key and shows a copy. Tools with no app installed, and the claude.ai preview, get a lettered badge instead.
 const TOOL_ICON = { 'claude-code': 'com.anthropic.claudefordesktop', codex: 'com.openai.codex', cursor: 'com.todesktop.230313mzl4w4u92',
   windsurf: 'com.exafunction.windsurf', copilot: 'com.microsoft.VSCode', cline: 'com.microsoft.VSCode', ollama: 'com.electron.ollama',
   antigravity: 'com.google.antigravity' };
@@ -86,13 +87,16 @@ const TOOL_LETTER = { 'claude-code': 'C', codex: 'X', cursor: 'Cu', gemini: 'G',
 const LOCAL_OFFICE = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(location.host);
 const iconState = {}, iconImg = {};
 function iconFor(bundle) {
-  if (!bundle || !LOCAL_OFFICE || STATIC_WEB) return null;
+  // The office answers this computer over http and its public address only over https (devices.js).
+  const tunnel = location.protocol === 'https:' && document.body.classList.contains('live');
+  if (!bundle || STATIC_WEB || !(LOCAL_OFFICE || tunnel)) return null;
   if (!iconState[bundle]) {
     iconState[bundle] = 'loading';
-    const img = new Image();
+    const img = new Image(), src = `/api/app-icon/${encodeURIComponent(bundle)}.png`, missing = () => { iconState[bundle] = 'missing'; };
     img.onload = () => { iconState[bundle] = 'ok'; iconImg[bundle] = img; uiDirty = true; detailDirty = true; buildCustomize(); floors.forEach(f => drawSign(f, true)); };
-    img.onerror = () => { iconState[bundle] = 'missing'; };
-    img.src = `/api/app-icon/${encodeURIComponent(bundle)}.png`;
+    img.onerror = missing;
+    if (!tunnel) img.src = src;
+    else officeAuth.fetch(src).then(r => r.ok ? r.blob() : null).then(b => { if (b) img.src = URL.createObjectURL(b); else missing(); }, missing);
   }
   return iconState[bundle] === 'ok' ? iconImg[bundle] : null;
 }

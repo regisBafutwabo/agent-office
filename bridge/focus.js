@@ -93,18 +93,30 @@ function run(argv) {
   return 'ok';
 }`;
 export const validBundle = id => /^[A-Za-z0-9][A-Za-z0-9.-]{2,119}$/.test(id || '') && id.includes('.');
-const icons = new Map();
-/** Resolves to a 128px PNG Buffer of an installed app's icon, or null if it isn't installed. */
-export function appIcon(bundle) {
-  if (process.platform !== 'darwin' || !validBundle(bundle)) return Promise.resolve(null);
-  if (!icons.has(bundle)) icons.set(bundle, (async () => {
-    const dir = path.join(os.tmpdir(), 'agent-office-icons'); fs.mkdirSync(dir, { recursive: true });
-    const full = path.join(dir, `${bundle}-full.png`), small = path.join(dir, `${bundle}.png`);
-    try {
-      if ((await run('osascript', ['-l', 'JavaScript', '-e', ICON_SCRIPT, bundle, full])) !== 'ok') return null;
-      await run('sips', ['-Z', '128', full, '--out', small]);
-      return fs.readFileSync(small);
-    } catch { return null; }
-  })());
+// Every icon found is kept: only installed apps have one. Of the apps that aren't installed, only the last 64 are
+// remembered, since a page can ask for any name.
+const icons = new Map(), missed = new Set(), MISSES = 64;
+/** Resolves to a 128px PNG Buffer of an installed app's icon, or null if it isn't installed. `lookup` is for tests. */
+export function appIcon(bundle, lookup = macIcon) {
+  if (!validBundle(bundle)) return Promise.resolve(null);
+  if (!icons.has(bundle)) {
+    const png = lookup(bundle);
+    icons.set(bundle, png);
+    png.then(found => {
+      if (found) return;
+      missed.add(bundle);
+      if (missed.size > MISSES) { const oldest = missed.values().next().value; missed.delete(oldest); icons.delete(oldest); }
+    });
+  }
   return icons.get(bundle);
+}
+async function macIcon(bundle) {
+  if (process.platform !== 'darwin') return null;
+  const dir = path.join(os.tmpdir(), 'agent-office-icons'); fs.mkdirSync(dir, { recursive: true });
+  const full = path.join(dir, `${bundle}-full.png`), small = path.join(dir, `${bundle}.png`);
+  try {
+    if ((await run('osascript', ['-l', 'JavaScript', '-e', ICON_SCRIPT, bundle, full])) !== 'ok') return null;
+    await run('sips', ['-Z', '128', full, '--out', small]);
+    return fs.readFileSync(small);
+  } catch { return null; }
 }

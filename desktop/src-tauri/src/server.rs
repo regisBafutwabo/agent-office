@@ -286,17 +286,20 @@ enum Via { Local, Public(String) }
 
 /// Hook and LocalPage paths answer only on this computer, never through the tunnel: hooks run here, and new devices
 /// are let in from here, so a device that came in through the tunnel can't make pairing codes or move the address.
-enum Key { None, Page, Hook, LocalPage }
+/// TunnelPage paths need the page's key only through the tunnel: app icons are plain <img> tags on this computer, with
+/// nothing private in them, but each new one asks macOS (focus::app_icon).
+enum Key { None, Page, Hook, LocalPage, TunnelPage }
 
-/// Which key a path needs. Everything under /api/ but app icons (plain <img> tags, nothing private) and the
-/// one-time-code login needs the page's; the page itself, its scripts and pack models are public.
+/// Which key a path needs. Everything under /api/ but app icons and the one-time-code login needs the page's; the
+/// page itself, its scripts and pack models are public.
 fn key_for(path: &str) -> Key {
     match path {
         "/hook" | "/permission" => Key::Hook,
         "/ws" => Key::Page,
         "/api/login" => Key::None,
         "/api/pair" | "/api/public-url" => Key::LocalPage,
-        p if p.starts_with("/api/") && !p.starts_with("/api/app-icon/") => Key::Page,
+        p if p.starts_with("/api/app-icon/") => Key::TunnelPage,
+        p if p.starts_with("/api/") => Key::Page,
         _ => Key::None,
     }
 }
@@ -326,9 +329,10 @@ async fn guard(State(st): State<AppState>, mut req: Request, next: Next) -> Resp
     }
     let allowed = match key_for(req.uri().path()) {
         Key::None => true,
+        Key::TunnelPage if !public => true,
         Key::Hook => auth::same(h.get(auth::HOOK_HEADER).and_then(|v| v.to_str().ok()), &st.creds.hook),
         Key::Page if req.uri().path() == "/ws" => auth::same(auth::ws_token(get(header::SEC_WEBSOCKET_PROTOCOL)), &st.creds.ui),
-        Key::Page | Key::LocalPage => auth::same(auth::bearer(get(header::AUTHORIZATION)), &st.creds.ui),
+        Key::Page | Key::LocalPage | Key::TunnelPage => auth::same(auth::bearer(get(header::AUTHORIZATION)), &st.creds.ui),
     };
     if !allowed {
         if matches!(key_for(req.uri().path()), Key::Hook) {
@@ -1023,6 +1027,11 @@ mod tests {
             for path in ["/hook", "/permission"] {
                 assert_eq!(request(port, "POST", path, &[&[("Host", pub_host), ("X-Agent-Office-Token", HOOK)], &TUNNEL[..]].concat(), ev.as_bytes()).0, 403, "{path}");
             }
+            // App icons: keyless on this computer, as <img> tags; through the tunnel each new one would ask macOS, so the key.
+            let icon = |extra: &[(&str, &str)]| request(port, "GET", "/api/app-icon/nope.png", extra, b"").0;
+            assert_eq!(icon(&[&[("Host", pub_host)], &TUNNEL[..]].concat()), 401);
+            assert_eq!(icon(&[&[("Host", pub_host), ("Authorization", key.as_str())], &TUNNEL[..]].concat()), 404, "with the key it is looked up: no such app");
+            assert_eq!(icon(&[]), 404, "on this computer no key is needed");
             std::fs::write(&file, "http://office.example.com\n").unwrap();
             assert_eq!(state(&[("Host", pub_host)]), 403, "an http address is ignored");
             std::fs::remove_file(&file).unwrap();

@@ -132,6 +132,11 @@ test('through a tunnel, the office answers at its public address, and only there
     // Hooks run on this computer: the internet can't report events, even with the hook key, or make the office say hooks are outdated.
     assert.equal((await sendHook({ hook_event_name: 'SessionStart', session_id: 'from-afar', cwd: repo }, { ...TUNNEL, host: pub })).status, 403);
     assert.equal((await request('POST', '/permission', { headers: hookHeaders({ ...TUNNEL, host: pub }), body: '{}' })).status, 403);
+    // App icons: keyless on this computer, as <img> tags; through the tunnel each new one would ask macOS, so the key.
+    const icon = h => request('GET', '/api/app-icon/nope.png', { headers: h });
+    assert.equal((await icon({ ...TUNNEL, host: pub })).status, 401);
+    assert.equal((await icon(page({ ...TUNNEL, host: pub }))).status, 404, 'with the key it is looked up: no such app');
+    assert.equal((await icon({})).status, 404, 'on this computer no key is needed');
     fs.writeFileSync(file, 'http://office.example.com\n');
     assert.equal((await state({ host: pub })).status, 403, 'an http address is ignored');
   } finally { fs.rmSync(file, { force: true }); }
