@@ -2,8 +2,8 @@
 //! pages work with whichever is running. Each lives in the data folder, readable only by its owner:
 //!   ui-token    the office page's key: read state, see code, answer permission requests (Authorization: Bearer …)
 //!   hook-token  the hooks' key, kept as a curl header line: report events and ask for permission, nothing else
-//! Requests must also name this office in Host (an IP address, localhost, or a name you allowed), so a web page
-//! that rebinds its own domain to 127.0.0.1 can't reach it, and a browser's Origin must be the office itself.
+//! Requests must also name this office in Host (an IP address, localhost, a name you allowed, or its public address),
+//! so a web page that rebinds its own domain to 127.0.0.1 can't reach it, and a browser's Origin must be the office itself.
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -168,6 +168,69 @@ pub fn origin_ok(origin: Option<&str>, host: Option<&str>) -> bool {
     }
 }
 
+/// The office's address on the internet, when a tunnel such as Cloudflare's forwards it here (docs/remote-access.md):
+/// AGENT_OFFICE_PUBLIC_URL, else the public-url file the office page saves (an app opened from Finder gets no
+/// environment). The tunnel connects from this computer, so only Host and Origin tell its requests apart. https only:
+/// the page's key travels with every request, so it must cross the internet encrypted. bridge/auth.js reads the same file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PublicUrl {
+    /// "https://office.example.com", as a browser sends it in Origin.
+    pub origin: String,
+    /// "office.example.com", as a browser sends it in Host; a port only when it isn't 443.
+    pub host: String,
+}
+const PUBLIC_URL_FILE: &str = "public-url";
+
+pub fn parse_public_url(text: &str) -> Option<PublicUrl> {
+    let text = text.trim();
+    let rest = text.get(..8).filter(|s| s.eq_ignore_ascii_case("https://")).and_then(|_| text.get(8..))?;
+    let rest = rest.strip_suffix('/').unwrap_or(rest);
+    let (name, port) = rest.split_once(':').map_or((rest, None), |(n, p)| (n, Some(p)));
+    let name_ok = name.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
+    let port = match port {
+        None => 443,
+        Some(p) if !p.is_empty() && p.len() <= 5 && p.bytes().all(|b| b.is_ascii_digit()) => p.parse::<u32>().ok()?,
+        Some(_) => return None,
+    };
+    if !name_ok || !(1..=65535).contains(&port) { return None; }
+    let host = if port == 443 { name.to_ascii_lowercase() } else { format!("{}:{port}", name.to_ascii_lowercase()) };
+    Some(PublicUrl { origin: format!("https://{host}"), host })
+}
+
+pub fn public_url(dir: &Path) -> Option<PublicUrl> {
+    static IGNORED: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+    let raw = std::env::var("AGENT_OFFICE_PUBLIC_URL").ok().filter(|v| !v.is_empty())
+        .or_else(|| std::fs::read_to_string(dir.join(PUBLIC_URL_FILE)).ok()).unwrap_or_default();
+    let url = parse_public_url(&raw);
+    if url.is_none() && !raw.trim().is_empty() {
+        let mut ignored = IGNORED.lock().unwrap();
+        if *ignored != raw { // said once, not on every request
+            eprintln!("Ignored the public address \"{}\": it must look like https://office.example.com. The office's key must not cross the internet unencrypted.", raw.trim());
+            *ignored = raw;
+        }
+    }
+    url
+}
+
+pub fn save_public_url(dir: &Path, text: &str) -> std::io::Result<Option<PublicUrl>> {
+    let Some(url) = parse_public_url(text) else { return Ok(None) };
+    let file = dir.join(PUBLIC_URL_FILE);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    opts.open(&file)?.write_all(format!("{}\n", url.origin).as_bytes())?;
+    #[cfg(unix)]
+    std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+    Ok(Some(url))
+}
+
+/// A request through the tunnel names the public address in Host, and a browser's Origin is that address too.
+pub fn public_ok(host: Option<&str>, origin: Option<&str>, url: Option<&PublicUrl>) -> bool {
+    let (Some(host), Some(url)) = (host, url) else { return false };
+    host.eq_ignore_ascii_case(&url.host) && origin.is_none_or(|o| o.eq_ignore_ascii_case(&url.origin))
+}
+
 pub fn bearer(authorization: Option<&str>) -> Option<&str> {
     let (scheme, token) = authorization?.trim().split_once(' ')?;
     scheme.eq_ignore_ascii_case("bearer").then(|| token.trim())
@@ -287,6 +350,44 @@ mod tests {
         for o in ["http://localhost:5000", "http://evil.example", "null", "https://localhost:4747", "http://127.0.0.1:4747"] {
             assert!(!origin_ok(Some(o), Some("localhost:4747")), "{o}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_public_address_is_an_https_origin_saved_in_a_private_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let office = PublicUrl { origin: "https://office.example.com".into(), host: "office.example.com".into() };
+        for t in ["https://office.example.com", " HTTPS://Office.Example.com/\n", "https://office.example.com:443"] {
+            assert_eq!(parse_public_url(t), Some(office.clone()), "{t}");
+        }
+        assert_eq!(parse_public_url("https://office.example.com:8443").unwrap().host, "office.example.com:8443");
+        for t in ["http://office.example.com", "office.example.com", "https://office.example.com/office", "https://me@office.example.com", "https://office.example.com?x=1",
+            "https://office.example.com#k=1", "https://office.example.com:0", "https://office.example.com:70000", "https://", "ws://office.example.com", "", "https://é.example"] {
+            assert_eq!(parse_public_url(t), None, "{t}");
+        }
+        // Not public_url(): tests share this process's environment, and the bridge's test covers AGENT_OFFICE_PUBLIC_URL.
+        let dir = std::env::temp_dir().join(format!("office-public-{}-{}", std::process::id(), random_hex()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(save_public_url(&dir, "http://office.example.com").unwrap(), None);
+        assert!(!dir.join("public-url").exists(), "an http address is never saved");
+        assert_eq!(save_public_url(&dir, "https://Office.Example.com/").unwrap(), Some(office.clone()));
+        assert_eq!(std::fs::read_to_string(dir.join("public-url")).unwrap(), "https://office.example.com\n");
+        assert_eq!(std::fs::metadata(dir.join("public-url")).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(parse_public_url(&std::fs::read_to_string(dir.join("public-url")).unwrap()), Some(office));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn through_the_tunnel_host_must_be_the_public_address_and_origin_that_https_origin() {
+        let url = parse_public_url("https://office.example.com");
+        for (host, origin) in [("office.example.com", None), ("Office.Example.com", Some("https://office.example.com")), ("office.example.com", Some("HTTPS://OFFICE.EXAMPLE.COM"))] {
+            assert!(public_ok(Some(host), origin, url.as_ref()), "{host} {origin:?}");
+        }
+        for (host, origin) in [(Some("office.example.com"), Some("http://office.example.com")), (Some("office.example.com"), Some("https://evil.example")), (Some("office.example.com"), Some("null")),
+            (Some("office.example.com:4747"), None), (Some("evil.example"), None), (Some("evil.example"), Some("https://office.example.com")), (None, None)] {
+            assert!(!public_ok(host, origin, url.as_ref()), "{host:?} {origin:?}");
+        }
+        assert!(!public_ok(Some("office.example.com"), None, None), "no public address: nothing reaches the office through it");
     }
 
     #[test]

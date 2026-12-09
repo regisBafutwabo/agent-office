@@ -152,6 +152,7 @@ async fn save_face(Path((session, mood)): Path<(String, String)>, body: Bytes) -
 /// Serve on 127.0.0.1 (and ::1, so http://localhost works everywhere). If the port is taken by another
 /// office (say `npm start`), the window uses that one meanwhile and this server takes over once it stops.
 pub async fn run(port: u16, creds: Credentials, on_change: OnChange) {
+    let public = auth::public_url(&creds.dir);
     let app = router(port, creds, on_change);
     let mut waiting = false;
     let listener = loop {
@@ -173,6 +174,9 @@ pub async fn run(port: u16, creds: Credentials, on_change: OnChange) {
         });
     }
     println!("Agent Office is running at http://localhost:{port}{}", if waiting { " (took over the port)" } else { "" });
+    if let Some(url) = public {
+        println!("Also open through your tunnel at {}", url.origin);
+    }
     if let Err(err) = axum::serve(listener, app).await {
         eprintln!("Agent Office server stopped: {err}");
     }
@@ -266,13 +270,21 @@ fn key_for(path: &str) -> Key {
 
 /// Every request must name this office in Host (a rebound web domain can't), come from this office if a browser
 /// sent it (Origin), and carry the key its path needs. Responses are never sniffed into another type.
+/// A request through a tunnel names the office's public address instead (auth::public_url, read each time so setting
+/// it from the page works at once).
 async fn guard(State(st): State<AppState>, req: Request, next: Next) -> Response {
     let h = req.headers();
     let get = |name: header::HeaderName| h.get(name).and_then(|v| v.to_str().ok());
     let host = get(header::HOST);
     // An Origin that isn't text counts as foreign, not as missing.
     let origin = h.get(header::ORIGIN).map(|v| v.to_str().unwrap_or("\0"));
-    if !auth::host_ok(host, st.port, &st.extra_hosts) || !auth::origin_ok(origin, host) {
+    let local = auth::host_ok(host, st.port, &st.extra_hosts) && auth::origin_ok(origin, host);
+    let public = !local && auth::public_ok(host, origin, auth::public_url(&st.creds.dir).as_ref());
+    if !local && !public {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    // Hooks run on this computer, so nothing reaches them from the internet.
+    if public && matches!(key_for(req.uri().path()), Key::Hook) {
         return StatusCode::FORBIDDEN.into_response();
     }
     let allowed = match key_for(req.uri().path()) {
@@ -605,7 +617,8 @@ async fn pack_file(Path(rel): Path<String>) -> Response {
 
 /// The page's policy: it runs only its own scripts, the inline ones it shipped with (by hash) and files from this
 /// office, so markup that slips into the page can't run code or read its key. bridge/server.js sends the same one.
-fn page_policy(html: &[u8], host: &str) -> String {
+/// Its socket is wss:// through the tunnel: Safari doesn't count wss:// as 'self' for an https page.
+fn page_policy(html: &[u8], socket: &str) -> String {
     use base64::Engine;
     use sha2::Digest;
     let text = String::from_utf8_lossy(html);
@@ -621,12 +634,12 @@ fn page_policy(html: &[u8], host: &str) -> String {
     [
         "default-src 'self'".to_string(), format!("script-src 'self'{hashes}"),
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com".into(), "font-src 'self' https://fonts.gstatic.com".into(),
-        "img-src 'self' data: blob:".into(), format!("connect-src 'self' ws://{host} data: blob:"), "media-src 'self' data: blob:".into(),
+        "img-src 'self' data: blob:".into(), format!("connect-src 'self' {socket} data: blob:"), "media-src 'self' data: blob:".into(),
         "worker-src 'self' blob:".into(), "object-src 'none'".into(), "base-uri 'none'".into(), "form-action 'none'".into(), "frame-ancestors 'none'".into(),
     ].join("; ")
 }
 
-async fn asset(uri: Uri, headers: HeaderMap) -> Response {
+async fn asset(State(st): State<AppState>, uri: Uri, headers: HeaderMap) -> Response {
     let path = uri.path().trim_start_matches('/');
     let path = if path.is_empty() { "index.html" } else { path };
     match Web::get(path) {
@@ -635,8 +648,11 @@ async fn asset(uri: Uri, headers: HeaderMap) -> Response {
             // say it's UTF-8, or characters like "·" and "…" show up garbled
             let content_type = if mime.type_() == "text" { format!("{mime}; charset=utf-8") } else { mime.to_string() };
             let policy = (mime.subtype() == "html").then(|| {
-                // guard() already checked Host names this office, so it is safe to name in the policy.
-                page_policy(&file.data, headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("localhost"))
+                // guard() already checked Host names this office, so it is safe to name in the policy; a Host that
+                // isn't this computer's is the public address, reached over https.
+                let host = headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("localhost");
+                let scheme = if auth::host_ok(Some(host), st.port, &st.extra_hosts) { "ws" } else { "wss" };
+                page_policy(&file.data, &format!("{scheme}://{host}"))
             });
             let mut res = ([(header::CONTENT_TYPE, content_type), (header::CACHE_CONTROL, "no-cache".to_string())], file.data.into_owned()).into_response();
             if let Some(policy) = policy.and_then(|p| HeaderValue::from_str(&p).ok()) {
@@ -867,6 +883,46 @@ mod tests {
             let here = format!("localhost:{port}");
             assert_eq!(request(port, "GET", "/api/state", &[("Host", &here), ("Origin", &format!("http://{here}")), ("Authorization", &key)], b"").0, 200);
             assert_eq!(request(port, "GET", "/api/state", &[("Host", &format!("192.168.7.7:{port}")), ("Authorization", &key)], b"").0, 200);
+        }).await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn through_a_tunnel_the_office_answers_at_its_public_address_and_only_there() {
+        let dir = std::env::temp_dir().join(format!("office-public-{}-{}", std::process::id(), auth::random_hex()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let port = serve_with(dir.clone(), Box::new(|_, _| {})).await;
+        tokio::task::spawn_blocking(move || {
+            let (pub_host, key, file) = ("office.example.com", format!("Bearer {UI}"), dir.join("public-url"));
+            let state = |extra: &[(&str, &str)]| request(port, "GET", "/api/state", &[&[("Authorization", key.as_str())], extra].concat(), b"").0;
+            assert_eq!(state(&[("Host", pub_host)]), 403, "no public address set: refused");
+            std::fs::write(&file, "https://office.example.com\n").unwrap(); // what the page saves; read on each request, no restart
+            assert_eq!(state(&[("Host", pub_host)]), 200);
+            assert_eq!(state(&[("Host", pub_host), ("Origin", "https://office.example.com")]), 200);
+            let here = format!("{pub_host}:{port}");
+            let refused: [&[(&str, &str)]; 5] = [&[("Host", pub_host), ("Origin", "http://office.example.com")], &[("Host", pub_host), ("Origin", "https://evil.example")],
+                &[("Host", "evil.example")], &[("Host", &here)], &[("Host", "evil.example"), ("Origin", "https://office.example.com")]];
+            for h in refused {
+                assert_eq!(state(h), 403, "{h:?}");
+            }
+            assert_eq!(request(port, "GET", "/api/state", &[("Host", pub_host)], b"").0, 401, "the key is still needed");
+            let (status, head, _) = request(port, "GET", "/", &[("Host", pub_host)], b"");
+            assert_eq!(status, 200);
+            assert!(head.contains(&format!("connect-src 'self' wss://{pub_host} ")), "{head}");
+            let protocols = format!("agent-office, agent-office.token.{UI}");
+            let mut ws = Ws::open(port, &protocols, &[("Host", pub_host), ("Origin", "https://office.example.com")]).expect("the live socket opens through the tunnel");
+            assert!(ws.next("snapshot").unwrap()["sessions"].is_array());
+            assert_eq!(Ws::open(port, &protocols, &[("Host", pub_host), ("Origin", "http://office.example.com")]).err(), Some(403));
+            // Hooks run on this computer: the internet can't report events, even with the hook key, or make the office say hooks are outdated.
+            let ev = r#"{"hook_event_name":"SessionStart","session_id":"from-afar","cwd":"/tmp"}"#;
+            for path in ["/hook", "/permission"] {
+                assert_eq!(request(port, "POST", path, &[("Host", pub_host), ("X-Agent-Office-Token", HOOK)], ev.as_bytes()).0, 403, "{path}");
+            }
+            std::fs::write(&file, "http://office.example.com\n").unwrap();
+            assert_eq!(state(&[("Host", pub_host)]), 403, "an http address is ignored");
+            std::fs::remove_file(&file).unwrap();
+            assert_eq!(state(&[("Host", pub_host)]), 403, "removing the address closes it again");
+            assert_eq!(state(&[]), 200);
+            let _ = std::fs::remove_dir_all(&dir);
         }).await.unwrap();
     }
 

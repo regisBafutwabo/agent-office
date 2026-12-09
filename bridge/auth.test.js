@@ -3,7 +3,7 @@ import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { secret, credentials, hostOk, originOk, same, wsToken, codeFile, issueLoginCode, redeemLoginCode } from './auth.js';
+import { secret, credentials, hostOk, originOk, parsePublicUrl, publicUrl, savePublicUrl, publicOk, same, wsToken, codeFile, issueLoginCode, redeemLoginCode } from './auth.js';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'office-auth-'));
 
@@ -42,6 +42,47 @@ test('Host must name this office on its port; Origin must be the office itself',
   assert.equal(originOk(undefined, 'localhost:4747'), true);
   assert.equal(originOk('http://localhost:4747', 'localhost:4747'), true);
   for (const o of ['http://localhost:5000', 'http://evil.example', 'null', 'https://localhost:4747', 'http://127.0.0.1:4747']) assert.equal(originOk(o, 'localhost:4747'), false, o);
+});
+
+test('the public address is an https origin, read from the environment first, then the file the page saves', { skip: process.platform === 'win32' }, () => {
+  const office = { origin: 'https://office.example.com', host: 'office.example.com' };
+  for (const t of ['https://office.example.com', ' HTTPS://Office.Example.com/\n', 'https://office.example.com:443']) assert.deepEqual(parsePublicUrl(t), office, t);
+  assert.deepEqual(parsePublicUrl('https://office.example.com:8443'), { origin: 'https://office.example.com:8443', host: 'office.example.com:8443' });
+  for (const t of ['http://office.example.com', 'office.example.com', 'https://office.example.com/office', 'https://me@office.example.com', 'https://office.example.com?x=1',
+    'https://office.example.com#k=1', 'https://office.example.com:0', 'https://office.example.com:70000', 'https://', 'ws://office.example.com', '', 'https://é.example', undefined, null])
+    assert.equal(parsePublicUrl(t), null, String(t));
+
+  const dir = tmp(), was = process.env.AGENT_OFFICE_PUBLIC_URL;
+  try {
+    delete process.env.AGENT_OFFICE_PUBLIC_URL;
+    assert.equal(publicUrl(dir), null, 'none set');
+    assert.equal(savePublicUrl('http://office.example.com', dir), null);
+    assert.ok(!fs.existsSync(path.join(dir, 'public-url')), 'an http address is never saved');
+    assert.deepEqual(savePublicUrl('https://Office.Example.com/', dir), office);
+    assert.equal(fs.readFileSync(path.join(dir, 'public-url'), 'utf8'), 'https://office.example.com\n');
+    assert.equal(fs.statSync(path.join(dir, 'public-url')).mode & 0o777, 0o600);
+    assert.deepEqual(publicUrl(dir), office);
+    process.env.AGENT_OFFICE_PUBLIC_URL = 'https://elsewhere.example.com';
+    assert.equal(publicUrl(dir).host, 'elsewhere.example.com', 'the environment wins');
+    process.env.AGENT_OFFICE_PUBLIC_URL = 'http://elsewhere.example.com';
+    assert.equal(publicUrl(dir), null, 'an http address in the environment is ignored, not replaced by the file');
+    delete process.env.AGENT_OFFICE_PUBLIC_URL;
+    fs.writeFileSync(path.join(dir, 'public-url'), 'http://office.example.com\n');
+    assert.equal(publicUrl(dir), null, 'an http address in the file is ignored');
+  } finally {
+    if (was === undefined) delete process.env.AGENT_OFFICE_PUBLIC_URL; else process.env.AGENT_OFFICE_PUBLIC_URL = was;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('through the tunnel, Host must be the public address and Origin, if sent, that same https origin', () => {
+  const url = parsePublicUrl('https://office.example.com');
+  for (const [host, origin] of [['office.example.com', undefined], ['Office.Example.com', 'https://office.example.com'], ['office.example.com', 'HTTPS://OFFICE.EXAMPLE.COM']])
+    assert.equal(publicOk(host, origin, url), true, `${host} ${origin}`);
+  for (const [host, origin] of [['office.example.com', 'http://office.example.com'], ['office.example.com', 'https://evil.example'], ['office.example.com', 'null'],
+    ['office.example.com:4747', undefined], ['evil.example', undefined], ['evil.example', 'https://office.example.com'], [undefined, undefined]])
+    assert.equal(publicOk(host, origin, url), false, `${host} ${origin}`);
+  assert.equal(publicOk('office.example.com', undefined, null), false, 'no public address: nothing reaches the office through it');
 });
 
 test('keys compare exactly, and the page offers its key as a WebSocket subprotocol', () => {

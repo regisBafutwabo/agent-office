@@ -2,8 +2,8 @@
 //   ui-token    the office page's key: read state, see code, answer permission requests (Authorization: Bearer …)
 //   hook-token  the hooks' key, kept as a curl header line: report events and ask for permission, nothing else
 // The desktop app and this bridge share both files, so hooks and open pages work with whichever is running.
-// Requests must also name this office in Host (an IP address, localhost, or a name you allowed), so a web page
-// that rebinds its own domain to 127.0.0.1 can't reach it, and browsers' Origin must be the office itself.
+// Requests must also name this office in Host (an IP address, localhost, a name you allowed, or its public address),
+// so a web page that rebinds its own domain to 127.0.0.1 can't reach it, and browsers' Origin must be the office itself.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -106,6 +106,38 @@ export function hostOk(host, port, extra = []) {
 }
 // Browsers name the page in Origin; it must be this office, as the page itself addressed it. Hooks send none.
 export const originOk = (origin, host) => origin === undefined || (typeof host === 'string' && String(origin).toLowerCase() === `http://${host.toLowerCase()}`);
+
+// The office's address on the internet, when a tunnel such as Cloudflare's forwards it here (docs/remote-access.md):
+// AGENT_OFFICE_PUBLIC_URL, else the public-url file the office page saves. The tunnel connects from this computer, so
+// only Host and Origin tell its requests apart. https only: the page's key travels with every request, so it must
+// cross the internet encrypted. desktop/src-tauri/src/auth.rs reads and writes the same file.
+const PUBLIC_URL_FILE = 'public-url', PUBLIC_URL = /^https:\/\/([a-z0-9][a-z0-9.-]*)(?::(\d{1,5}))?\/?$/i;
+export function parsePublicUrl(text) {
+  const m = PUBLIC_URL.exec(String(text ?? '').trim()), port = m && m[2] ? Number(m[2]) : 443;
+  if (!m || port < 1 || port > 65535) return null;
+  const host = m[1].toLowerCase() + (port === 443 ? '' : `:${port}`);
+  return { origin: `https://${host}`, host };
+}
+let ignoredPublicUrl = '';
+export function publicUrl(dir = dataDir()) {
+  let raw = process.env.AGENT_OFFICE_PUBLIC_URL || '';
+  if (!raw) try { raw = fs.readFileSync(path.join(dir, PUBLIC_URL_FILE), 'utf8'); } catch {}
+  const url = parsePublicUrl(raw);
+  if (!url && raw.trim() && raw !== ignoredPublicUrl) {                // said once, not on every request
+    ignoredPublicUrl = raw;
+    console.error(`[office] Ignored the public address "${raw.trim()}": it must look like https://office.example.com. The office's key must not cross the internet unencrypted.`);
+  }
+  return url;
+}
+export function savePublicUrl(text, dir = dataDir()) {
+  const url = parsePublicUrl(text), file = path.join(dir, PUBLIC_URL_FILE);
+  if (!url) return null;
+  fs.writeFileSync(file, `${url.origin}\n`, { mode: 0o600 }); fs.chmodSync(file, 0o600);
+  return url;
+}
+// A request through the tunnel names the public address in Host, and a browser's Origin is that address too.
+export const publicOk = (host, origin, url) => !!url && typeof host === 'string' && host.toLowerCase() === url.host
+  && (origin === undefined || String(origin).toLowerCase() === url.origin);
 
 export const bearer = req => /^Bearer\s+(\S+)$/i.exec(req.headers.authorization || '')?.[1];
 export const hookToken = req => req.headers[HOOK_HEADER.toLowerCase()];

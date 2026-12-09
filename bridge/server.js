@@ -14,7 +14,7 @@ import { scan, archivedChats } from './discover.js';
 import { pollOllama } from './ollama.js';
 import { listPacks, packFile, packsFolder, openPacksFolder, PACK_HEADERS } from './packs.js';
 import { changes, fileDiff, rootOf } from './changes.js';
-import { credentials, dataDir, same, hostOk, originOk, bearer, hookToken, wsToken, redeemLoginCode, WS_PROTOCOL } from './auth.js';
+import { credentials, dataDir, same, hostOk, originOk, publicUrl, publicOk, bearer, hookToken, wsToken, redeemLoginCode, WS_PROTOCOL } from './auth.js';
 import { outdatedPlugin } from './upgrade.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -40,7 +40,16 @@ if (!LOOPBACK(HOST)) {
 const DATA = dataDir();
 const CREDS = credentials(DATA);
 const EXTRA_HOSTS = [HOST, ...(process.env.AGENT_OFFICE_ALLOWED_HOSTS || '').split(',')].map(h => h.trim().toLowerCase()).filter(h => h && h !== '0.0.0.0' && h !== '::');
-const addressedHere = req => hostOk(req.headers.host, PORT, EXTRA_HOSTS) && originOk(req.headers.origin, req.headers.host);
+// How a request reached the office: 'local' when Host names it as above, 'public' when it came through a tunnel to its
+// public address (auth.js), or null when it names neither. The public address is read again each time, so setting it
+// from the page works at once.
+function reached(req) {
+  const { host, origin } = req.headers;
+  if (hostOk(host, PORT, EXTRA_HOSTS) && originOk(origin, host)) return 'local';
+  return publicOk(host, origin, publicUrl(DATA)) ? 'public' : null;
+}
+// Hooks run on this computer, so nothing reaches them from the internet.
+const LOCAL_ONLY = new Set(['/hook', '/permission']);
 const isPage = req => same(bearer(req), CREDS.ui);
 const isHook = req => same(hookToken(req), CREDS.hook);
 // Where the hook came from: app, terminal, tty and chat id, for "Open in …" and "Open chat".
@@ -52,19 +61,20 @@ const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.
 
 // The office page may not be framed by other sites (its buttons approve commands), and runs only its own scripts:
 // the inline ones it shipped with (by hash) and files from this office, so markup that slips into the page can't run
-// code or read its key. desktop/src-tauri/src/server.rs sends the same policy.
+// code or read its key. desktop/src-tauri/src/server.rs sends the same policy. Its socket is wss:// through the
+// tunnel: Safari doesn't count wss:// as 'self' for an https page.
 const inlineScriptHashes = html => [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => `'sha256-${crypto.createHash('sha256').update(m[1]).digest('base64')}'`);
-const pagePolicy = (html, host) => [
+const pagePolicy = (html, socket) => [
   "default-src 'self'", `script-src 'self' ${inlineScriptHashes(html).join(' ')}`,
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com", "font-src 'self' https://fonts.gstatic.com",
-  "img-src 'self' data: blob:", `connect-src 'self' ws://${host} data: blob:`, "media-src 'self' data: blob:", "worker-src 'self' blob:",
+  "img-src 'self' data: blob:", `connect-src 'self' ${socket} data: blob:`, "media-src 'self' data: blob:", "worker-src 'self' blob:",
   "object-src 'none'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'",
 ].join('; ');
-function sendFile(res, file, headers = {}, req) {
+function sendFile(res, file, headers = {}, socket) {
   fs.readFile(file, (err, buf) => {
     if (err) { res.writeHead(404); res.end('Not found'); return; }
     const type = MIME[path.extname(file)] || 'application/octet-stream';
-    const page = type.startsWith('text/html') ? { 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer', 'Content-Security-Policy': pagePolicy(buf.toString('utf8'), req.headers.host) } : {};
+    const page = type.startsWith('text/html') ? { 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer', 'Content-Security-Policy': pagePolicy(buf.toString('utf8'), socket) } : {};
     res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff', ...page, ...headers });
     res.end(buf);
   });
@@ -139,8 +149,10 @@ const server = http.createServer((req, res) => handle(req, res).catch(err => {
 }));
 async function handle(req, res) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  if (!addressedHere(req)) return deny(req, res, 403);
+  const via = reached(req);
+  if (!via) return deny(req, res, 403);
   const url = new URL(req.url, 'http://localhost');
+  if (via === 'public' && LOCAL_ONLY.has(url.pathname)) return deny(req, res, 403);
   if (req.method === 'POST' && (url.pathname === '/permission' || url.pathname === '/hook') && !isHook(req)) { refusedHook(req, url); return deny(req, res, 401); }
   if (req.method === 'POST' && url.pathname === '/permission') return handlePermission(req, res, url);
 
@@ -196,12 +208,12 @@ async function handle(req, res) {
   const rel = url.pathname === '/' ? 'index.html' : decodeURIComponent(url.pathname).replace(/^\/+/, '');
   const file = path.resolve(WEB, rel);
   if (!file.startsWith(WEB + path.sep)) { res.writeHead(403); res.end(); return; }
-  sendFile(res, file, {}, req);
+  sendFile(res, file, {}, `${via === 'public' ? 'wss' : 'ws'}://${req.headers.host}`);
 }
 
 // The page offers its key as a subprotocol (browsers can't set headers on a WebSocket); hooks' key doesn't open it.
 const wss = new WebSocketServer({ server, path: '/ws', maxPayload: MAX_WS_MESSAGE,
-  verifyClient: ({ req }) => addressedHere(req) && same(wsToken(req), CREDS.ui),
+  verifyClient: ({ req }) => reached(req) && same(wsToken(req), CREDS.ui),
   handleProtocols: protocols => protocols.has(WS_PROTOCOL) ? WS_PROTOCOL : false });
 let music = null;                                               // what the rooftop DJ plays: your Spotify or Apple Music song
 const snapshot = () => ({ ...store.snapshot(), showCode: store.showCode, approvals: [...pending.values()].map(p => p.approval), music, musicSupported: process.platform === 'darwin', outdatedHooks: [...outdatedHooks.values()] });
@@ -265,6 +277,8 @@ server.listen(PORT, HOST, () => {
   console.log(`Agent Office is running at ${here}`);
   // The key rides in the fragment, which never reaches a server or a log; the page keeps it and drops it from the address.
   console.log(`Open it with its key (keep this link to yourself): ${here}/#k=${CREDS.ui}`);
+  const pub = publicUrl(DATA);
+  if (pub) console.log(`Also open through your tunnel at ${pub.origin}`);
   console.log('Waiting for Claude Code sessions (desktop app or terminal)…');
   const old = outdatedPlugin();
   if (old) console.warn(`[office] The Agent Office plugin for Claude Code is ${old}, which can't report to this office. Update it: claude plugin marketplace update agent-office && claude plugin update agent-office@agent-office, then start new sessions.`);

@@ -109,6 +109,33 @@ test('a foreign Host or Origin is refused even with the key', async () => {
   assert.equal((await request('GET', '/api/state', { headers: page({ host: `192.168.7.7:${port}` }) })).status, 200);   // a phone on the LAN
 });
 
+test('through a tunnel, the office answers at its public address, and only there', async () => {
+  const pub = 'office.example.com', file = path.join(data, 'public-url'), state = h => request('GET', '/api/state', { headers: page(h) });
+  try {
+    assert.equal((await state({ host: pub })).status, 403, 'no public address set: refused');
+    fs.writeFileSync(file, 'https://office.example.com\n');   // what the page saves; read on each request, no restart
+    assert.equal((await state({ host: pub })).status, 200);
+    assert.equal((await state({ host: pub, origin: 'https://office.example.com' })).status, 200);
+    for (const h of [{ host: pub, origin: 'http://office.example.com' }, { host: pub, origin: 'https://evil.example' }, { host: 'evil.example' }, { host: `${pub}:${port}` }, { host: 'evil.example', origin: 'https://office.example.com' }])
+      assert.equal((await state(h)).status, 403, JSON.stringify(h));
+    assert.equal((await request('GET', '/api/state', { headers: { host: pub } })).status, 401, 'the key is still needed');
+    const r = await request('GET', '/', { headers: { host: pub } });
+    assert.equal(r.status, 200);
+    assert.ok(r.headers['content-security-policy'].includes(`connect-src 'self' wss://${pub} `), r.headers['content-security-policy']);
+    const s = socket({ host: pub, origin: 'https://office.example.com' });
+    assert.equal((await s.opened).ok, true, 'the live socket opens through the tunnel');
+    assert.ok(Array.isArray((await s.next('snapshot')).sessions)); s.ws.close();
+    const plain = socket({ host: pub, origin: 'http://office.example.com' }); assert.equal((await plain.opened).ok, false); plain.ws.terminate();
+    // Hooks run on this computer: the internet can't report events, even with the hook key, or make the office say hooks are outdated.
+    assert.equal((await sendHook({ hook_event_name: 'SessionStart', session_id: 'from-afar', cwd: repo }, { host: pub })).status, 403);
+    assert.equal((await request('POST', '/permission', { headers: hookHeaders({ host: pub }), body: '{}' })).status, 403);
+    fs.writeFileSync(file, 'http://office.example.com\n');
+    assert.equal((await state({ host: pub })).status, 403, 'an http address is ignored');
+  } finally { fs.rmSync(file, { force: true }); }
+  assert.equal((await state({ host: pub })).status, 403, 'removing the address closes it again');
+  assert.equal((await state()).status, 200);
+});
+
 test('the page itself is public, carries no key, and cannot be framed', async () => {
   const r = await request('GET', '/');
   assert.equal(r.status, 200);
