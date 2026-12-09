@@ -4,7 +4,7 @@
 // scales it (1 is its usual level in the office) and opts.rng (0 to 1) varies it a little each time, so no two keys
 // or steps sound quite the same. This file only makes the sounds. hear.js decides which ones play and when, so it can
 // be swapped on its own. The keyboard, steps, page, cups, lift doors, coffee machine and seats were designed in a sound
-// lab and picked by ear; the games corner's sounds were not.
+// lab and picked by ear; the games corner's sounds and the agent's own (a throat cleared, a sigh, a cheer, a sip) were not.
 const FOLEY = (() => {
   /* the keyboard: a cushioned board, soft at both ends of each stroke */
   // Each stroke plays three grains: the key touching down, bottoming out, and coming back up. Times in ms, bands in Hz;
@@ -413,14 +413,85 @@ const FOLEY = (() => {
   const cushionSit = (ctx, dest, t, { seat = 'sofa', gain = 1, rng = Math.random } = {}) => cushion(ctx, dest, t, seat, gain, rng, false);
   const cushionRise = (ctx, dest, t, { seat = 'sofa', gain = 1, rng = Math.random } = {}) => cushion(ctx, dest, t, seat, gain, rng, true);
 
+  /* asking, stuck, pleased and thirsty: the agent's own small sounds */
+  // A voice is quiet and low, under the room's other sounds: a sawtooth with its highs rolled off (or through one
+  // vowel's band), so it reads as a person nearby and not as a word. Breath is the same smooth noise as the doors.
+  function hum(ctx, dest, t, dur, peak, from, to, [type, hz, q], shape) {
+    const o = ctx.createOscillator(), f = ctx.createBiquadFilter();
+    o.type = 'sawtooth'; o.frequency.setValueAtTime(from, t); o.frequency.exponentialRampToValueAtTime(to, t + dur);
+    f.type = type; f.frequency.value = Math.min(hz, ctx.sampleRate * .45); f.Q.value = q;
+    shaped(ctx, dest, o, f, t, dur, peak, shape);
+    o.start(t); o.stop(t + dur);
+  }
+  // A knuckle on the desk: a dull knock and the board's short note.
+  function knock(ctx, dest, t, force, tint, rng) {
+    noise(ctx, dest, t, { dur: .05, rise: .003, peak: force * .5, type: 'lowpass', freq: 950 * tint, q: .7, rng });
+    tone(ctx, dest, t, { dur: .07, peak: force * .3, freq: 205 * tint, to: 170 * tint, rise: .003 });
+  }
+  // Waiting for an answer: a soft clearing of the throat, two short breaths that fall, the second with a little voice.
+  function throatClear(ctx, dest, t, { gain = 1, rng = Math.random } = {}) {
+    if (gain <= 0) return;
+    t = Math.max(t, ctx.currentTime);
+    const tint = between(rng, .92, 1.08), force = gain * between(rng, .9, 1.1), gap = between(rng, .13, .17);
+    sweep(ctx, dest, t, .11, force * .32, [500 * tint, 400 * tint, 2.2], AIR, rng);
+    sweep(ctx, dest, t + gap, .17, force * .36, [440 * tint, 310 * tint, 2.2], AIR, rng);
+    hum(ctx, dest, t + gap, .17, force * .05, 132 * tint, 112 * tint, ['lowpass', 520 * tint, .5], AIR);
+  }
+  // Still waiting: two light knocks on the desk.
+  function knuckleTap(ctx, dest, t, { gain = 1, rng = Math.random } = {}) {
+    if (gain <= 0) return;
+    t = Math.max(t, ctx.currentTime);
+    const tint = between(rng, .92, 1.08), force = gain * between(rng, .88, 1.12);
+    knock(ctx, dest, t, force, tint, rng);
+    knock(ctx, dest, t + between(rng, .12, .16), force * between(rng, .7, .85), tint * between(rng, .97, 1.03), rng);
+  }
+  // The same thing failed again: a long breath out that falls (220 to 140 Hz under it), then a hand drops on the desk.
+  const SIGH = [[0, 0], [.16, 1], [.45, .62], [.8, .2], [1, 0]];
+  function sigh(ctx, dest, t, { gain = 1, rng = Math.random } = {}) {
+    if (gain <= 0) return;
+    t = Math.max(t, ctx.currentTime);
+    const tint = between(rng, .94, 1.06), force = gain * between(rng, .9, 1.1), dur = between(rng, .8, .95), thud = t + dur + between(rng, .06, .12);
+    sweep(ctx, dest, t, dur, force * .3, [950 * tint, 520 * tint, .9], SIGH, rng);
+    hum(ctx, dest, t, dur * .85, force * .045, 220 * tint, 140 * tint, ['lowpass', 480, .5], SIGH);
+    tone(ctx, dest, thud, { dur: .16, peak: force * .2, freq: 92 * tint, to: 70 * tint, rise: .006 });
+    noise(ctx, dest, thud, { dur: .07, rise: .004, peak: force * .18, type: 'lowpass', freq: 420 * tint, q: .7, rng });
+  }
+  // It worked: a short "yes!" under the breath (two notes up, through an "eh" vowel), and claps. A bigger win (a merge,
+  // or a fix after many tries) is a little fuller: a wider step up and a third clap.
+  const BLIP = [[0, 0], [.2, 1], [.6, .7], [1, 0]];
+  function clap(ctx, dest, t, force, tint, rng) {
+    noise(ctx, dest, t, { dur: .045, rise: .002, peak: force * .55, type: 'bandpass', freq: 1150 * tint, q: 1.1, cut: 3000, rng });
+    noise(ctx, dest, t + .007, { dur: .06, rise: .003, peak: force * .25, type: 'bandpass', freq: 850 * tint, q: 1, cut: 2500, rng });
+  }
+  function cheer(ctx, dest, t, { big = false, gain = 1, rng = Math.random } = {}) {
+    if (gain <= 0) return;
+    t = Math.max(t, ctx.currentTime);
+    const tint = between(rng, .95, 1.05), force = gain * between(rng, .9, 1.1) * (big ? 1.15 : 1), up = big ? 1.335 : 1.26;
+    hum(ctx, dest, t, .085, force * .11, 230 * tint, 240 * tint, ['bandpass', 760 * tint, 1.3], BLIP);
+    hum(ctx, dest, t + .1, .17, force * .12, 240 * up * tint, 236 * up * tint, ['bandpass', 720 * tint, 1.3], BLIP);
+    if (big) hum(ctx, dest, t + .1, .17, force * .04, 120 * up * tint, 118 * up * tint, ['lowpass', 500, .5], BLIP);
+    const claps = big ? 3 : 2;
+    for (let i = 0, at = t + between(rng, .34, .4); i < claps; i++, at += between(rng, .2, .25)) clap(ctx, dest, at, force * (i ? between(rng, .8, 1) : 1), tint * between(rng, .95, 1.05), rng);
+  }
+  // A sip of hot coffee through the lid: a short slurp of air that rises, bubbling a little, and a quiet swallow.
+  const SLURP = [[0, 0], [.14, .55], [.27, .3], [.42, 1], [.56, .42], [.7, .75], [1, 0]];
+  function sip(ctx, dest, t, { gain = 1, rng = Math.random } = {}) {
+    if (gain <= 0) return;
+    t = Math.max(t, ctx.currentTime);
+    const tint = between(rng, .9, 1.1), force = gain * between(rng, .88, 1.12), dur = between(rng, .2, .26);
+    sweep(ctx, dest, t, dur, force * .22, [700 * tint, 1500 * tint, 2.4], SLURP, rng);
+    glide(ctx, dest, t + dur + between(rng, .08, .13), .09, force * .05, 190 * tint, 140 * tint, WEIGHT);
+  }
+
   // How loud each sound is next to the others, so a gain of 1 is its usual level in the office. Sounds picked by ear
   // as a pair (a door opening and closing, the machine and the cup, sitting and standing) share a level, so they keep
   // the balance that was heard.
   const LEVEL = { keyStroke: 1, footstep: .3, pageTurn: .75, cupSetDown: .4, skid: 1,
     ballRelease: .5, hoopShot: .3, chuteBounce: .22, scoreBleep: .16, arcadeButton: .8, chiptune: .06, coinBlip: .11,
-    doorOpen: .8, doorClose: .8, coffeeMachine: 1, cupPickUp: 1, cushionSit: .7, cushionRise: .7 };
+    doorOpen: .8, doorClose: .8, coffeeMachine: 1, cupPickUp: 1, cushionSit: .7, cushionRise: .7,
+    throatClear: .8, knuckleTap: .28, sigh: .3, cheer: .85, sip: 1.2 };
   const leveled = (cue, f) => (ctx, dest, t, o = {}) => f(ctx, dest, t, { ...o, gain: (o.gain ?? 1) * LEVEL[cue] });
   const cues = { keyStroke, footstep, pageTurn, cupSetDown, skid, ballRelease, hoopShot, chuteBounce, scoreBleep, arcadeButton, chiptune, coinBlip,
-    doorOpen, doorClose, coffeeMachine, cupPickUp, cushionSit, cushionRise };
+    doorOpen, doorClose, coffeeMachine, cupPickUp, cushionSit, cushionRise, throatClear, knuckleTap, sigh, cheer, sip };
   return { typingSchedule, TUNE_STEP: TUNE.step, ...Object.fromEntries(Object.entries(cues).map(([k, f]) => [k, leveled(k, f)])) };
 })();
