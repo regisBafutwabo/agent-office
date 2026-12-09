@@ -85,6 +85,39 @@ test('the selected agent is heard walking, sprinting back and typing, and keeps 
   expect(Math.abs(bg.hz - 700)).toBeLessThan(40);
 });
 
+test('steps go soft on a rug, a coffee is heard set down, and pages turn in the library', async ({ page, office }) => {
+  await onABreak(page, office);
+  await selectWithAClick(page);
+  const ground = await page.evaluate(() => { const at = (x, z, onRoof) => { const g = new THREE.Object3D(); g.position.set(x, 0, z); return groundUnder({ g, onRoof }); };
+    const a = agents.find(x => x.kind === 'main'); return [at(9.3, 5.3), at(-6.7, 7.1), at(a.home.x, a.home.z), at(9.3, 5.3, true)]; });
+  expect(ground).toEqual(['carpet', 'carpet', 'wood', 'wood']);   // the lounge rug, the game corner rug, a desk, the roof
+
+  const walk = await page.evaluate(async () => { const a = agents.find(x => x.kind === 'main');
+    place(a, freeSpots(['sofa'], a.floor).find(p => p.x > 12), true);   // across the lounge rug to the far sofa
+    heard.length = 0; for (let i = 0; i < 300 && a.path.length; i++) await agentOffice.advance(.1);
+    return heard.filter(h => h.cue === 'footstep').map(h => h.surface); });
+  expect(walk[0]).toBe('wood');
+  expect(walk.slice(-4)).toEqual(['carpet', 'carpet', 'carpet', 'carpet']);
+
+  expect(await page.evaluate(() => { const a = agents.find(x => x.kind === 'main'); a.coffeeUntil = performance.now() + 6e5; return !!a.coffee; }), 'h1 carries a takeaway cup, not a mug').toBe(true);
+  await edit(office, 'cart.js');
+  const sofa = await page.evaluate(async () => { const a = agents.find(x => x.kind === 'main'); heard.length = 0;
+    for (let i = 0; i < 200 && !(a.cupDown.visible && heard.some(h => h.cue === 'keyStroke')); i++) await agentOffice.advance(.1);
+    await agentOffice.advance(1); return heard.map(h => h.cue); });
+  expect(count(sofa, 'cupSetDown')).toBe(1);                       // on the sofa's cushion, once, as it opens a laptop: not every frame
+  expect(sofa.indexOf('cupSetDown')).toBeLessThan(sofa.indexOf('keyStroke'));
+
+  await page.evaluate(() => { agents.find(x => x.kind === 'main').arrivedAt = -1e9; });   // on the sofa long enough to move on
+  for (const f of ['a.js', 'b.js', 'c.js']) await office.hook({ hook_event_name: 'PreToolUse', session_id: 'h1', cwd, tool_name: 'Read', tool_input: { file_path: `${cwd}/${f}` } });
+  await expect.poll(() => page.evaluate(() => agents.find(x => x.kind === 'main').streak)).toBe(3);   // a third read in a row sends it to the library
+  expect(await page.evaluate(async () => { const a = agents.find(x => x.kind === 'main'), pose = () => animationPose(a, a.path.length > 0);
+    for (let i = 0; i < 200 && pose() !== 'read'; i++) await agentOffice.advance(.1); return pose(); })).toBe('read');
+  const library = await listen(page, 12);
+  expect(count(library.cues, 'pageTurn')).toBeGreaterThanOrEqual(2);   // one as it opens the book, then one every 5 to 9 seconds
+  expect(count(library.cues, 'pageTurn')).toBeLessThanOrEqual(3);
+  expect(count(library.cues, 'keyStroke')).toBe(0);
+});
+
 test('the agent you had before stays in the background, one at a time, and comes back when you pick it again', async ({ page, office }) => {
   for (const id of ['h1', 'h2', 'h3']) {
     await office.hook({ hook_event_name: 'SessionStart', session_id: id, cwd });
