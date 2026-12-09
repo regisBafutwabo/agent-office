@@ -247,9 +247,11 @@ async function handle(req, res) {
   if (url.pathname === '/api/packs') { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(listPacks())); return; }
   if (url.pathname.startsWith('/packs/')) { const p = packFile(url.pathname); if (!p) { res.writeHead(403); res.end(); return; } return sendFile(res, p.file, { ...PACK_HEADERS, 'Content-Type': p.type }); }
   if (url.pathname.startsWith('/api/app-icon/')) {               // real app icons for floor signs and the agent list
+    // Through the tunnel an icon is for a device that showed the key: no browser or cache on the way may keep it.
+    const cache = via === 'public' ? { 'Cache-Control': 'no-store' } : {};
     const png = await appIcon(decodeURIComponent(url.pathname.slice(14)).replace(/\.png$/, ''));
-    if (!png) { res.writeHead(404); res.end(); return; }
-    res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'max-age=86400' }); res.end(png); return;
+    if (!png) { res.writeHead(404, cache); res.end(); return; }
+    res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'max-age=86400', ...cache }); res.end(png); return;
   }
 
   const rel = url.pathname === '/' ? 'index.html' : decodeURIComponent(url.pathname).replace(/^\/+/, '');

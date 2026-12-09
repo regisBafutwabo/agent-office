@@ -525,12 +525,16 @@ async fn permission(State(st): State<AppState>, Query(query): Query<HashMap<Stri
     Json(json!({ "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": decision_json } })).into_response()
 }
 
-/// Real app icons for the office (floor signs, lift, agent list): /api/app-icon/com.openai.codex.png
-async fn app_icon(Path(file): Path<String>) -> Response {
+/// Real app icons for the office (floor signs, lift, agent list): /api/app-icon/com.openai.codex.png. This computer
+/// keeps them a day. Through the tunnel an icon is for a device that showed the key: no browser or cache on the way
+/// may keep it. bridge/server.js answers the same.
+async fn app_icon(Extension(via): Extension<Via>, Path(file): Path<String>) -> Response {
     let bundle = file.trim_end_matches(".png").to_string();
+    let cache = if via == Via::Local { "max-age=86400" } else { "no-store" };
     match tokio::task::spawn_blocking(move || focus::app_icon(&bundle)).await.ok().flatten() {
-        Some(png) => ([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "max-age=86400")], png).into_response(),
-        None => StatusCode::NOT_FOUND.into_response(),
+        Some(png) => ([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, cache)], png).into_response(),
+        None if via == Via::Local => StatusCode::NOT_FOUND.into_response(),
+        None => (StatusCode::NOT_FOUND, [(header::CACHE_CONTROL, cache)]).into_response(),
     }
 }
 
@@ -1045,6 +1049,16 @@ mod tests {
             assert_eq!(icon(&[&[("Host", pub_host)], &TUNNEL[..]].concat()), 401);
             assert_eq!(icon(&[&[("Host", pub_host), ("Authorization", key.as_str())], &TUNNEL[..]].concat()), 404, "with the key it is looked up: no such app");
             assert_eq!(icon(&[]), 404, "on this computer no key is needed");
+            let cache = |bundle: &str, extra: &[(&str, &str)]| {
+                let (status, head, _) = request(port, "GET", &format!("/api/app-icon/{bundle}.png"), extra, b"");
+                (status, head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("cache-control: ").map(str::to_string)))
+            };
+            let far = [&[("Host", pub_host), ("Authorization", key.as_str())], &TUNNEL[..]].concat();
+            assert_eq!(cache("nope", &far), (404, Some("no-store".into())), "nothing on the way keeps an answer through the tunnel");
+            if cfg!(target_os = "macos") && cache("com.apple.finder", &[]).0 == 200 {   // a real icon, where macOS can look one up
+                assert_eq!(cache("com.apple.finder", &[]), (200, Some("max-age=86400".into())), "this computer keeps icons a day");
+                assert_eq!(cache("com.apple.finder", &far), (200, Some("no-store".into())));
+            }
             std::fs::write(&file, "http://office.example.com\n").unwrap();
             assert_eq!(state(&[("Host", pub_host)]), 403, "an http address is ignored");
             std::fs::remove_file(&file).unwrap();

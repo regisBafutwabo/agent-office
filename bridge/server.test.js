@@ -148,8 +148,18 @@ test('through a tunnel, the office answers at its public address, and only there
     // App icons: keyless on this computer, as <img> tags; through the tunnel each new one would ask macOS, so the key.
     const icon = h => request('GET', '/api/app-icon/nope.png', { headers: h });
     assert.equal((await icon({ ...TUNNEL, host: pub })).status, 401);
-    assert.equal((await icon(page({ ...TUNNEL, host: pub }))).status, 404, 'with the key it is looked up: no such app');
+    const looked = await icon(page({ ...TUNNEL, host: pub }));
+    assert.equal(looked.status, 404, 'with the key it is looked up: no such app');
+    assert.equal(looked.headers['cache-control'], 'no-store', 'nothing on the way keeps an answer through the tunnel');
     assert.equal((await icon({})).status, 404, 'on this computer no key is needed');
+    if (process.platform === 'darwin') {                               // a real icon, where macOS can look one up
+      const finder = h => request('GET', '/api/app-icon/com.apple.finder.png', { headers: h }), here = await finder({});
+      if (here.status === 200) {
+        assert.equal(here.headers['cache-control'], 'max-age=86400', 'this computer keeps icons a day');
+        const far = await finder(page({ ...TUNNEL, host: pub }));
+        assert.deepEqual([far.status, far.headers['cache-control']], [200, 'no-store']);
+      }
+    }
     fs.writeFileSync(file, 'http://office.example.com\n');
     assert.equal((await state({ host: pub })).status, 403, 'an http address is ignored');
   } finally { fs.rmSync(file, { force: true }); }
