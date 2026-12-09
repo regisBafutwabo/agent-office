@@ -91,6 +91,8 @@ export function issueCode(kind, dir = dataDir()) {
   fs.closeSync(fs.openSync(codeFile(kind, code, dir), fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600));
   return code;
 }
+// The kind of code `given` looks like, without touching any file, so a caller can refuse a kind before using it up.
+export const codeKind = given => typeof given === 'string' && Object.keys(CODES).find(kind => CODES[kind].read(given)) || null;
 // The kind of code this was, once; null for anything else.
 export function redeemCode(given, dir = dataDir(), now = Date.now()) {
   if (typeof given !== 'string') return null;

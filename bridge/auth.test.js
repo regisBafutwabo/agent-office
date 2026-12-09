@@ -3,7 +3,7 @@ import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { secret, credentials, hostOk, originOk, parsePublicUrl, publicUrl, savePublicUrl, publicOk, visitorHttps, same, wsToken, CODES, codeFile, issueCode, redeemCode, forgetCodes } from './auth.js';
+import { secret, credentials, hostOk, originOk, parsePublicUrl, publicUrl, savePublicUrl, publicOk, visitorHttps, same, wsToken, CODES, codeKind, codeFile, issueCode, redeemCode, forgetCodes } from './auth.js';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'office-auth-'));
 
@@ -154,6 +154,8 @@ test('one-time sign-in codes are files any office redeems once, within a minute'
     assert.equal(fs.statSync(path.join(dir, 'login-codes')).mode & 0o777, 0o700);
     assert.equal(fs.statSync(codeFile('login', code, dir)).mode & 0o777, 0o600);
     assert.ok(!redeemCode('nope', dir) && !redeemCode('0'.repeat(64), dir) && !redeemCode(undefined, dir));
+    assert.deepEqual([codeKind(code), codeKind(' abcd-efgh '), codeKind('nope'), codeKind(undefined), codeKind({})], ['login', 'pair', null, null, null]);
+    assert.ok(fs.existsSync(codeFile('login', code, dir)), 'telling its kind uses no code up');
     assert.equal(redeemCode(code, dir), 'login');
     assert.equal(redeemCode(code, dir), null, 'a code works once');
     const late = issueCode('login', dir);

@@ -14,7 +14,7 @@ import { scan, archivedChats } from './discover.js';
 import { pollOllama } from './ollama.js';
 import { listPacks, packFile, packsFolder, openPacksFolder, PACK_HEADERS } from './packs.js';
 import { changes, fileDiff, rootOf } from './changes.js';
-import { credentials, dataDir, same, hostOk, originOk, parsePublicUrl, publicUrl, savePublicUrl, publicOk, visitorHttps, bearer, hookToken, wsToken, CODES, issueCode, redeemCode, forgetCodes, WS_PROTOCOL } from './auth.js';
+import { credentials, dataDir, same, hostOk, originOk, parsePublicUrl, publicUrl, savePublicUrl, publicOk, visitorHttps, bearer, hookToken, wsToken, CODES, codeKind, issueCode, redeemCode, forgetCodes, WS_PROTOCOL } from './auth.js';
 import { outdatedPlugin } from './upgrade.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -186,10 +186,12 @@ async function handle(req, res) {
     return;
   }
   // A one-time code (auth.js) trades for the page's key: the desktop app's "Open in browser" link, or the pairing code
-  // a phone, tablet or TV was given. Any office holding the port redeems them.
+  // a phone, tablet or TV was given. Any office holding the port redeems them. Through the tunnel only a pairing code
+  // works: launch codes are for this computer. The kind is checked first, so a code of the wrong kind isn't used up.
   if (req.method === 'POST' && url.pathname === '/api/login') {
     let code; try { code = JSON.parse(await readBody(req))?.code; } catch {}
-    if (!redeemCode(code, DATA)) { wrongCode(); res.writeHead(401); res.end(); return; }
+    const kind = codeKind(code);
+    if (!kind || (via === 'public' && kind !== 'pair') || !redeemCode(code, DATA)) { wrongCode(); res.writeHead(401); res.end(); return; }
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify({ token: CREDS.ui })); return;
   }
   // Everything else under /api/ but app icons (plain <img> tags, nothing private) needs the page's key.

@@ -297,6 +297,10 @@ const PAIR_ALPHABET: &[u8; 31] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 
 impl CodeKind {
     const ALL: [CodeKind; 2] = [CodeKind::Login, CodeKind::Pair];
+    /// The kind of code `given` looks like, without touching any file, so a caller can refuse a kind before using it up.
+    pub fn of(given: &str) -> Option<CodeKind> {
+        CodeKind::ALL.into_iter().find(|k| k.read(given).is_some())
+    }
     fn folder(self) -> &'static str {
         match self { CodeKind::Login => "login-codes", CodeKind::Pair => "pair-codes" }
     }
@@ -555,6 +559,8 @@ mod tests {
         let code = issue(&dir, CodeKind::Login).unwrap();
         assert!(is_token(&code));
         assert_eq!((redeem(&dir, "nope"), redeem(&dir, &"0".repeat(64))), (None, None));
+        assert_eq!([CodeKind::of(&code), CodeKind::of(" abcd-efgh "), CodeKind::of("nope")], [Some(CodeKind::Login), Some(CodeKind::Pair), None]);
+        assert!(code_file(&dir, CodeKind::Login, &code).exists(), "telling its kind uses no code up");
         assert_eq!(redeem(&dir, &code), Some(CodeKind::Login));
         assert_eq!(redeem(&dir, &code), None, "a code works once");
         // The file format bridge/auth.js reads: the name is the code's SHA-256 (a fixed vector both test suites check).

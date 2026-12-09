@@ -18,7 +18,7 @@ use axum::{
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post, put},
-    Json, Router,
+    Extension, Json, Router,
 };
 use rust_embed::RustEmbed;
 use serde_json::{json, Value};
@@ -277,6 +277,10 @@ async fn rescan(st: &AppState) {
     }
 }
 
+/// How a request reached the office (guard): from this computer, or through the tunnel to the public address it names.
+#[derive(Clone, Debug, PartialEq)]
+enum Via { Local, Public(String) }
+
 /// Hook and LocalPage paths answer only on this computer, never through the tunnel: hooks run here, and new devices
 /// are let in from here, so a device that came in through the tunnel can't make pairing codes or move the address.
 enum Key { None, Page, Hook, LocalPage }
@@ -298,13 +302,14 @@ fn key_for(path: &str) -> Key {
 /// sent it (Origin), and carry the key its path needs. Responses are never sniffed into another type.
 /// A request through a tunnel names the office's public address instead, and must have reached Cloudflare over https.
 /// The public address is checked first, so it never passes for this computer.
-async fn guard(State(st): State<AppState>, req: Request, next: Next) -> Response {
+async fn guard(State(st): State<AppState>, mut req: Request, next: Next) -> Response {
     let h = req.headers();
     let get = |name: header::HeaderName| h.get(name).and_then(|v| v.to_str().ok());
     let host = get(header::HOST);
     // An Origin that isn't text counts as foreign, not as missing.
     let origin = h.get(header::ORIGIN).map(|v| v.to_str().unwrap_or("\0"));
-    let public = auth::public_ok(host, origin, st.public_url().as_ref());
+    let url = st.public_url().filter(|u| auth::public_ok(host, origin, Some(u)));
+    let public = url.is_some();
     let reached = if public {
         auth::visitor_https(get(header::HeaderName::from_static("x-forwarded-proto")), get(header::HeaderName::from_static("cf-visitor")))
     } else {
@@ -329,6 +334,7 @@ async fn guard(State(st): State<AppState>, req: Request, next: Next) -> Response
         // No body: an old permission hook prints whatever comes back, and nothing means Claude Code asks as usual.
         return StatusCode::UNAUTHORIZED.into_response();
     }
+    req.extensions_mut().insert(url.map_or(Via::Local, |u| Via::Public(u.host)));
     let mut res = next.run(req).await;
     res.headers_mut().entry(header::X_CONTENT_TYPE_OPTIONS).or_insert(HeaderValue::from_static("nosniff"));
     res
@@ -365,10 +371,13 @@ fn refused_hook(st: &Shared, h: &HeaderMap, query: Option<&str>) {
 const WRONG_CODES: usize = 5;
 
 /// A one-time code (auth::issue) trades for the page's key: the "Open in browser" link, or the pairing code a phone,
-/// tablet or TV was given. Any office holding the port redeems them.
-async fn login(State(st): State<AppState>, body: Bytes) -> Response {
+/// tablet or TV was given. Any office holding the port redeems them. Through the tunnel only a pairing code works:
+/// launch codes are for this computer. The kind is checked first, so a code of the wrong kind isn't used up.
+async fn login(State(st): State<AppState>, Extension(via): Extension<Via>, body: Bytes) -> Response {
     let code = serde_json::from_slice::<Value>(&body).ok().and_then(|v| v["code"].as_str().map(String::from));
-    if code.is_some_and(|c| auth::redeem(&st.creds.dir, &c).is_some()) {
+    let kind = code.as_deref().and_then(auth::CodeKind::of);
+    let allowed = kind.is_some_and(|k| via == Via::Local || k == auth::CodeKind::Pair);
+    if allowed && code.is_some_and(|c| auth::redeem(&st.creds.dir, &c).is_some()) {
         return ([(header::CACHE_CONTROL, "no-store")], Json(json!({ "token": st.creds.ui }))).into_response();
     }
     let mut wrong = st.wrong_codes.lock().unwrap();
@@ -1092,6 +1101,24 @@ mod tests {
             assert_eq!(request(port, "POST", "/api/login", &[], b"null").0, 401);
             assert_eq!(login(&theirs).0, 200);
             assert_eq!(login(&theirs).0, 401);
+            let _ = std::fs::remove_dir_all(&dir);
+        }).await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn through_the_tunnel_only_a_pairing_code_signs_in_and_a_launch_code_refused_there_still_works_here() {
+        let dir = std::env::temp_dir().join(format!("office-launch-{}-{}", std::process::id(), auth::random_hex()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("public-url"), "https://office.example.com\n").unwrap();
+        let port = serve_with(dir.clone(), Box::new(|_, _| {})).await;
+        tokio::task::spawn_blocking(move || {
+            let code = auth::issue(&dir, auth::CodeKind::Login).unwrap();
+            let body = json!({ "code": code }).to_string();
+            let through: &[(&str, &str)] = &[("Host", "office.example.com"), ("Origin", "https://office.example.com"), ("Content-Type", "application/json"), TUNNEL[0], TUNNEL[1]];
+            assert_eq!(request(port, "POST", "/api/login", through, body.as_bytes()).0, 401);
+            let (status, _, token) = request(port, "POST", "/api/login", &[("Content-Type", "application/json")], body.as_bytes());
+            assert_eq!(status, 200, "the refused code was not used up");
+            assert_eq!(serde_json::from_str::<Value>(&token).unwrap()["token"], UI);
             let _ = std::fs::remove_dir_all(&dir);
         }).await.unwrap();
     }

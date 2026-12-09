@@ -262,6 +262,18 @@ test('a one-time code from the desktop app signs a browser in here too, once', a
   assert.equal((await request('POST', '/api/login', { headers: { host: 'evil.example:' + port }, body: JSON.stringify({ code }) })).status, 403);
 });
 
+test('through the tunnel only a pairing code signs in: a launch code is refused there, and still works on this computer', async () => {
+  const file = path.join(data, 'public-url'), code = issueCode('login', data);
+  const login = h => request('POST', '/api/login', { headers: { 'content-type': 'application/json', ...h }, body: JSON.stringify({ code }) });
+  fs.writeFileSync(file, 'https://office.example.com\n');
+  try {
+    assert.equal((await login({ ...TUNNEL, host: 'office.example.com', origin: 'https://office.example.com' })).status, 401);
+    const r = await login({});
+    assert.equal(r.status, 200, 'the refused code was not used up');
+    assert.equal(r.json().token, ui);
+  } finally { fs.rmSync(file, { force: true }); }
+});
+
 test('a pairing code signs a device in through the tunnel, once; the fifth wrong code deletes the ones waiting', async () => {
   const file = path.join(data, 'public-url'), pub = 'office.example.com';
   const login = (code, h = {}) => request('POST', '/api/login', { headers: { 'content-type': 'application/json', ...TUNNEL, ...h }, body: JSON.stringify({ code }) });
