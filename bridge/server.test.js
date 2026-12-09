@@ -155,6 +155,30 @@ test('through a tunnel, a visitor who reached Cloudflare over plain http is refu
   } finally { fs.rmSync(file, { force: true }); }
 });
 
+test('a socket that came through the tunnel closes when the public address changes or goes; one on this computer stays', async () => {
+  const file = path.join(data, 'public-url'), OPEN = 1;
+  const closes = (s, ms, why) => Promise.race([new Promise(r => s.ws.on('close', r)), new Promise((_, reject) => setTimeout(() => reject(new Error(why)), ms))]);
+  const through = async () => {
+    const s = socket({ host: 'office.example.com', origin: 'https://office.example.com', headers: TUNNEL });
+    assert.equal((await s.opened).ok, true); await s.next('snapshot'); return s;
+  };
+  fs.writeFileSync(file, 'https://office.example.com\n');
+  try {
+    const here = socket(); await here.opened;
+    const first = await through();
+    await new Promise(r => setTimeout(r, 1500));
+    assert.equal(first.ws.readyState, OPEN, 'the same address keeps it open');
+    fs.writeFileSync(file, 'https://elsewhere.example.com\n');
+    await closes(first, 5000, 'a new address did not close it');
+    fs.writeFileSync(file, 'https://office.example.com\n');
+    const second = await through();
+    fs.rmSync(file);
+    await closes(second, 5000, 'removing the address did not close it');
+    assert.equal(here.ws.readyState, OPEN, 'a socket on this computer stays');
+    here.ws.close();
+  } finally { fs.rmSync(file, { force: true }); }
+});
+
 test('the page itself is public, carries no key, and cannot be framed', async () => {
   const r = await request('GET', '/');
   assert.equal(r.status, 200);

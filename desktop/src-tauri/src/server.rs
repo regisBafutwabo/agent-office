@@ -46,6 +46,9 @@ const APPROVAL_HOLD: Duration = Duration::from_secs(45);
 /// The largest message an office page may send over its WebSocket.
 const MAX_WS_MESSAGE: usize = 64 * 1024;
 
+/// How often a socket that came through the tunnel checks that the office still has that public address.
+const ADDRESS_CHECK: Duration = Duration::from_secs(1);
+
 /// Called after every accepted event, with the store still locked, so the app can update its tray and notify.
 pub type OnChange = Box<dyn Fn(&Store, &Value) + Send + Sync>;
 
@@ -597,11 +600,15 @@ async fn state_json(State(st): State<AppState>) -> Json<Value> {
 }
 
 /// The page offered its key as a subprotocol (checked in guard); it gets "agent-office" back, as browsers require.
-async fn ws(State(st): State<AppState>, upgrade: WebSocketUpgrade) -> Response {
-    upgrade.protocols([auth::WS_PROTOCOL]).max_message_size(MAX_WS_MESSAGE).max_frame_size(MAX_WS_MESSAGE).on_upgrade(move |socket| client(socket, st))
+async fn ws(State(st): State<AppState>, Extension(via): Extension<Via>, upgrade: WebSocketUpgrade) -> Response {
+    upgrade.protocols([auth::WS_PROTOCOL]).max_message_size(MAX_WS_MESSAGE).max_frame_size(MAX_WS_MESSAGE).on_upgrade(move |socket| client(socket, st, via))
 }
 
-async fn client(mut socket: WebSocket, st: AppState) {
+/// A device that came in through the tunnel keeps its socket only while the office keeps that address: changing or
+/// removing it (Connect a device, the public-url file) closes the socket, as a new one would be refused.
+async fn client(mut socket: WebSocket, st: AppState, via: Via) {
+    let public = match via { Via::Public(host) => Some(host), Via::Local => None };
+    let mut recheck = tokio::time::interval(ADDRESS_CHECK);
     let mut rx = st.tx.subscribe();
     let mut first = snapshot(&st);
     first["type"] = "snapshot".into();
@@ -612,6 +619,7 @@ async fn client(mut socket: WebSocket, st: AppState) {
     let mut wants_music = false;
     loop {
         tokio::select! {
+            _ = recheck.tick(), if public.is_some() => if st.public_url().map(|u| u.host) != public { break },
             msg = rx.recv() => match msg {
                 Ok(text) => if socket.send(Message::Text(text.into())).await.is_err() { break },
                 Err(broadcast::error::RecvError::Lagged(_)) => continue,
@@ -720,7 +728,7 @@ fn page_policy(html: &[u8], socket: &str) -> String {
     ].join("; ")
 }
 
-async fn asset(State(st): State<AppState>, uri: Uri, headers: HeaderMap) -> Response {
+async fn asset(Extension(via): Extension<Via>, uri: Uri, headers: HeaderMap) -> Response {
     let path = uri.path().trim_start_matches('/');
     let path = if path.is_empty() { "index.html" } else { path };
     match Web::get(path) {
@@ -729,10 +737,10 @@ async fn asset(State(st): State<AppState>, uri: Uri, headers: HeaderMap) -> Resp
             // say it's UTF-8, or characters like "·" and "…" show up garbled
             let content_type = if mime.type_() == "text" { format!("{mime}; charset=utf-8") } else { mime.to_string() };
             let policy = (mime.subtype() == "html").then(|| {
-                // guard() already checked Host names this office, so it is safe to name in the policy; a Host that
-                // isn't this computer's is the public address, reached over https.
+                // guard() already checked Host names this office, so it is safe to name in the policy. Through the
+                // tunnel it is the public address, reached over https.
                 let host = headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("localhost");
-                let scheme = if auth::host_ok(Some(host), st.port, &st.extra_hosts) { "ws" } else { "wss" };
+                let scheme = if via == Via::Local { "ws" } else { "wss" };
                 page_policy(&file.data, &format!("{scheme}://{host}"))
             });
             let mut res = ([(header::CONTENT_TYPE, content_type), (header::CACHE_CONTROL, "no-cache".to_string())], file.data.into_owned()).into_response();
@@ -823,6 +831,21 @@ mod tests {
             let _ = self.0.write_all(&f);
         }
         fn text(&mut self, t: &str) { self.send(1, t.as_bytes()); }
+        /// Whether the server closes this socket within `wait`, skipping any messages before that.
+        fn closes_within(&mut self, wait: Duration) -> bool {
+            let end = Instant::now() + wait;
+            let mut buf = [0u8; 4096];
+            loop {
+                let left = end.saturating_duration_since(Instant::now());
+                if left.is_zero() { return false; }
+                self.0.set_read_timeout(Some(left)).unwrap();
+                match self.0.read(&mut buf) {
+                    Ok(0) => return true,
+                    Ok(_) => {}
+                    Err(e) => return !matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut),
+                }
+            }
+        }
         /// The next text message of this type, skipping others; None when the server closed the socket.
         fn next(&mut self, kind: &str) -> Option<Value> {
             loop {
@@ -1028,6 +1051,35 @@ mod tests {
             let protocols = format!("agent-office, agent-office.token.{UI}");
             assert_eq!(Ws::open(port, &protocols, &[("Host", "office.example.com"), ("Origin", "https://office.example.com"), ("X-Forwarded-Proto", "http")]).err(), Some(403), "and so is the live socket");
             assert_eq!(request(port, "GET", "/api/state", &[("Authorization", key.as_str())], b"").0, 200, "this computer needs no such header");
+            let _ = std::fs::remove_dir_all(&dir);
+        }).await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_socket_that_came_through_the_tunnel_closes_when_the_public_address_changes_or_goes_and_one_here_stays() {
+        let dir = std::env::temp_dir().join(format!("office-moved-{}-{}", std::process::id(), auth::random_hex()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("public-url");
+        std::fs::write(&file, "https://office.example.com\n").unwrap();
+        let port = serve_with(dir.clone(), Box::new(|_, _| {})).await;
+        tokio::task::spawn_blocking(move || {
+            let protocols = format!("agent-office, agent-office.token.{UI}");
+            let through = || {
+                let mut ws = Ws::open(port, &protocols, &[&[("Host", "office.example.com"), ("Origin", "https://office.example.com")], &TUNNEL[..]].concat()).unwrap();
+                ws.next("snapshot").unwrap();
+                ws
+            };
+            let mut here = page_ws(port);
+            here.next("snapshot").unwrap();
+            let mut first = through();
+            assert!(!first.closes_within(Duration::from_millis(1500)), "the same address keeps it open");
+            std::fs::write(&file, "https://elsewhere.example.com\n").unwrap();
+            assert!(first.closes_within(Duration::from_secs(5)), "a new address closes it");
+            std::fs::write(&file, "https://office.example.com\n").unwrap();
+            let mut second = through();
+            std::fs::remove_file(&file).unwrap();
+            assert!(second.closes_within(Duration::from_secs(5)), "removing the address closes it");
+            assert!(!here.closes_within(Duration::from_millis(500)), "a socket on this computer stays");
             let _ = std::fs::remove_dir_all(&dir);
         }).await.unwrap();
     }

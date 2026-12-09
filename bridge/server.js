@@ -265,7 +265,8 @@ function broadcast(msg) {
   const data = JSON.stringify(msg);
   for (const c of wss.clients) if (c.readyState === 1) c.send(data);
 }
-wss.on('connection', ws => {
+wss.on('connection', (ws, req) => {
+  ws.via = reached(req); ws.host = String(req.headers.host).toLowerCase();
   ws.on('error', () => ws.terminate());                          // a malformed frame ends that connection, not the office
   ws.send(JSON.stringify({ type: 'snapshot', ...snapshot() }));
   ws.on('message', (raw, binary) => {
@@ -287,6 +288,12 @@ wss.on('connection', ws => {
     if (msg.type === 'decide' && typeof msg.id === 'string' && pending.has(msg.id) && ['allow', 'deny', 'defer'].includes(msg.decision)) pending.get(msg.id).resolve(msg.decision);
   });
 });
+// A device that came in through the tunnel keeps its socket only while the office keeps that address: changing or
+// removing it (Connect a device, the public-url file) closes the socket, as a new one would be refused.
+setInterval(() => {
+  const pub = publicAddress();
+  for (const c of wss.clients) if (c.via === 'public' && c.host !== pub?.host) c.terminate();
+}, 1000).unref();
 // Models Ollama has loaded are agents too (ollama.js); one walks out as soon as Ollama unloads it.
 async function syncOllama() {
   const found = await pollOllama();
