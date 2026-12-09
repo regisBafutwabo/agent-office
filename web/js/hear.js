@@ -135,7 +135,7 @@ function hearBrew(s, now, hear) {
 let hearLift = { floor: null, by: [] };
 function hearDoors(atLift, now) {
   const was = hearLift; hearLift = { floor: curFloor, by: atLift };
-  if (was.floor !== curFloor || !was.by.length === !atLift.length || !hearOn() || !audible()) return;
+  if (was.floor !== curFloor || !was.by.length === !atLift.length || !hearOn() || !playsNow()) return;
   const open = atLift.length > 0, by = open ? atLift : was.by;
   const s = listening.find(s => s.state === 'focused' && by.includes(s.a)) || listening.find(s => by.includes(s.a));
   if (!s) return;
@@ -167,6 +167,7 @@ const HEAR_HIDDEN = .2;                                            // every soun
 const listening = [];                                              // [{ a, state, gain, lp, near, pan, pose, m, mixIn, move }]
 let hearMaster = null;
 const audible = () => !document.hidden || renderer.xr.isPresenting;
+const playsNow = () => audible() && !soundMuted();                // away or muted, the voices run but play nothing
 // Stops whatever a param was doing and holds it where it is now, so the next move starts there and never jumps.
 // (Canceling alone would drop a ramp still under way and snap back to where it began.)
 function holdParam(p, now) {
@@ -232,7 +233,8 @@ function listenTo(a) {
 }
 // atLift: the agents at the lift doors this frame, on the floor on show.
 function hearSelected(dt, sdt, atLift) {
-  if (!actx || actx.state !== 'running') { hearLift = { floor: curFloor, by: atLift }; return; }
+  // Muted, the audio is stopped on purpose (setMuted), but the voices still run below, so they hold no sounds back.
+  if (!actx || actx.state !== 'running' && !soundMuted()) { hearLift = { floor: curFloor, by: atLift }; return; }
   hearDoors(atLift, actx.currentTime);                          // first: an agent that just left is still listened to
   const want = hearOn() ? selected : null, focused = listening.find(s => s.state === 'focused');
   for (const s of listening.slice()) if (!hearOn() || !agents.includes(s.a) || s.a !== want && (s.a.gone || s.a.exiting)) steer(s, 'off');
@@ -241,8 +243,8 @@ function hearSelected(dt, sdt, atLift) {
     if (focused?.state === 'focused') steer(focused, 'background');
     if (want) steer(listening.find(s => s.a === want) || listenTo(want), 'focused');
   }
-  // With the tab away the voices still run, so nothing piles up to play all at once on the way back.
-  const now = actx.currentTime, hear = audible();
+  // With the tab away or the sounds muted the voices still run, so nothing piles up to play all at once on the way back.
+  const now = actx.currentTime, hear = playsNow();
   for (const s of listening) {
     const a = s.a, pose = animationPose(a, a.path.length > 0), seen = momentsOf(a, pose);
     if (hear && (s.mixIn -= dt) <= 0) { s.mixIn = .1; mixHearing(s, now); }
@@ -305,7 +307,7 @@ const SOUND_TRIALS = {
 };
 let soundTrial = null;                                             // the bus of the sound being tried; the next one fades it out
 function trySound(name) {
-  if (!audio()) return;
+  if (soundMuted() || !audio()) return;                            // the panel says sounds are muted
   const now = actx.currentTime, at = now + HEAR_LEAD, chimes = name === 'chime', old = soundTrial;
   if (old) { holdParam(old.gain, now); old.gain.linearRampToValueAtTime(0, now + .2); setTimeout(() => old.disconnect(), 400); }
   const bus = soundTrial = actx.createGain();
