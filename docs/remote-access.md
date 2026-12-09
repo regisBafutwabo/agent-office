@@ -29,6 +29,7 @@ Read these points before you set up a tunnel:
 - If **Customize → Show code in agent cards and reviews** is on, Cloudflare can also see your code. To keep code out of the traffic, turn off this option.
 - A connected device can do all that the office on your computer can do. It can see the agents, and it can answer permission requests with **Allow** or **Deny**. Connect only devices that you own.
 - Hooks do not go through the tunnel. Only your computer can make a code or change the public address.
+- Do not share the debug logs of `cloudflared`, for example from `--loglevel debug`. These logs show the headers of each request, and the headers contain the office key. A person with the key can do all that a connected device can do.
 
 ## Set up the tunnel
 
@@ -140,11 +141,13 @@ Do this one time, on the computer that runs the office.
 4. Type the public address, for example `https://office.example.com`.
 5. Select **Save**.
 
-The office keeps the address in the file `public-url` in its data folder. The address must start with `https://`.
+The office keeps the address in the file `public-url` in its data folder. The address must start with `https://`. It cannot be an address that your computer already uses for the office, such as `https://localhost:4747`.
 
 You can also set the address with the setting `AGENT_OFFICE_PUBLIC_URL` before you start the office. Then the office uses that address, and **Connect a device** cannot change it.
 
 ## Connect a device
+
+If you use Cloudflare Access, first go to the public address on the other device, and sign in to Access. Then do the steps that follow. The sign-in can take more time than the code lasts, and the sign-in page can lose the code that is in the link.
 
 1. On your computer, open **Customize → Other devices → Connect a device**.
 2. The office shows a code, such as `ABCD-EFGH`, and a QR code.
@@ -161,7 +164,7 @@ The device keeps the office key in its browser. The next time, go to the public 
 
 ## Stop access
 
-- **To close the public address:** delete the file `public-url` from the data folder. If you set `AGENT_OFFICE_PUBLIC_URL`, remove it and start the office again. The office then refuses all requests through the tunnel.
+- **To close the public address:** delete the file `public-url` from the data folder. If you set `AGENT_OFFICE_PUBLIC_URL`, remove it and start the office again. The office then refuses all requests through the tunnel. In a second, it also closes the connections that devices opened through the tunnel.
 - **To stop the tunnel:** stop `cloudflared`. To remove the service, run `cloudflared service uninstall`.
 - **To sign out all devices:** quit the office. Delete the file `ui-token` from the data folder. Start the office again. This also signs out the browsers on your computer. Open the office again from the app menu, or with the link that `npm start` shows.
 
@@ -171,7 +174,7 @@ The data folder is `~/Library/Application Support/Agent Office` on a Mac, and `~
 
 | What you see | What to do |
 |---|---|
-| A Cloudflare sign-in page | Sign in with an email address that your Access policy allows. |
+| A Cloudflare sign-in page | Sign in with an email address that your Access policy allows. If you opened a link from **Connect a device**, type the code after you sign in, or make a new code. |
 | "That code didn’t work." | The code is wrong, used or more than 5 minutes old. Make a new code on your computer. |
 | "Too many wrong codes. Wait a minute and try again." | Somebody typed 5 wrong codes. For one minute, no code works. Then type the code again. Your computer also shows "No device can connect for a minute". If you did not type the wrong codes, protect the address with Cloudflare Access (step 4). |
 | An empty page, or "HTTP ERROR 403" | The office does not know its public address. Set it with **Connect a device**. Make sure that `config.yml` has no `httpHostHeader`. Make sure that **Always Use HTTPS** is on, and that the address starts with `https://`. |
