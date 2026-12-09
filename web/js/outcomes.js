@@ -96,7 +96,7 @@ const _head = new THREE.Vector3();
 function sweat(a) {
   a.head.getWorldPosition(_head);
   const m = new THREE.Mesh(FX_GEO.drop, FX_MAT.drop); m.position.copy(_head); m.position.y += .1; scene.add(m);
-  fx.push({ m, v: new THREE.Vector3(rand(-.7, .7), rand(.9, 1.4), rand(-.7, .7)), life: .8, age: 0, g: 5 });
+  fx.push({ m, v: new THREE.Vector3(rand(-.7, .7), rand(.9, 1.4), rand(-.7, .7)), life: .8, age: 0, g: 5, steady: true });   // steady: it drips for as long as the agent is stuck, so it doesn't keep a saving office quick
 }
 function updateFx(dt) {
   for (let i = fx.length - 1; i >= 0; i--) {
