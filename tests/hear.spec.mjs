@@ -662,7 +662,9 @@ test('the waiting, stuck and cheering sounds are faint in the background, off wi
   const pose = p => page.evaluate(p => { const a = agents.find(x => x.kind === 'main'); a.pose = p; if (p === 'cheer') a.cheerUntil = performance.now() + 5000; else a.cheerUntil = 0; }, p);
   const all = [];
   for (const p of ['raise', 'frazzled', 'cheer']) { await pose(p); all.push(...await attention(page, 6)); }
-  expect(all.map(x => [x.cue, x.onBus])).toEqual([['throatClear', true], ['sigh', true], ['cheer', true]]);   // on its own bus, which is in the background
+  // A sigh comes every 5–8 s, so the 6 s window may hold two: compare each kind once.
+  expect(all.every(x => x.onBus)).toBe(true);   // on its own bus, which is in the background
+  expect(all.map(x => x.cue).filter((c, i, cs) => c !== cs[i - 1])).toEqual(['throatClear', 'sigh', 'cheer']);
 
   await page.getByRole('tab', { name: 'Customize' }).click();
   await page.getByLabel('Hear the selected agent at work').uncheck();
