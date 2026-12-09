@@ -239,6 +239,7 @@ const ELBOW_REST = -.15;                                           // arms hang 
 const PACE_RATE = .9, PACE_HALF = .5, PACE_BACK = -.75;            // pacing: how fast, how far to each side, how far behind the seat
 const STRIDE = { walk: 9, run: 15 };                               // how fast the legs swing, in radians a second: hear.js steps in time with them
 const LIMB_EASE = 12;                                              // how fast arms and legs catch up with their pose (hear.js allows for the lag)
+const ARCADE_TAP = 13;                                             // how fast the hand on the arcade buttons bobs: hear.js clicks in time
 const COFFEE_MS = 2 * 60 * 1000;                                   // how long a coffee from the bar lasts
 const sipTip = new THREE.Quaternion(), X_AXIS = new THREE.Vector3(1, 0, 0);
 function animationPose(a, moving) {
@@ -298,7 +299,7 @@ function updateAgent(a, dt, sdt) {
       bob = Math.abs(Math.sin(b)) * .16; l = r = -2.9 + Math.sin(b) * .18; rz = Math.sin(b) * .2; tilt = -.15; break; }
     case 'dance': { const b = partyBeat() * Math.PI;             // on the beat with the DJ: bounce, arms up
       bob = Math.abs(Math.sin(b)) * .09; l = -2.5 + Math.sin(b) * .5; r = -2.5 - Math.sin(b) * .5; rz = Math.sin(b / 2) * .4; tilt = Math.sin(b) * .08; break; }
-    case 'arcade': l = -1.05 + Math.abs(Math.sin(t * 13)) * .14; r = -1.0; rz = Math.sin(t * 7) * .22; tilt = .1 + Math.sin(t * 1.3) * .04;   // stick in one hand, buttons with the other
+    case 'arcade': l = -1.05 + Math.abs(Math.sin(t * ARCADE_TAP)) * .14; r = -1.0; rz = Math.sin(t * 7) * .22; tilt = .1 + Math.sin(t * 1.3) * .04;   // stick in one hand, buttons with the other
       bob = Math.sin(t * 2.4) * .012; break;
     case 'play': r = -1.2 + Math.sin(t * 5.5) * .7; rz = Math.sin(t * 5.5) * .5; l = -.3; bob = Math.abs(Math.sin(t * 5.5)) * .04; break;
     default: bob = Math.sin(t * 2) * .015; l = r = -.06;

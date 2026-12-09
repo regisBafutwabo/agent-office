@@ -22,6 +22,9 @@ const page = await browser.newPage();
 await page.addScriptTag({ content: foley });
 const files = await page.evaluate(async gain => {
   const RATE = 48000, WALK = Math.PI / 9, RUN = Math.PI / 15;   // the swing of each limb (STRIDE in motion.js)
+  const SHOT = 1.9, TAP = Math.PI / 13;                         // HOOP_PERIOD in furniture.js; ARCADE_TAP in motion.js
+  const shot = (at, result) => [[at + .38 * SHOT, 'ballRelease', {}], [at + .68 * SHOT, 'hoopShot', { result }],
+    ...(result === 'swish' ? [[at + .72 * SHOT, 'scoreBleep', {}]] : []), [at + .8 * SHOT, 'chuteBounce', {}]];
   const seeded = seed => () => { seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
   const steps = (every, n, opts) => Array.from({ length: n }, (_, i) => [.3 + i * every, 'footstep', { foot: i % 2 ? 'L' : 'R', ...opts }]);
   const scenes = {
@@ -31,6 +34,10 @@ const files = await page.evaluate(async gain => {
     running: [3, () => [...steps(RUN, 10, { pace: 'run', surface: 'wood' }), [.3 + 10 * RUN, 'skid', {}]]],
     reading: [6, () => [[.3, 'pageTurn', {}], [3.2, 'pageTurn', {}]]],
     cup: [3, () => [[.3, 'cupSetDown', {}], [1.6, 'cupSetDown', {}]]],
+    hoops: [6.2, () => [...shot(0, 'swish'), ...shot(SHOT, 'rim'), ...shot(2 * SHOT, 'board')]],
+    arcade: [7, () => [...Array.from({ length: 26 }, (_, i) => [.3 + i * TAP, 'arcadeButton', {}]),
+      ...Array.from({ length: 28 }, (_, i) => [.3 + i * FOLEY.TUNE_STEP, 'chiptune', { step: i }]), [3.2, 'coinBlip', {}]]],
+    'arcade-tune': [7.6, () => [...Array.from({ length: 32 }, (_, i) => [.3 + i * FOLEY.TUNE_STEP, 'chiptune', { step: i }]), [3.2, 'coinBlip', {}]]],
   };
   const wav = data => {
     const b = new DataView(new ArrayBuffer(44 + data.length * 2)), s = (o, t) => [...t].forEach((c, i) => b.setUint8(o + i, c.charCodeAt(0)));
