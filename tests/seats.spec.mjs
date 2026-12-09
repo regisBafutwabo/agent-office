@@ -18,7 +18,7 @@ test('a full floor spills into the lounge, then into a second floor for the same
   await expect(page.locator('#lift-list .fl-name', { hasText: 'e2e-big · 2' })).toBeVisible();
 });
 
-test('a worker sits on each seat as high as an agent, and fits a swivel chair between the backrest and the table', async ({ page, office }) => {
+test('a worker sits on each seat as high as an agent, raises a swivel chair to lean over the table, and lowers it after', async ({ page, office }) => {
   const cwd = '/tmp/e2e-worker-seat';
   await office.hook({ hook_event_name: 'SessionStart', session_id: 'ws', cwd });
   await open(page, office);
@@ -63,41 +63,75 @@ test('a worker sits on each seat as high as an agent, and fits a swivel chair be
     for (const [type, seats] of Object.entries(sub.floor.SPOTS)) {
       const sp = seats.find(s => s.y > 0); if (!sp) continue;
       sitDown(main, sp, 'idle'); const h = hips(main); sitDown(sub, sp, 'idle');
-      out[type] = +(hips(sub) - h).toFixed(3);
+      out[type] = { d: +(hips(sub) - h).toFixed(3), up: sp.chair ? sp.chair.userData.up : 0 };
     }
     return out;
   });
   expect(Object.keys(heights)).toEqual(expect.arrayContaining(['desk', 'meeting', 'sofa', 'armchair', 'pouf', 'beanbag', 'stool', 'hightable', 'booth']));
-  for (const [type, d] of Object.entries(heights)) expect(Math.abs(d), `a worker on a ${type} sits at an agent's height`).toBeLessThan(.005);
+  for (const [type, { d, up }] of Object.entries(heights)) {
+    if (type === 'desk' || type === 'meeting') expect(up, `a worker raises the swivel chair at a ${type}`).toBeGreaterThan(.15);
+    else expect(up, `a ${type} has no gas lift`).toBe(0);
+    expect(Math.abs(d - up), `a worker on a ${type} sits at an agent's height, plus what its chair went up`).toBeLessThan(.005);
+  }
   // Every pose a worker takes in a swivel chair, at a desk and at the meeting table, for every build (the build follows
-  // the parent's): how far back it gets inside the backrest's outline, and how far toward the table it gets below the
-  // table's top. Thinking turns the chair from side to side and tips the head back, so it runs a whole swivel. The legs
-  // are left out of the table check: they go under it, as anyone's do.
+  // the parent's): how far back it gets inside the backrest's outline (which went up with the seat), how far toward the
+  // table it gets below the table's top, and how high its legs get past the table's edge. Thinking turns the chair from
+  // side to side and tips the head back, so it runs a whole swivel. The legs are left out of the table check: they hang
+  // under it. Typing at a desk, the hands come down on the keyboard.
   const r = await page.evaluate(() => {
     const sub = agents.find(x => x.kind === 'sub'), main = sub.parent, S = sub.floor.SPOTS, out = [];
     const POSES = [['type', 4, { fidget: 'look' }], ['think', 13], ['think', 13, { fidget: 'stretch' }], ['think', 13, { cup: true }], ['think', 13, { cup: true, fidget: 'sip' }],
       ['raise'], ['frazzled'], ['idle', 4, { fidget: 'sip' }], ['idle', 4, { cup: true, fidget: 'sip' }], ['read']];
-    for (const body of ['round', 'tall', 'compact']) {
-      sub.look.body = body; buildRig(sub);
+    for (const build of ['round', 'tall', 'compact']) {
+      sub.look.body = build; buildRig(sub);
       const legs = new Set(); sub.hips.forEach(h => h.traverse(o => legs.add(o)));
+      const body = new Set(); sub.pivot.traverse(o => { if (!legs.has(o)) body.add(o); });
       for (const sp of [S.desk[0], S.meeting[1]]) for (const [pose, secs = 4, opts] of POSES) {
         const seat = new THREE.Object3D(); seat.position.set(sp.x, 0, sp.z); seat.rotation.y = yawOf(sp.face); seat.updateMatrix();
         const toSeat = new THREE.Matrix4().multiplyMatrices(sp.chair.parent.matrixWorld, seat.matrix).invert();   // +z: toward the table
-        let back = -Infinity, front = -Infinity;
+        let back = -Infinity, front = -Infinity, legsUp = -Infinity, keys = -Infinity;
         sitDown(sub, sp, pose, secs, () => {
-          back = Math.max(back, reach(sub, sp.chair.matrixWorld.clone().invert(), { x: [-.24, .24], y: [.545, 1.095] }, p => -p.z));
+          const up = sp.chair.userData.up;
+          back = Math.max(back, reach(sub, sp.chair.matrixWorld.clone().invert(), { x: [-.24, .24], y: [.545 + up, 1.095 + up] }, p => -p.z));
           front = Math.max(front, reach(sub, toSeat, { y: [null, sp.table.y] }, p => p.z, legs));
+          legsUp = Math.max(legsUp, reach(sub, toSeat, { z: [sp.table.d, null] }, p => p.y, body));
+          if (pose === 'type' && sp.keys) for (const arm of [sub.armL, sub.armR]) {   // the hand's middle to the keyboard's top
+            const h = arm.userData.hand.getWorldPosition(new THREE.Vector3()).applyMatrix4(toSeat), K = sp.keys;
+            keys = Math.max(keys, Math.hypot(Math.max(0, Math.abs(h.x) - .22), h.y - K.y, Math.max(0, Math.abs(h.z - K.d) - .07)));
+          }
         }, opts);
-        out.push({ what: `a ${body} worker at ${sp.type === 'desk' ? 'a desk' : 'the meeting table'} (${[pose, opts?.cup && 'with a coffee', opts?.fidget].filter(Boolean).join(', ')})`, back, front, edge: sp.table.d });
+        out.push({ what: `a ${build} worker at ${sp.type === 'desk' ? 'a desk' : 'the meeting table'} (${[pose, opts?.cup && 'with a coffee', opts?.fidget].filter(Boolean).join(', ')})`, back, front, legsUp, keys, edge: sp.table.d, top: sp.table.y });
       }
     }
-    const sp = S.desk[0]; sitDown(main, sp, 'think');
-    return { out, backrest: CHAIR_BACK, agentShift: main.pivot.position.z, chair: [sp.chair.position.x - sp.x, sp.chair.position.z - sp.z] };
+    // A raised chair still stands on its column: from the floor up, no part of it hangs in the air over the one below.
+    const sp = S.desk[0], C = sp.chair; sitDown(sub, sp, 'type');
+    const inChair = C.matrixWorld.clone().invert(), spans = [];
+    C.traverse(o => { if (o.isMesh && o.visible) spans.push(new THREE.Box3().setFromObject(o).applyMatrix4(inChair)); });
+    spans.sort((p, q) => p.min.y - q.min.y);
+    let reached = spans[0].min.y, gap = 0; for (const b of spans) { gap = Math.max(gap, b.min.y - reached); reached = Math.max(reached, b.max.y); }
+    const raised = C.userData.up;
+    // Once the worker sits elsewhere, the chair goes back down; and an agent sits in it, and leaves it, as before.
+    sitDown(sub, S.meeting[1], 'idle'); const lowered = C.userData.up;
+    sitDown(main, sp, 'think'); const agentUp = C.userData.up;
+    // A model pack's chair has no gas lift: there the worker rolls it back from the table instead.
+    const slotOf = SLOTS.find(s => s.g === C); slotOf.parts.forEach(p => p.visible = false);
+    sitDown(sub, sp, 'think'); const pack = { up: C.userData.up, roll: Math.hypot(C.position.x - sp.x, C.position.z - sp.z), sitting: seatAt(sub, sp).chair };
+    slotOf.parts.forEach(p => p.visible = true); sitDown(main, sp, 'think');
+    return { out, backrest: CHAIR_BACK, agentShift: main.pivot.position.z, chair: [C.position.x - sp.x, C.position.z - sp.z], gap, raised, lowered, agentUp, pack, slab: .05 };
   });
   for (const x of r.out) {
     expect(x.back, `${x.what} stays in front of the backrest`).toBeLessThan(r.backrest);
     expect(x.front, `${x.what} stays behind the table's edge below its top`).toBeLessThanOrEqual(x.edge);
+    expect(x.legsUp, `${x.what} keeps its legs under the table`).toBeLessThan(x.top - r.slab);
+    if (x.keys > -Infinity) expect(x.keys, `${x.what} types on the keyboard`).toBeLessThan(.13);
   }
+  expect(r.raised, 'a worker at a desk raises the chair').toBeGreaterThan(.15);
+  expect(r.gap, 'a raised chair stands on its column').toBeLessThan(.02);
+  expect(r.lowered, 'the chair goes back down after the worker gets up').toBe(0);
+  expect(r.agentUp, 'an agent does not raise the chair').toBe(0);
   expect(r.agentShift, 'an agent still sits in the middle of the chair').toBe(0);
   for (const d of r.chair) expect(d, 'an agent pulls the chair back to its place').toBeCloseTo(0, 6);
+  expect(r.pack.up, 'a model pack\'s chair stays down').toBe(0);
+  expect(r.pack.sitting, 'in a model pack\'s chair, a worker rolls it back').toBeLessThan(-.05);
+  expect(r.pack.roll, 'and the chair goes back with the worker').toBeGreaterThan(.05);
 });

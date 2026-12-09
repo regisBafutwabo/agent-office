@@ -35,10 +35,16 @@ const CHAIR_BACK = .27;   // how far behind the seat's middle the backrest's fro
 function taskChair(x, z, f, mat) {
   const g = grp(x, z, yawOf(f));
   for (let k = 0; k < 5; k++) { const a = k / 5 * Math.PI * 2; const s = box(.04, .03, .28, mats.black, Math.sin(a) * .12, .05, Math.cos(a) * .12, g); s.rotation.y = a; }
-  cyl(.025, .025, .34, mats.black, 0, .24, 0, g, 8);
+  const column = cyl(.025, .025, .34, mats.black, 0, .24, 0, g, 8), n = g.children.length;
   box(.5, .08, .48, mat, 0, .46, 0, g); box(.48, .55, .06, mat, 0, .82, -CHAIR_BACK - .03, g);
   box(.04, .3, .04, mats.black, 0, .6, -.27, g);
   [-1, 1].forEach(s => { box(.035, .2, .035, mats.black, s * ARMREST.x, .59, -.08, g); box(.07, .035, .36, mats.black, s * ARMREST.x, ARMREST.y - .018, .02, g); });   // armrests
+  // The gas lift: everything above the column rises by `up` and the column grows to meet it. The parts stay the chair's
+  // own children, so a model pack still measures the chair as built. A pack's model hides them, and has no gas lift.
+  const top = g.children.slice(n).map(m => [m, m.position.y]);
+  g.userData.up = 0;
+  g.userData.setUp = up => { g.userData.up = up; top.forEach(([m, y]) => { m.position.y = y + up; }); column.scale.y = 1 + up / .34; column.position.y = .24 + up / 2; };
+  g.userData.canRise = () => column.visible;
   return slot('taskChair', g);
 }
 function workbench(cx, cz, seatXs, homeChairs) {

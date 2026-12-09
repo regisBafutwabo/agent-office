@@ -364,20 +364,30 @@ function updateAgent(a, dt, sdt) {
     a.rig.position.set(Math.sin(u) * PACE_HALF * w, 0, PACE_BACK * w);
     a.rig.rotation.y = w ? lerpAngle(a.rig.rotation.y, pacing ? (Math.cos(u) > 0 ? 1 : -1) * Math.PI / 2 : 0, 1 - Math.exp(-sdt * 6)) : 0;
   }
-  // legs swing when walking and point forward when sitting; the body rests on the seat
+  // legs swing when walking and point forward when sitting (or hang from a raised chair); the body rests on the seat
   const seated = !moving && !pacing && !!a.spot && a.spot.y > 0;
+  const seat = seated ? seatAt(a, a.spot, holdsCup) : null, sk = 1 - Math.exp(-dt * 10);
   let legL = 0, legR = 0;
   if (moving && a.sprint && (a.sprint.skid || a.sprint.hold > 0)) { legL = -.75 * (a.sprint.skid ? 1 : .5); legR = .35; }   // front foot planted ahead
   else if (moving) { legL = Math.sin(t * (a.sprint ? 15 : 9)) * (a.sprint ? .95 : .55); legR = -legL; }
   else if (pacing) { legL = Math.sin(t * 9) * .5 * Math.abs(Math.cos(u)); legR = -legL; }
-  else if (seated) legL = legR = -1.45;
+  else if (seated && !seat.up) legL = legR = -1.45;   // from a raised chair, a worker's legs hang straight down, under the table
   else if (pose === 'shoot') { const u = a.shootU || 0; if (u > .36 && u < .46) legL = legR = -.35; }
-  const seat = seated ? seatAt(a, a.spot, holdsCup) : null, sk = 1 - Math.exp(-dt * 10);
   a.pelvisY += ((seat ? seat.y : LEG) - a.pelvisY) * sk; a.pelvisZ += ((seat ? seat.z : 0) - a.pelvisZ) * sk;
-  // The chair turns with whoever sits in it and rolls back with a worker (seatAt). Chairs are shared by every floor, so only the floor on show may move them.
-  if (!a.path.length && a.spot && a.spot.chair && a.floor === curFloor) {
-    const c = a.spot.chair, was = c.userData.roll ?? 0, roll = c.userData.roll = was + ((seat ? seat.chair * bodyScale(a) : 0) - was) * sk;
+  // The chair turns with whoever sits in it, and goes up or rolls back for a worker (seatAt). Chairs are shared by every
+  // floor, so only the floor on show may move them.
+  const chair = !a.path.length && a.spot && a.spot.chair && a.floor === curFloor ? a.spot.chair : null;
+  if (chair) {
+    const c = chair, was = c.userData.roll ?? 0, roll = c.userData.roll = was + ((seat ? seat.chair * bodyScale(a) : 0) - was) * sk;
     c.rotation.y = a.yaw; c.position.set(a.spot.x + Math.sin(a.yaw) * roll, c.position.y, a.spot.z + Math.cos(a.yaw) * roll);
+    const up = c.userData.up + ((seat ? seat.up : 0) - c.userData.up) * sk; c.userData.setUp(up);
+    if (up) (a.raised ??= new Set()).add(c);
+  }
+  // Once it gets up, a chair it raised goes back down, unless someone else sits in it by then.
+  for (const c of a.raised || []) if (c !== chair) {
+    const left = a.floor === curFloor && !agents.some(o => o !== a && !o.path.length && o.spot && o.spot.chair === c);
+    if (left) c.userData.setUp(c.userData.up > 1e-3 ? c.userData.up * (1 - sk) : 0);
+    if (!left || !c.userData.up) a.raised.delete(c);
   }
   const k = 1 - Math.exp(-dt * 12);
   const A = a.arms; A.lz ??= 0; A.ls ??= 1; A.rs ??= 1; A.le ??= ELBOW_REST; A.re ??= ELBOW_REST;

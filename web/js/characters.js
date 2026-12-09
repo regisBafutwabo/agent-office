@@ -37,6 +37,10 @@ const WORKER_HAT = { base: .87, width: .84, height: .62, peak: .13, droop: .45, 
 // stretch (body units, as the arms are the same on every build); and a coffee in its hand, swung toward the table as the
 // chair turns or lifted to sip.
 const WORKER_REACH = { back: 1.15, eye: 1.2, hands: .5, cup: .67 };
+// How far a worker's swivel chair goes up at a desk and at the meeting table, per build (world units). Measured: the
+// least lift that keeps all but its legs above the table's top past the table's edge, in every pose, plus .005 or so.
+// What sets it is the front of the lower body (the pocket and the belly), leaning in to type at a desk.
+const WORKER_PERCH = { round: { desk: .345, meeting: .32 }, compact: { desk: .36, meeting: .315 }, tall: { desk: .335, meeting: .205 } };
 const workerEyeTop = R => { const e = R * WORKER_EYE.size + .03, c = Math.cos(WORKER_EYE.tilt), s = Math.sin(WORKER_EYE.tilt);
   return { y: e * c + (R + .012) * s, z: (R + .012) * c - e * s }; };   // the top edge of the eye's bezel, in the head's frame
 const workerPeakUnder = (R, z) => { const rb = R * WORKER_HAT.width;   // the underside of the brim at depth z
@@ -68,16 +72,19 @@ const internLook = (parent, color) => ({ ...parent.look, color, intern: true, ac
 const CUP = { x: .09, z: .1, lid: .16 };
 // How big the body really is: the agent's size times its rig's (interns' rigs are smaller).
 const bodyScale = a => a.scale * a.rig.scale.y;
-// Where the hips go on a seat, and where a swivel chair's middle goes (body frame). A smaller body is lifted to the same
-// height, so it sits on the cushion, not in it. An agent is deep enough that a swivel chair's backrest disappears inside
-// it; a worker is not, so it sits forward until its back and hard hat are clear of the backrest. A worker is also deeper
-// than the room between the backrest and the table, so it rolls the chair back until its front clears the table's edge.
-// `cup`: it holds a coffee.
+// Where the hips go on a seat, and where a swivel chair goes (body frame). A smaller body is lifted to the same height, so
+// it sits on the cushion, not in it. An agent is deep enough that a swivel chair's backrest disappears inside it; a worker
+// is not, so it sits forward until its back and hard hat are clear of the backrest. A worker is also deeper than the room
+// between the backrest and the table, so its chair goes up (`up`, world units) until it leans over the table instead of
+// into it. A model pack's chair has no gas lift: there the worker rolls the chair back (`chair`) until its front clears
+// the table's edge. `cup`: it holds a coffee.
 function seatAt(a, sp, cup = false) {
   const b = bodyScale(a), y = (sp.y + .29) * (AGENT_SCALE / b), C = a.clear;
-  if (!sp.chair) return { y, z: 0, chair: 0 };
-  const z = Math.max(0, C.back - CHAIR_BACK / b), chair = Math.min(0, sp.table.d / b - z - Math.max(C.front, cup ? C.cup : 0));
-  return { y, z: z + chair, chair };
+  if (!sp.chair) return { y, z: 0, chair: 0, up: 0 };
+  const z = Math.max(0, C.back - CHAIR_BACK / b), up = sp.chair.userData.canRise() && C.up[sp.type] || 0;
+  if (up) return { y: y + up / b, z, chair: 0, up };
+  const chair = Math.min(0, sp.table.d / b - z - Math.max(C.front, cup ? C.cup : 0));
+  return { y, z: z + chair, chair, up: 0 };
 }
 const UPPER = .2, FORE = .2;   // shoulder to elbow, elbow to hand
 // Puts the left hand on a target (shoulder at (-sx, sy, 0) in the body's frame): the shoulder's rotation.x and .z, and
@@ -97,12 +104,13 @@ const LEAN = .2;
 // Hands resting on the swivel chair's armrests (body frame), for leaning back to think.
 function armrestAt(a, sp) {
   const b = bodyScale(a), S = seatAt(a, sp);
-  return armReach(a.shoulder.sx, a.shoulder.sy, -ARMREST.x / b, ARMREST.y / b - S.y + .06, ARMREST.z / b + S.chair - S.z, 1.2);
+  return armReach(a.shoulder.sx, a.shoulder.sy, -ARMREST.x / b, (ARMREST.y + S.up) / b - S.y + .06, ARMREST.z / b + S.chair - S.z, 1.2);
 }
-// A worker can't reach the keyboard past its own face, so it types as at a table without one (null).
+// A worker reaches the keyboard only from a raised chair. From a rolled-back one its own face is in the way, so it types
+// as at a table without one (null).
 function keysAt(a, sp) {
-  if (a.worker) return null;
-  const K = sp.keys, S = seatAt(a, sp), y = K.y / bodyScale(a) - S.y + .06, z = K.d / bodyScale(a) - .03 - S.z, c = Math.cos(LEAN), s = Math.sin(LEAN);
+  const K = sp.keys, S = seatAt(a, sp); if (a.worker && !S.up) return null;
+  const y = K.y / bodyScale(a) - S.y + .06, z = K.d / bodyScale(a) - .03 - S.z, c = Math.cos(LEAN), s = Math.sin(LEAN);
   return armReach(a.shoulder.sx, a.shoulder.sy, -.12, y * c + z * s, z * c - y * s, 1.4);
 }
 // Where a coffee is set down (body frame): on the seat's table to the left, or on the seat's own rest.
@@ -167,7 +175,7 @@ function buildRig(a) {
   const mBody = M(L.color, { roughness: .5 }), mTrim = M(L.trim, { roughness: .45 }), mAcc = M(L.accent, { roughness: .75 });
   const pelvis = a.pivot = new THREE.Group(); pelvis.position.set(0, a.pelvisY, a.pelvisZ); rig.add(pelvis);
   const RE = WORKER_REACH;   // what a swivel chair's backrest and table must clear (seatAt), in body units
-  a.clear = worker ? { back: S.R * RE.back, front: Math.max(S.R * RE.eye, RE.hands), cup: RE.cup } : { back: 0, front: 0, cup: 0 };
+  a.clear = worker ? { back: S.R * RE.back, front: Math.max(S.R * RE.eye, RE.hands), cup: RE.cup, up: WORKER_PERCH[L.body] || WORKER_PERCH.round } : { back: 0, front: 0, cup: 0, up: {} };
   // A worker's lathe stops where its round top begins: the top is a sphere in the head, so the head turns without a seam.
   const top = worker ? (S.h - S.R) / S.h : 1;
   const pts = []; for (let i = 0; i <= 24; i++) { const t = top * i / 24; pts.push(new THREE.Vector2(Math.max(bodyRadius(S, t), .001), t * S.h)); }
