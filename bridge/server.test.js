@@ -144,6 +144,24 @@ test('through a tunnel, the office answers at its public address, and only there
   assert.equal((await state()).status, 200);
 });
 
+// A phone saves the office to its home screen without the key: iOS fetches the icon with no cookie or key at all.
+test('the home-screen icons and manifest load without the key, here and through the tunnel', async () => {
+  const file = path.join(data, 'public-url'), files = { '/manifest.webmanifest': 'application/manifest+json', '/icons/apple-touch-icon.png': 'image/png',
+    '/icons/icon-192.png': 'image/png', '/icons/icon-512.png': 'image/png', '/icons/maskable-512.png': 'image/png', '/icons/favicon-32.png': 'image/png' };
+  fs.writeFileSync(file, 'https://office.example.com\n');
+  try {
+    for (const h of [{}, { ...TUNNEL, host: 'office.example.com' }]) for (const [url, type] of Object.entries(files)) {
+      const r = await request('GET', url, { headers: h });
+      assert.equal(r.status, 200, `${url} ${JSON.stringify(h)}`);
+      assert.equal(r.headers['content-type'], type, url);
+    }
+    const manifest = (await request('GET', '/manifest.webmanifest')).json();
+    assert.equal(manifest.name, 'Agent Office'); assert.equal(manifest.display, 'standalone');
+    for (const icon of manifest.icons) assert.equal((await request('GET', '/' + icon.src)).status, 200, icon.src);
+    assert.equal((await request('GET', '/api/state', { headers: { ...TUNNEL, host: 'office.example.com' } })).status, 401, 'the rest still needs the key');
+  } finally { fs.rmSync(file, { force: true }); }
+});
+
 test('through a tunnel, a visitor who reached Cloudflare over plain http is refused, even with the key', async () => {
   const file = path.join(data, 'public-url'), state = h => request('GET', '/api/state', { headers: page({ host: 'office.example.com', ...h }) });
   fs.writeFileSync(file, 'https://office.example.com\n');

@@ -63,7 +63,8 @@ const originOf = req => ({ app: req.headers['x-agent-office-app'], term: req.hea
 
 const store = new Store();
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json',
-  '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.glb': 'model/gltf-binary', '.gltf': 'model/gltf+json' };
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.glb': 'model/gltf-binary', '.gltf': 'model/gltf+json',
+  '.webmanifest': 'application/manifest+json' };
 
 // The office page may not be framed by other sites (its buttons approve commands), and runs only its own scripts:
 // the inline ones it shipped with (by hash) and files from this office, so markup that slips into the page can't run

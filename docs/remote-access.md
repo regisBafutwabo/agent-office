@@ -173,6 +173,17 @@ On a TV, type the code with the remote. Upper case or lower case is the same. Th
 
 The device keeps the office key in its browser. The next time, go to the public address. You do not need a new code.
 
+## Add to the home screen
+
+You can put the office on the home screen of a phone or tablet. Then it opens full screen, with the Agent Office icon and name.
+
+- **iPhone or iPad:** In Safari, go to the public address. Select **Share**, then **Add to Home Screen**. Select **Add**.
+- **Android:** In Chrome, go to the public address. Open the menu, then select **Add to home screen** or **Install app**.
+
+On an iPhone or iPad, the office on the home screen does not use the storage of Safari. Thus it does not have the key, and it asks for a code the first time that you open it. Make a new code on your computer and type it. After that, the office on the home screen keeps its key.
+
+If you use Cloudflare Access, the office on the home screen can show the Access sign-in page first. Sign in again there.
+
 ## Stop access
 
 - **To close the public address:** delete the file `public-url` from the data folder. If you set `AGENT_OFFICE_PUBLIC_URL`, remove it and start the office again. The office then refuses all requests through the tunnel. In a second, it also closes the connections that devices opened through the tunnel.
@@ -190,4 +201,5 @@ The data folder is `~/Library/Application Support/Agent Office` on a Mac, and `~
 | "Too many wrong codes. Wait a minute and try again." | Somebody typed 5 wrong codes. For one minute, no code works. Then type the code again. Your computer also shows "No device can connect for a minute". If you did not type the wrong codes, protect the address with Cloudflare Access (step 4). |
 | An empty page, or "HTTP ERROR 403" | The office does not know its public address. Set it with **Connect a device**. Make sure that `config.yml` has no `httpHostHeader`. Make sure that **Always Use HTTPS** is on, and that the address starts with `https://`. |
 | The office shows on the device but stops updating | Reload the page. Your Access sign-in can expire. Also make sure that **Network → WebSockets** is on for your domain in the Cloudflare dashboard. |
+| The home screen shows a small picture of the page, not the Agent Office icon | Cloudflare Access can stop the device from getting the icon before you sign in. Sign in to Access in the browser first, then add the office to the home screen again. |
 | "The office server sets this address when it starts" | `AGENT_OFFICE_PUBLIC_URL` is set. Change the address where you start the office. |
