@@ -680,3 +680,23 @@ test('the waiting, stuck and cheering sounds are faint in the background, off wi
   await page.evaluate(() => agentOffice.advance(.3));
   await expect.poll(() => speakers(page)).toEqual({ onlyThroughMute: true, level: 0 });
 });
+
+// Safari lets audio start only from a tap or click that ends, and can leave it paused ('interrupted') after a call or
+// the lock screen. Any later tap or click must start it again, with a silent one-sample sound that opens WebKit's output.
+test('a click wakes paused audio, as Safari needs', async ({ page, office }) => {
+  await open(page, office);
+  await page.mouse.click(5, 5);
+  await expect.poll(() => page.evaluate(() => actx?.state)).toBe('running');
+  await page.evaluate(() => actx.suspend());
+  await expect.poll(() => page.evaluate(() => actx.state)).toBe('suspended');
+  const before = await page.evaluate(() => started);
+  await page.evaluate(() => document.body.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+  await expect.poll(() => page.evaluate(() => actx.state)).toBe('running');
+  expect(await page.evaluate(() => started)).toBeGreaterThan(before);   // the silent unlock sound
+  // Muted, a click leaves the audio at rest.
+  await page.keyboard.press('m');
+  await page.evaluate(() => actx.suspend());
+  await page.evaluate(() => document.body.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+  await page.waitForTimeout(300);
+  expect(await page.evaluate(() => actx.state)).toBe('suspended');
+});

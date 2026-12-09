@@ -167,8 +167,16 @@ function audio() {
     actx = new Ctx(); soundOut = actx.createGain(); soundOut.gain.value = soundMuted() ? 0 : 1; soundOut.connect(actx.destination);
     if (soundMuted()) restAudio();
   }
-  if (actx.state === 'suspended' && !soundMuted()) actx.resume().catch(() => {});
+  wakeAudio();
   return actx;
+}
+// Safari pauses the audio as 'suspended', or as 'interrupted' after a call, a lock screen or another app's sound, and
+// lets it start again only from a tap or click that ends (not a press that starts). A one-sample silent sound played
+// inside that tap is what makes WebKit really open the output, so play one with each resume.
+function wakeAudio() {
+  if (!actx || soundMuted() || actx.state === 'running' || actx.state === 'closed') return;
+  actx.resume().catch(() => {});
+  const s = actx.createBufferSource(); s.buffer = actx.createBuffer(1, 1, actx.sampleRate); s.connect(soundOut); s.start();
 }
 // The speaker button silences everything the office plays, chimes and agents alike: every sound goes out through
 // soundOut. It fades rather than cuts, so a sound already playing never clicks off. The checkboxes in Customize choose
@@ -192,11 +200,11 @@ function setMuted(on) {
   const g = soundOut.gain, now = actx.currentTime;
   holdParam(g, now); g.linearRampToValueAtTime(on ? 0 : 1, now + MUTE_FADE);
   if (on) restAudio();
-  else { clearTimeout(muteRest); if (actx.state === 'suspended') actx.resume().catch(() => {}); }
+  else { clearTimeout(muteRest); wakeAudio(); }
 }
 setMuted(soundMuted());
 $('#mute-btn').onclick = () => setMuted(!soundMuted());
-['pointerdown', 'keydown'].forEach(ev => addEventListener(ev, () => { if (soundOn() || hearOn()) audio(); }, { passive: true }));
+['pointerdown', 'pointerup', 'touchend', 'click', 'keydown'].forEach(ev => addEventListener(ev, () => { if (soundOn() || hearOn()) audio(); }, { passive: true }));
 function tone(t, freq, vol, len, dest = soundOut) {
   const o = actx.createOscillator(), v = actx.createGain();
   o.type = 'sine'; o.frequency.value = freq;
