@@ -1,0 +1,143 @@
+import { test, expect, open } from './office.mjs';
+
+const cwd = '/tmp/e2e-hear';
+const edit = (office, file) => office.hook({ hook_event_name: 'PreToolUse', session_id: 'h1', cwd, tool_name: 'Edit', tool_input: { file_path: `${cwd}/${file}`, old_string: 'a', new_string: 'b' } });
+
+// Notes every sound the office plays (each cue in foley.js, with its options) and every Web Audio source it starts.
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => {
+    window.started = 0;
+    for (const N of [AudioBufferSourceNode, OscillatorNode]) { const start = N.prototype.start; N.prototype.start = function (...a) { started++; return start.apply(this, a); }; }
+    addEventListener('DOMContentLoaded', () => {
+      window.heard = [];
+      for (const [k, f] of Object.entries(FOLEY)) if (k !== 'typingSchedule') FOLEY[k] = (ctx, dest, t, o) => { heard.push({ cue: k, ...o, rng: undefined }); return f(ctx, dest, t, o); };
+    });
+  });
+});
+// Runs the office for `seconds` and returns what it played meanwhile.
+const listen = (page, seconds) => page.evaluate(async s => { heard.length = 0; const n = started; await agentOffice.advance(s); return { cues: heard.map(h => h.cue), steps: heard.filter(h => h.cue === 'footstep'), sources: started - n }; }, seconds);
+const settle = page => page.evaluate(async () => { const a = agents.find(x => x.kind === 'main'); for (let i = 0; i < 80 && a.path.length; i++) await agentOffice.advance(.25); });
+const count = (cues, cue) => cues.filter(c => c === cue).length;
+
+async function selectWithAClick(page) {
+  await page.evaluate(() => agentOffice.advance(.3));               // draws the agent list, which waits on the office clock
+  await page.locator('#roster .agent-row').first().click();        // a click is what lets a browser play sound
+  await expect.poll(() => page.evaluate(() => [selected?.kind, actx?.state])).toEqual(['main', 'running']);
+}
+async function onABreak(page, office) {
+  await office.hook({ hook_event_name: 'SessionStart', session_id: 'h1', cwd });
+  await office.hook({ hook_event_name: 'UserPromptSubmit', session_id: 'h1', cwd, prompt: 'Warm up' });
+  await office.hook({ hook_event_name: 'Stop', session_id: 'h1', cwd });
+  await open(page, office);
+  await expect.poll(() => page.evaluate(() => agents.some(x => x.kind === 'main'))).toBe(true);
+  await page.evaluate(() => { agentOffice.held = true; const a = agents.find(x => x.kind === 'main'); a.pref = 'desk'; goToFloor(a.floor.i); });
+  await settle(page);
+}
+
+test('the selected agent is heard walking, sprinting back and typing, and is quiet once you close its card', async ({ page, office }) => {
+  await onABreak(page, office);
+  await selectWithAClick(page);
+
+  await page.evaluate(() => { const a = agents.find(x => x.kind === 'main');
+    place(a, freeSpots(['beanbag', 'pouf'], a.floor).sort((p, q) => Math.hypot(q.x - a.home.x, q.z - a.home.z) - Math.hypot(p.x - a.home.x, p.z - a.home.z))[0], true); });
+  const walk = await listen(page, 1.4);
+  expect(walk.cues.every(c => c === 'footstep')).toBe(true);
+  expect(walk.steps.length).toBeGreaterThanOrEqual(3);              // the legs swing at STRIDE.walk: a step every 0.35 s
+  expect(walk.steps.length).toBeLessThanOrEqual(5);
+  expect(walk.steps.every(s => s.pace === 'walk')).toBe(true);
+  expect(walk.steps.every((s, i) => i === 0 || s.foot !== walk.steps[i - 1].foot)).toBe(true);
+  await settle(page);
+  expect((await listen(page, 1)).cues).toEqual([]);                 // on a beanbag: nothing to hear
+
+  await office.hook({ hook_event_name: 'UserPromptSubmit', session_id: 'h1', cwd, prompt: 'Back to work' });
+  await expect.poll(() => page.evaluate(() => !!agents.find(x => x.kind === 'main').sprint)).toBe(true);
+  const sprint = await page.evaluate(async () => { const a = agents.find(x => x.kind === 'main'); heard.length = 0; let t = 0;
+    for (let i = 0; i < 400 && a.path.length; i++) { await agentOffice.advance(.02); if (a.sprint && !a.sprint.hold && !a.sprint.skid) t += .02; }
+    return { steps: heard.filter(h => h.cue === 'footstep'), skids: heard.filter(h => h.cue === 'skid').length, running: t }; });
+  expect(sprint.steps.length).toBeGreaterThanOrEqual(3);
+  expect(sprint.steps.every(s => s.pace === 'run')).toBe(true);
+  expect(sprint.steps.length / sprint.running).toBeGreaterThan(walk.steps.length / 1.4);   // quicker steps than a walk
+  expect(sprint.skids).toBe(1);
+
+  await edit(office, 'cart.js');
+  await expect.poll(() => page.evaluate(() => { const a = agents.find(x => x.kind === 'main'); return animationPose(a, a.path.length > 0); })).toBe('type');
+  const typing = await listen(page, 3);
+  expect(count(typing.cues, 'keyStroke')).toBeGreaterThanOrEqual(6);
+  expect(count(typing.cues, 'footstep')).toBe(0);
+  expect(typing.sources).toBeGreaterThan(0);                        // real Web Audio sources, not just calls
+
+  // Letting go fades the sound out from where it is over HEAR_FADE.out (0.4 s), not a cut, and nothing new plays after.
+  // A gain with nothing playing into it stops updating its value in Chrome, so this reads what the fade asked Web Audio for.
+  await expect.poll(() => page.evaluate(() => hearing.fade.gain.value)).toBeGreaterThan(.99);   // the held clock outruns the audio clock: let the fade-in end
+  await page.evaluate(() => { const bus = hearing.fade.gain; window.automation = [];
+    for (const m of ['cancelScheduledValues', 'setValueAtTime', 'linearRampToValueAtTime', 'setTargetAtTime']) { const f = AudioParam.prototype[m];
+      AudioParam.prototype[m] = function (...a) { if (this === bus) automation.push([m, ...a.map(v => +v.toFixed(3))]); return f.apply(this, a); }; } });
+  await page.getByRole('button', { name: 'Close agent details' }).click();
+  await page.evaluate(() => agentOffice.advance(.05));
+  const [cancel, from, to] = await page.evaluate(() => automation);
+  expect(cancel[0]).toBe('cancelScheduledValues');
+  expect(from[0]).toBe('setValueAtTime'); expect(from[1]).toBeGreaterThan(.99);
+  expect(to[0]).toBe('linearRampToValueAtTime'); expect(to[1]).toBe(0); expect(to[2] - from[2]).toBeCloseTo(.4, 2);
+  const closed = await listen(page, 2);
+  expect(closed).toEqual({ cues: [], steps: [], sources: 0 });
+  expect(await page.evaluate(() => animationPose(agents.find(x => x.kind === 'main'), false))).toBe('type');   // still typing, just not heard
+});
+
+test('a tab in the background is quiet, and picks up again when you come back', async ({ page, office }) => {
+  await onABreak(page, office);
+  await edit(office, 'cart.js');
+  await selectWithAClick(page);
+  await expect.poll(async () => count((await listen(page, 1)).cues, 'keyStroke')).toBeGreaterThan(0);
+  const away = hidden => page.evaluate(h => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => h }); document.dispatchEvent(new Event('visibilitychange')); }, hidden);
+  await away(true);
+  expect((await listen(page, 2)).cues).toEqual([]);
+  await away(false);
+  expect(count((await listen(page, 3)).cues, 'keyStroke')).toBeGreaterThan(0);
+});
+
+test('“Hear the selected agent at work” turns the sounds off on its own, and stays off after a reload', async ({ page, office }) => {
+  await onABreak(page, office);
+  await edit(office, 'cart.js');
+  await selectWithAClick(page);
+  await expect.poll(async () => count((await listen(page, 1)).cues, 'keyStroke')).toBeGreaterThan(0);
+
+  await page.getByRole('tab', { name: 'Customize' }).click();
+  await page.getByLabel('Hear the selected agent at work').uncheck();
+  expect((await listen(page, 2)).cues).toEqual([]);
+  await expect(page.getByLabel('Chime when an agent finishes or needs you')).toBeChecked();
+
+  await page.reload();
+  await expect.poll(() => page.evaluate(() => agents.some(x => x.kind === 'main'))).toBe(true);
+  await page.evaluate(() => { agentOffice.held = true; });
+  await page.getByRole('tab', { name: 'Customize' }).click();
+  await expect(page.getByLabel('Hear the selected agent at work')).not.toBeChecked();
+  await expect(page.getByLabel('Chime when an agent finishes or needs you')).toBeChecked();
+  await page.getByRole('tab', { name: 'Agents' }).click();
+  await selectWithAClick(page);
+  expect((await listen(page, 2)).cues).toEqual([]);
+});
+
+// Rendered offline, the way hear.js mixes them with the camera close. Each must be heard, end soon, and stay under the chime.
+test('every sound is short, can be heard, and is quieter than the chime', async ({ page, office }) => {
+  await open(page, office);
+  const levels = await page.evaluate(async () => {
+    const RATE = 48000, cues = { keyStroke: [{ kind: 'key' }, { kind: 'space' }, { kind: 'enter' }, { kind: 'backspace' }],
+      footstep: [{ pace: 'walk', surface: 'wood' }, { pace: 'run', surface: 'wood' }, { pace: 'walk', surface: 'carpet' }],
+      skid: [{}], pageTurn: [{}] };
+    const loudest = (d, from = 0, to = d.length) => { let m = 0; for (let i = from; i + 2400 <= to; i += 600) { let e = 0; for (let j = i; j < i + 2400; j++) e += d[j] * d[j]; m = Math.max(m, Math.sqrt(e / 2400)); } return m; };
+    const render = async play => { const ctx = new OfflineAudioContext(1, 2 * RATE, RATE); play(ctx); return (await ctx.startRendering()).getChannelData(0); };
+    const chime = loudest(await render(ctx => { const o = ctx.createOscillator(), v = ctx.createGain(); o.frequency.value = 309;
+      v.gain.setValueAtTime(0, .1); v.gain.linearRampToValueAtTime(.2, .115); v.gain.exponentialRampToValueAtTime(.001, 1.25); o.connect(v).connect(ctx.destination); o.start(.1); o.stop(1.3); }));
+    const out = [];
+    for (const [cue, variants] of Object.entries(cues)) for (const o of variants) {
+      const d = await render(ctx => { const bus = ctx.createGain(); bus.gain.value = HEAR_GAIN; bus.connect(ctx.destination); FOLEY[cue](ctx, bus, .1, { gain: 1, ...o }); });
+      out.push({ cue: `${cue} ${JSON.stringify(o)}`, under: 20 * Math.log10(chime / loudest(d)), after: loudest(d, RATE) });
+    }
+    return out;
+  });
+  for (const l of levels) {
+    expect(l.under, `${l.cue}: dB under the chime`).toBeGreaterThan(6);
+    expect(l.under, `${l.cue}: dB under the chime`).toBeLessThan(40);
+    expect(l.after, `${l.cue}: still sounding after 0.9 s`).toBeLessThan(1e-4);
+  }
+});

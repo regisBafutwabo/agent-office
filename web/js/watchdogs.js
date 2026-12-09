@@ -165,7 +165,7 @@ function audio() {
   if (actx.state === 'suspended') actx.resume().catch(() => {});
   return actx;
 }
-['pointerdown', 'keydown'].forEach(ev => addEventListener(ev, () => { if (soundOn()) audio(); }, { passive: true }));
+['pointerdown', 'keydown'].forEach(ev => addEventListener(ev, () => { if (soundOn() || hearOn()) audio(); }, { passive: true }));
 function tone(t, freq, vol, len) {
   const o = actx.createOscillator(), v = actx.createGain();
   o.type = 'sine'; o.frequency.value = freq;
