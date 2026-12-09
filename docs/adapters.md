@@ -29,6 +29,14 @@ Replace `/path/to/agent-office` with where you cloned this repo. Every snippet o
 
 `hook.sh` sends the office's hook key with each event, reading it from `hook-token` in the data folder (`~/Library/Application Support/Agent Office`, or `~/.config/agent-office` on Linux, or `$AGENT_OFFICE_DATA`). The office creates that file the first time it runs, so start it once before connecting an agent. curl reads the key from the file, so it never appears in the process list. The OpenCode and Amp plugins read the same file.
 
+### LearnHarness
+
+The Agent Office plugin for LearnHarness 0.7.0 or later reports when a turn starts and finishes. It sends the session ID and activity state to your local office. It does not send prompts, replies or subscription credentials.
+
+1. In LearnHarness, open **Settings → Community plugins** and copy the plugins directory path.
+2. In that directory, create `agent-office/dist`. Copy `manifest.json` and `backend.cjs` from `adapters/learnharness/` into it.
+3. In **Community plugins**, refresh the list and enable **Agent Office**. New turns appear in the office while it is running.
+
 ### Codex CLI: `~/.codex/hooks.json`
 Same event names as Claude Code. `apply_patch` is shown as an Edit of the patched file, and `Interrupt` as Stop. Codex asks you to trust new hooks once.
 ```json

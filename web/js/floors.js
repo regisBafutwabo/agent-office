@@ -80,9 +80,9 @@ const worldPos = a => a.g.getWorldPosition(tmpV3);
 // Tools with no app installed, and the claude.ai preview, get a lettered badge instead.
 const TOOL_ICON = { 'claude-code': 'com.anthropic.claudefordesktop', codex: 'com.openai.codex', cursor: 'com.todesktop.230313mzl4w4u92',
   windsurf: 'com.exafunction.windsurf', copilot: 'com.microsoft.VSCode', cline: 'com.microsoft.VSCode', ollama: 'com.electron.ollama',
-  antigravity: 'com.google.antigravity' };
+  antigravity: 'com.google.antigravity', learnharness: 'com.learnharness.LearnHarness' };
 const TOOL_LETTER = { 'claude-code': 'C', codex: 'X', cursor: 'Cu', gemini: 'G', copilot: 'Co', factory: 'F', qwen: 'Q', goose: 'Go',
-  kiro: 'K', windsurf: 'W', cline: 'Cl', opencode: 'O', amp: 'A', ollama: 'Ol', antigravity: 'Ag' };
+  kiro: 'K', windsurf: 'W', cline: 'Cl', opencode: 'O', amp: 'A', ollama: 'Ol', antigravity: 'Ag', learnharness: 'Lh' };
 const LOCAL_OFFICE = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(location.host);
 const iconState = {}, iconImg = {};
 function iconFor(bundle) {
@@ -324,10 +324,14 @@ function renderLift() {
   const up = roofAgents();
   const html = `<button class="lift-btn bld${viewMode === 'building' ? ' on' : ''}" data-floor="building"><span class="fl-num">${BUILDING_ICON}</span><span class="fl-name">Whole building</span></button>`
     + `<button class="lift-btn roof${viewMode === 'roof' ? ' on' : ''}" data-floor="roof"><span class="fl-num${isParty() ? ' party' : ''}">${ROOF_ICON}</span><span class="fl-name">${isParty() ? 'Rooftop party' : 'Rooftop terrace'}</span><span class="fl-count">${up.length || ''}</span></button>` + rows;
-  if (html !== el._html) { el.innerHTML = html; el._html = html; liftToCurrent(); }
-  const cur = viewMode === 'building' ? `<span class="fl-num">${BUILDING_ICON}</span>Whole building`
-    : viewMode === 'roof' ? `<span class="fl-num${isParty() ? ' party' : ''}">${ROOF_ICON}</span>Rooftop` : `${floorBadge(curFloor, false)}${esc(curFloor.name)}`;
+  if (html !== el._html) { el.innerHTML = html; el._html = html; liftToCurrent(); uiDirty = true; }
+  const place = viewMode === 'building' ? 'Whole building' : viewMode === 'roof' ? 'Rooftop' : curFloor.name;
+  const badge = viewMode === 'building' ? `<span class="fl-num">${BUILDING_ICON}</span>`
+    : viewMode === 'roof' ? `<span class="fl-num${isParty() ? ' party' : ''}">${ROOF_ICON}</span>` : floorBadge(curFloor, false);
+  const cur = badge + esc(place);
   const ce = $('#lift-current'); if (ce._html !== cur) { ce.innerHTML = cur; ce._html = cur; }
+  const re = $('#roster-location');
+  if (re.textContent !== place) { re.textContent = place; re.title = place; }
   updateMusicBtn();
 }
 

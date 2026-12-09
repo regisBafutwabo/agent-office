@@ -1,6 +1,7 @@
 /* ---------- watchdogs: two agents on one file, an agent going in circles, a filling memory ---------- */
 const CLASH_MS = 5 * 60 * 1000;                 // two agents edited the same file within this long: they may undo each other's work
 const STUCK_AFTER = 3;                          // the same call failed this many times without once working: going in circles
+const PACE_AFTER = 5;                           // failed this often: too worked up to sit, it paces behind the chair
 const CTX_WARN = .8;                            // memory this full: warn once that Claude Code will compact it soon
 const edits = new Map();                        // file → Map(agent → when it last edited it)
 const clashes = [];                             // { a, b, file, at, mesh }
@@ -58,6 +59,8 @@ function setStuck(a, v, replay) {
   toast({ title: `${v.label} failed ${v.n} times in a row`, detail: `${a.name} · may be going in circles` }, 'Find', () => select(a, true), a, 'waiting');
   chime('needs', a.parent || a); nudgeTitle(`↻ ${a.name} is going in circles`);
 }
+// How worked up a stuck agent looks: 0 calm, 1 hands on its head, 2 pacing. Only the scene shows this; the panels keep saying it plainly.
+const panicOf = a => !a.stuck || !a.busy || a.state === 'waiting' ? 0 : a.stuck.n >= PACE_AFTER ? 2 : 1;
 function unstick(a) { if (a.fails) a.fails.clear(); if (a.stuck) setStuck(a, null); }
 const ctxShare = c => c && c.max ? clamp(c.used / c.max, 0, 1) : 0;
 const ctxColor = c => { const k = ctxShare(c); return k >= CTX_WARN ? LOST : k >= .5 ? STATUS.waiting.hex : STATUS.done.hex; };

@@ -45,6 +45,16 @@ function onSnapshotHistory(msg) {
   logEvents(msg.recent || []);
 }
 
+// A dry line of office gossip under some facts. The fact stays first and says what happened; the quip is only for fun.
+// It is picked from the line's own key, so the same line keeps the same quip each time the list is drawn.
+const QUIPS = {
+  clash: ['Incident report filed: two agents, one file.', 'HR has been told. Nobody is in trouble yet.', 'Witnesses say they both reached for it at once.'],
+  rough: ['The coffee machine saw everything.', 'Colleagues report quiet muttering.', 'The keyboard is said to be fine.'],
+  merged: ['Left the desk tidier than they found it.', 'Somebody bring cake.'],
+  team: ['Held a meeting. Nobody took minutes.', 'Delegated with confidence.'],
+};
+function quipFor(kind, key) { const l = QUIPS[kind]; let h = 0; for (const c of key) h = h * 31 + c.charCodeAt(0) | 0; return l[Math.abs(h) % l.length]; }
+
 // One line per session that did something worth knowing between `since` and `until`, plus every clash that started then.
 // A session that ended meanwhile is gone from the office, so its line comes from the events alone.
 // A prompt you sent in the coding app, then or since, means you saw that chat there: only what came after it counts.
@@ -64,14 +74,15 @@ function recapLines(since, until = Infinity) {
   }
   const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
   const lines = [];
-  for (const c of clashes) if (c.since > since && c.since <= until) lines.push({ a: c.a, project: c.a.project?.key || '', rank: 0, text: `edited ${c.file} while ${c.b.name} did too` });
+  for (const c of clashes) if (c.since > since && c.since <= until) lines.push({ a: c.a, project: c.a.project?.key || '', rank: 0, text: `edited ${c.file} while ${c.b.name} did too`, quip: quipFor('clash', `${c.file}|${c.a.name}|${c.b.name}`) });
   for (const [id, r] of by) {
     const a = live.byId.get(id), here = a && !a.gone;
     if (!here && !r.ended) continue;
     const parts = [r.done && 'finished', r.merged && 'merged work', r.failed && plural(r.failed, 'failed command'), r.subs && plural(r.subs, 'subagent') + ' reported back', r.ended && 'closed the session'].filter(Boolean);
     if (!parts.length) continue;
     const s = r.session || {};
-    lines.push({ a: here ? a : null, project: here ? a.project?.key || '' : s.project || '', name: here ? a.name : s.title || s.project || 'A session', rank: r.done || r.ended ? 1 : 2, text: parts.join(' · ') });
+    lines.push({ a: here ? a : null, project: here ? a.project?.key || '' : s.project || '', name: here ? a.name : s.title || s.project || 'A session', rank: r.done || r.ended ? 1 : 2, text: parts.join(' · '),
+      quip: r.failed >= STUCK_AFTER ? quipFor('rough', id) : r.merged ? quipFor('merged', id) : r.subs >= 2 ? quipFor('team', id) : '' });
   }
   return lines.sort((x, y) => x.rank - y.rank);
 }
@@ -83,8 +94,8 @@ function showRecap() {
   $('#recap-title').textContent = `While you were away · last here ${ago(since + clockSkew)} ago`;
   $('#recap-note').textContent = `Only the bridge's last ${recentMax} events are kept, so earlier activity isn't shown.`;
   $('#recap-note').hidden = !cut;
-  recapList.innerHTML = lines.map(({ a, project, name, rank, text }) => {
-    const what = `<span class="need-who"><span class="need-top"><b>${esc(a ? a.name : name)}</b>${project ? `<span class="need-meta">${esc(project)}</span>` : ''}</span><span class="need-what${rank === 0 ? ' warn' : ''}" title="${esc(text)}">${rank === 0 ? '⚠ ' : ''}${esc(text)}</span></span>`;
+  recapList.innerHTML = lines.map(({ a, project, name, rank, text, quip }) => {
+    const what = `<span class="need-who"><span class="need-top"><b>${esc(a ? a.name : name)}</b>${project ? `<span class="need-meta">${esc(project)}</span>` : ''}</span><span class="need-what${rank === 0 ? ' warn' : ''}" title="${esc(text)}">${rank === 0 ? '⚠ ' : ''}${esc(text)}</span>${quip ? `<span class="need-quip">${esc(quip)}</span>` : ''}</span>`;
     return a ? `<button class="need recap-row" data-id="${a.id}"><span class="av" style="--c:${a.color}">${faceImg(a)}</span>${what}</button>`
       : `<div class="need recap-row ended"><span class="av" aria-hidden="true">✓</span>${what}</div>`;
   }).join('');

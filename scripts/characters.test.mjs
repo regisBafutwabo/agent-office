@@ -42,3 +42,30 @@ test('default pets are stable between visits and invalid species fall back to a 
   context.sub = { name: 'Explorer', look: {}, parent: context.a };
   assert.equal(run('petSpecies(sub)'), 'maltese');
 });
+
+test('worker bodies are capsules: round at both ends, full width in the middle, every build shorter than a robot', () => {
+  const context = vm.createContext({});
+  vm.runInContext(source('const WORKER_BODIES =', 'const ANIMALS =') + source('function bodyRadius(', '// The parts that belong'), context);
+  for (const [build, S] of Object.entries(vm.runInContext('WORKER_BODIES', context))) {
+    const r = t => vm.runInContext(`bodyRadius(WORKER_BODIES.${build}, ${t})`, context);
+    assert.equal(r(0), 0, build); assert.ok(r(1) < 1e-6, build);
+    assert.ok(Math.abs(r(.5) - S.R) < 1e-9, build);
+    for (const t of [.1, .2, .3]) assert.ok(Math.abs(r(t) - r(1 - t)) < 1e-9, `${build} is symmetric`);
+    assert.ok(S.h < .78 + .07 + .54, `${build} is shorter than a robot's body and head`);
+  }
+});
+
+test('the hard hat\'s peak stays above the status eye, and the hat stands up from the head, on every worker build', () => {
+  const context = vm.createContext({});
+  vm.runInContext(source('const WORKER_BODIES =', 'const ANIMALS ='), context);
+  const { WORKER_BODIES, WORKER_HAT, WORKER_GEAR } = vm.runInContext('({ WORKER_BODIES, WORKER_HAT, WORKER_GEAR })', context);
+  for (const [build, { R }] of Object.entries(WORKER_BODIES)) {
+    context.R = R;
+    const eye = vm.runInContext('workerEyeTop(R)', context), under = vm.runInContext(`workerPeakUnder(R, ${eye.z})`, context);
+    assert.ok(under > eye.y + .005, `${build}: the peak would cover the eye`);
+    // The shell is wider than the body where it sits, and its top clears the body's top.
+    assert.ok(R * WORKER_HAT.width > Math.sqrt(R * R - (R * WORKER_HAT.base) ** 2) + .05, `${build}: the shell is not wider than the head`);
+    assert.ok(R * (WORKER_HAT.base + WORKER_HAT.height) > R + .1, `${build}: the hat does not stand up from the head`);
+  }
+  assert.ok(!WORKER_GEAR.includes('headphones'), 'headphones would go through the hard hat');
+});

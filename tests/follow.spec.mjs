@@ -9,6 +9,47 @@ const where = page => page.evaluate(() => ({ view: viewMode, floor: curFloor && 
 // 0.7 s, so the flight alone outlasts the wait; what matters here is where the camera ends up.
 test.use({ reducedMotion: 'reduce' });
 
+test('the agent card header stays in place while its activity scrolls', async ({ page, office }) => {
+  await page.setViewportSize({ width: 1200, height: 520 });
+  const cwd = '/tmp/e2e-agent-card';
+  await start(office, 'card', cwd, 'Read the examples');
+  for (let i = 0; i < 6; i++) {
+    await office.hook({ hook_event_name: 'PreToolUse', session_id: 'card', cwd, tool_name: 'Read', tool_input: { file_path: `${cwd}/example-${i}.js` } });
+  }
+  await open(page, office);
+  await row(page, 'Read the examples').click();
+  await page.getByRole('tab', { name: 'Activity' }).click();
+  const close = page.getByRole('button', { name: 'Close agent details' });
+  const before = await close.boundingBox();
+  const scroll = await page.locator('#detail .d-body').evaluate(el => {
+    el.scrollTop = el.scrollHeight;
+    return el.scrollTop;
+  });
+  expect(scroll).toBeGreaterThan(0);
+  expect((await close.boundingBox()).y).toBe(before.y);
+  await page.mouse.click(before.x + before.width / 2, before.y + before.height / 2);
+  await expect(page.locator('#detail')).toBeHidden();
+});
+
+test('a scene click closes the agent card even when leaving a screen view', async ({ page, office }) => {
+  await start(office, 'outside', '/tmp/e2e-agent-card', 'Read the board');
+  await open(page, office);
+  await row(page, 'Read the board').click();
+  const detail = page.locator('#detail');
+  await expect(detail).toBeVisible();
+
+  await page.mouse.move(8, 4);
+  await page.mouse.down();
+  await page.mouse.move(60, 4, { steps: 5 });
+  await page.mouse.up();
+  await expect(detail).toBeVisible();
+
+  await page.evaluate(() => zoomTo(board));
+  await page.mouse.click(8, 4);
+  await expect(detail).toBeHidden();
+  await expect.poll(() => where(page)).toMatchObject({ view: 'floor' });
+});
+
 test('Follow takes the camera to the agent when it is not in view', async ({ page, office }) => {
   await start(office, 'f1', '/tmp/e2e-follow-shop', 'Restyle the cart');
   await start(office, 'f2', '/tmp/e2e-follow-docs', 'Write the guide');

@@ -150,6 +150,7 @@ function poseCharacter(a) {
   // how far into sitting the robot is, from its legs swinging forward (to -1.45)
   const sit = clamp(-(a.legs.l + a.legs.r) / 2 / 1.45, 0, 1);
   C.root.position.y = (a.pivot.position.y - a.pelvisY) + sit * (a.pelvisY - C.hipY);   // bob, and the hips down onto the seat
+  C.root.position.x = a.rig.position.x; C.root.position.z = a.rig.position.z; C.root.rotation.y = a.rig.rotation.y;   // pacing behind the chair
   [a.armL, a.armR].forEach(sh => { const h = sh.userData.hand.position; h.x = h.z = 0; });   // undo last frame's move to the model's hand
   a.g.updateMatrixWorld(true);
   // lean (typing at a desk) on the spine, the head's tilt and turn on the head

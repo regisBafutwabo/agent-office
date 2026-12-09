@@ -68,7 +68,13 @@ function onLiveEvent(e, replay) {
   const s = e.session;
   const boss = delegator(s);
   if (boss) { onDelegatedEvent(e, s, boss, replay); return; }
-  if (e.type === 'SessionEnd') { const a = live.byId.get(e.sessionId); if (a) { emit(a, 'SessionEnd', e.reason || 'Session ended', e.at); leaveOffice(a); } return; }
+  if (e.type === 'SessionEnd') {
+    const a = live.byId.get(e.sessionId); if (a) { emit(a, 'SessionEnd', e.reason || 'Session ended', e.at); leaveOffice(a); }
+    // The server dropped a session that went quiet (no details come with that): a handed-over one leaves its team too.
+    const d = delegatedSubs.get(e.sessionId);
+    if (d) { delegatedSubs.delete(e.sessionId); emit(d.sub, 'SessionEnd', e.reason || 'Session ended', e.at); leaveOffice(d.sub, `Reported back to ${d.boss.name}`); }
+    return;
+  }
   const a = liveMain(s, replay); comeBack(a, s.status || 'idle', s.activity || 'Session resumed');
   if (e.type === 'SubagentStop' && e.agentId && !a.subs.has(e.agentId)) return;   // never saw it work: nothing to show
   if (s.entrypoint && s.entrypoint !== 'unknown') a.entrypoint = s.entrypoint;
@@ -98,11 +104,12 @@ function onLiveEvent(e, replay) {
       if (resumed) { unstick(a); a.ws = chooseWorkspot(a); a.streak = 0; place(a, a.ws, true); if (idleAt) sprintBack(a, idleAt); }
       break; }
     case 'UserPromptSubmit':
-      emit(a, 'UserPromptSubmit', `"${e.prompt || ''}"`, e.at); seeAgent(a); unstick(a); a.run = null;
+      // A Multica task sends no prompt, only that it began (store.js): its prompt is Multica's own, not yours.
+      emit(a, 'UserPromptSubmit', e.prompt ? `"${e.prompt}"` : e.message || '""', e.at); seeAgent(a); unstick(a); a.run = null;
       if (!replay) changeDesk(a, d => workedOn(d, e.at));
       { const idleAt = !replay && !a.busy && (a.spot || a.dest);   // on a break when you called: it sprints back
         a.ws = chooseWorkspot(a); a.streak = 0;
-        applyStatus(a, 'thinking', e.prompt || 'New prompt');
+        applyStatus(a, 'thinking', e.prompt || e.message || 'New prompt');
         place(a, s.permissionMode === 'plan' ? (spotOfType(a, ['meeting']) || a.ws) : a.ws, true);
         if (idleAt) sprintBack(a, idleAt); }
       break;

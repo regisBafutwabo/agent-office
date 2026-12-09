@@ -43,6 +43,50 @@ fn correct_from_log(s: &mut Session, f: &Found) -> bool {
     true
 }
 
+/// A Multica task's workspace folder (its floor), the workspace's name and the issue it works on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MulticaTask {
+    pub home: String,
+    pub workspace: String,
+    pub issue: Option<String>,
+}
+
+/// Multica (multica.ai) runs each task in <root>/<workspace>-<12 hex>/<issue or "task">-<12 hex>/workdir, where the root
+/// is multica_workspaces plus the profile it serves. Its tasks share their workspace's floor, and a task names its issue.
+/// Matches bridge/store.js multicaTask.
+pub fn multica_task(cwd: &str) -> Option<MulticaTask> {
+    const SEP: [char; 2] = ['/', '\\'];
+    let path = cwd.strip_suffix(SEP).unwrap_or(cwd);
+    let mut parts = path.rsplitn(4, SEP);
+    let (leaf, task_dir, workspace_dir, rest) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+    let (_, root) = rest.rsplit_once(SEP)?;
+    if leaf != "workdir" || !root.starts_with("multica_workspaces") { return None; }
+    // "<name>-<12 lowercase hex>": the name, without Multica's id.
+    let name = |dir: &str| dir.rsplit_once('-')
+        .filter(|(n, hex)| !n.is_empty() && hex.len() == 12 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+        .map(|(n, _)| n.to_string());
+    let (workspace, task) = (name(workspace_dir)?, name(task_dir)?);
+    let issue = task.split_once('-')
+        .filter(|(key, num)| key.starts_with(|c: char| c.is_ascii_alphabetic()) && key.chars().all(|c| c.is_ascii_alphanumeric())
+            && !num.is_empty() && num.chars().all(|c| c.is_ascii_digit()))
+        .map(|_| task.to_ascii_uppercase());
+    let home = path[..rest.len() + 1 + workspace_dir.len()].to_string();
+    Some(MulticaTask { home, workspace, issue })
+}
+
+/// The agent and the issue of a session Multica runs.
+#[derive(Clone, Debug, Default)]
+pub struct Multica {
+    pub agent: Option<String>,
+    pub issue: Option<String>,
+}
+
+/// The Multica agent's name and the issue, in place of the long system prompt Multica starts every task with.
+pub fn multica_title(m: &Multica) -> Option<String> {
+    let parts: Vec<&str> = [m.agent.as_deref(), m.issue.as_deref()].into_iter().flatten().filter(|p| !p.is_empty()).collect();
+    if parts.is_empty() { None } else { Some(parts.join(" · ")) }
+}
+
 pub fn entrypoint_label(raw: Option<&str>) -> String {
     match raw {
         None | Some("") | Some("unknown") => "unknown".into(),
@@ -257,6 +301,9 @@ pub struct Session {
     /// Known only from its log (see discover.rs) until its first hook arrives.
     #[serde(skip)]
     pub from_log: bool,
+    /// Set when Multica runs the session (see multica_task): it names the session and labels where it runs.
+    #[serde(skip)]
+    pub multica: Option<Multica>,
 }
 
 #[derive(Clone, Debug)]
@@ -284,6 +331,8 @@ pub struct Origin<'a> {
     pub tty: Option<&'a str>,
     pub chat: Option<&'a str>,
     pub t3_thread: Option<&'a str>,
+    /// The name of the Multica agent that runs the session (MULTICA_AGENT_NAME).
+    pub multica_agent: Option<&'a str>,
 }
 
 #[derive(Default)]
@@ -296,6 +345,8 @@ pub struct Store {
     ended: HashSet<String>,
     /// Thread ids confirmed as Codex by its adapter or log discovery.
     codex_ids: HashSet<String>,
+    /// Sessions sent home because you settled their T3 Code thread → when you did (see drop_settled).
+    settled: HashMap<String, u64>,
     /// (session id, agent id) → when that subagent reported SubagentStop.
     stopped_subs: HashMap<(String, String), u64>,
     /// "Show code" turned off in Customize: edited lines are never kept or sent, only file names.
@@ -326,17 +377,21 @@ impl Store {
         Some(raw.into())
     }
 
+    /// No pruning here: the server's rescan prunes and tells every open page who left. Dropped here, they'd stay on the others.
     pub fn snapshot(&mut self) -> Value {
-        self.prune();
         // recentMax and now let a page tell how far back `recent` reaches, on its own clock.
         json!({ "sessions": self.sessions, "recent": self.recent, "recentMax": RECENT_MAX, "now": now_ms() })
     }
 
-    pub fn prune(&mut self) {
+    /// Returns the ids of the sessions it dropped, for the server to tell the pages.
+    pub fn prune(&mut self) -> Vec<String> {
         let now = now_ms();
         // Found in a log and never heard from: gone once the log goes quiet (it may have been a closed chat).
-        self.sessions.retain(|s| now.saturating_sub(s.last_event_at) <= if s.from_log { FOUND_WINDOW_MS } else { STALE_MS });
+        let quiet = |s: &Session| now.saturating_sub(s.last_event_at) > if s.from_log { FOUND_WINDOW_MS } else { STALE_MS };
+        let gone: Vec<String> = self.sessions.iter().filter(|s| quiet(s)).map(|s| s.id.clone()).collect();
+        self.sessions.retain(|s| !quiet(s));
         self.stopped_subs.retain(|_, at| now.saturating_sub(*at) <= LATE_HOOK_MS);
+        gone
     }
 
     /// Sessions and subagents currently waiting on the user.
@@ -386,6 +441,22 @@ impl Store {
         gone
     }
 
+    /// The T3 Code threads of the sessions in the office, for t3::threads_gone.
+    pub fn t3_threads(&self) -> Vec<String> {
+        self.sessions.iter().filter_map(|s| s.t3_thread.clone()).collect()
+    }
+
+    /// Sessions whose T3 Code thread you settled, archived or deleted (t3::threads_gone: thread → when) leave now: T3 Code
+    /// sends no SessionEnd. Only when that came after the session's last news, so an agent that works on in a thread you
+    /// put away earlier stays. Its log can't bring it back until it writes again; its next hook can. Returns their ids.
+    pub fn drop_settled(&mut self, gone_at: &HashMap<String, u64>) -> Vec<String> {
+        let at = |s: &Session| s.t3_thread.as_ref().and_then(|t| gone_at.get(t)).copied().filter(|at| *at > s.last_event_at);
+        let gone: Vec<(String, u64)> = self.sessions.iter().filter_map(|s| at(s).map(|at| (s.id.clone(), at))).collect();
+        self.sessions.retain(|s| at(s).is_none());
+        self.settled.extend(gone.iter().cloned());
+        gone.into_iter().map(|(id, _)| id).collect()
+    }
+
     /// A chat found in its log (discover.rs): add it, or refresh it while no hook has reported on it.
     /// Subagents a found chat's logs show at work (discover::running_subs) that no hook told us about walk in, and
     /// leave once the logs say they finished. Returns the events to pass on.
@@ -410,7 +481,7 @@ impl Store {
     pub fn adopt(&mut self, f: Found) -> Option<Value> {
         if f.agent == "claude-code" && self.codex_ids.contains(&f.id) { return None; }
         let replaces = if !is_helper_dir(&f.cwd) { self.claim_codex(&f.agent, &f.id) } else { None };
-        if self.ended.contains(&f.id) {
+        if self.ended.contains(&f.id) || self.settled.get(&f.id).is_some_and(|at| f.at <= *at) {
             return None;
         }
         let (idx, new) = match self.sessions.iter().position(|s| s.id == f.id) {
@@ -438,7 +509,7 @@ impl Store {
                     id: f.id, agent: f.agent, cwd: f.cwd, home, project, entrypoint: entrypoint_label(f.entrypoint.as_deref()), started_at: f.at, last_event_at: f.at,
                     status: f.status, activity: f.activity, permission_mode: "default".into(), subagents: vec![], tool: None,
                     app: None, term: None, tty: None, chat: None, t3_thread: None, delegated_by: f.delegated_by.clone(), title: f.title.clone(), merged: false, messages: f.messages, context: None,
-                    transcript_title: f.title, first_prompt: None, transcript_checked_at: 0, pending_tasks: vec![], from_log: true,
+                    transcript_title: f.title, first_prompt: None, transcript_checked_at: 0, pending_tasks: vec![], from_log: true, multica: None,
                 });
                 (self.sessions.len() - 1, true)
             }
@@ -502,15 +573,16 @@ impl Store {
                 if is_helper_dir(&cwd) {
                     return None;
                 }
-                let home = checkout_of(&cwd);
-                let project = project_name(&home);
+                let task = multica_task(&cwd);
+                let home = task.as_ref().map_or_else(|| checkout_of(&cwd), |t| t.home.clone());
+                let project = task.as_ref().map_or_else(|| project_name(&home), |t| t.workspace.clone());
                 self.sessions.push(Session {
                     id: sid.into(), agent: agent.into(), cwd, home, project, entrypoint: entrypoint_label(entrypoint), started_at: now, last_event_at: now,
                     status: "idle".into(), activity: "Session started".into(),
                     permission_mode: if pm.is_empty() { "default".into() } else { pm.into() }, subagents: vec![], tool: None,
                     app: None, term: None, tty: None, chat: None, t3_thread: None, delegated_by: None,
                     title: None, merged: false, messages: vec![], context: None, transcript_title: None, first_prompt: None, transcript_checked_at: 0, pending_tasks: vec![],
-                    from_log: false,
+                    from_log: false, multica: task.map(|t| Multica { agent: None, issue: t.issue }),
                 });
                 self.sessions.len() - 1
             }
@@ -523,11 +595,16 @@ impl Store {
             let s = &mut self.sessions[idx];
             s.last_event_at = now;
             s.from_log = false;
+            self.settled.remove(&s.id);
             if !pm.is_empty() {
                 s.permission_mode = pm.into();
             }
+            let multica_agent = clip(origin.multica_agent.unwrap_or(""), 40);
+            if !multica_agent.is_empty() { s.multica.get_or_insert_with(Multica::default).agent = Some(multica_agent); }
             let label = entrypoint_label(entrypoint);
-            if label != "unknown" {
+            if s.multica.is_some() {
+                s.entrypoint = "multica".into();
+            } else if label != "unknown" {
                 s.entrypoint = label;
             }
             if let Some(a) = origin.app.filter(|a| !a.is_empty()) { s.app = Some(a.into()); }
@@ -557,7 +634,10 @@ impl Store {
                     if t.context.is_some() { s.context = t.context; }
                 }
             }
-            s.title = s.transcript_title.clone().or_else(|| s.first_prompt.clone());
+            s.title = match &s.multica {
+                Some(m) => multica_title(m).or_else(|| s.transcript_title.clone()).or_else(|| Some("Multica task".into())),
+                None => s.transcript_title.clone().or_else(|| s.first_prompt.clone()),
+            };
             chat_changed = s.messages != before;
             // Internal helper agents (e.g. the desktop app's prompt suggestions) only report SubagentStop. They never did visible work, so skip them.
             if kind == "SubagentStop" && !agent_id.is_empty() && !s.subagents.iter().any(|a| a.id == agent_id) {
@@ -610,6 +690,13 @@ impl Store {
                 e.insert("source".into(), source.into());
                 s.status = "idle".into();
                 s.activity = if source == "resume" { "Session resumed".into() } else { "Session started".into() };
+            }
+            // Multica's prompt is its own long system prompt, not words a person typed: show that a task began instead.
+            "UserPromptSubmit" if s.multica.is_some() => {
+                s.merged = false;
+                s.status = "thinking".into();
+                s.activity = "New task".into();
+                e.insert("message".into(), "New task".into());
             }
             "UserPromptSubmit" => {
                 let prompt = clip(str_of(p, "prompt"), 160);
@@ -938,6 +1025,50 @@ mod tests {
     }
 
     #[test]
+    fn reads_the_workspace_and_the_issue_from_a_multica_task_folder_and_nothing_from_other_folders() {
+        let ws = "/Users/me/multica_workspaces_desktop-api.multica.ai/cheiron-loc-f6128da23f02";
+        let task = |home: &str, workspace: &str, issue: Option<&str>| Some(MulticaTask { home: home.into(), workspace: workspace.into(), issue: issue.map(String::from) });
+        assert_eq!(multica_task(&format!("{ws}/che-200-67e3209151d1/workdir")), task(ws, "cheiron-loc", Some("CHE-200")));
+        assert_eq!(multica_task(&format!("{ws}/task-08bf8150ee8e/workdir/")), task(ws, "cheiron-loc", None));
+        assert_eq!(multica_task(r"C:\Users\me\multica_workspaces\shop-0123456789ab\web-7-aaaaaaaaaaaa\workdir"),
+                   task(r"C:\Users\me\multica_workspaces\shop-0123456789ab", "shop", Some("WEB-7")));
+        for cwd in [format!("{ws}/che-200-67e3209151d1"), format!("{ws}/che-200-67e3209151d1/workdir/src"), format!("{ws}/che-200-67E3209151D1/workdir"),
+                    "/Users/me/code/shop-0123456789ab/che-1-0123456789ab/workdir".into(), String::new()] {
+            assert_eq!(multica_task(&cwd), None, "{cwd}");
+        }
+    }
+
+    #[test]
+    fn multica_tasks_share_their_workspace_floor_and_are_named_after_the_agent_and_the_issue_never_the_system_prompt() {
+        let mut st = Store::default();
+        let ws = "/Users/me/multica_workspaces_x/shop-0123456789ab";
+        let prompt = "You are running as a local coding agent for a Multica workspace.";
+        let mut run = |sid: &str, folder: &str, agent: Option<&str>| {
+            let dir = format!("{ws}/{folder}/workdir");
+            st.ingest_from(&json!({ "hook_event_name": "SessionStart", "session_id": sid, "cwd": dir }), Some("sdk-cli"), Some(&dir), "claude-code", Origin { multica_agent: agent, ..Origin::default() });
+            let e = st.ingest_from(&json!({ "hook_event_name": "UserPromptSubmit", "session_id": sid, "cwd": dir, "prompt": prompt }), Some("sdk-cli"), Some(&dir), "claude-code", Origin::default()).unwrap();
+            // Its prompt is Multica's own: the robot only says a task began.
+            assert_eq!((&e["prompt"], &e["message"], &e["session"]["activity"]), (&Value::Null, &json!("New task"), &json!("New task")));
+            let s = &e["session"];
+            (s["home"].clone(), s["project"].clone(), s["title"].clone(), s["entrypoint"].clone(), s["cwd"].clone())
+        };
+        let a = run("m1", "che-200-67e3209151d1", Some("Reviewer"));
+        let b = run("m2", "task-08bf8150ee8e", Some("Builder"));
+        let c = run("m3", "che-7-aaaaaaaaaaaa", Some(""));
+        let d = run("m4", "task-bbbbbbbbbbbb", None);
+        for (s, title) in [(&a, "Reviewer · CHE-200"), (&b, "Builder"), (&c, "CHE-7"), (&d, "Multica task")] {
+            assert_eq!((s.0.as_str(), s.1.as_str(), s.2.as_str(), s.3.as_str()), (Some(ws), Some("shop"), Some(title), Some("multica")));
+        }
+        assert_eq!(a.4, format!("{ws}/che-200-67e3209151d1/workdir"), "keeps its own folder");
+        // A Multica agent somewhere else still gets its name and label; its folder stays its floor.
+        let e = st.ingest_from(&base(json!({ "session_id": "m5", "hook_event_name": "SessionStart" })), Some("sdk-cli"), None, "claude-code", Origin { multica_agent: Some("  Reviewer\t2 "), ..Origin::default() }).unwrap();
+        assert_eq!((&e["session"]["project"], &e["session"]["title"], &e["session"]["entrypoint"]), (&json!("shop"), &json!("Reviewer 2"), &json!("multica")));
+        // Everyone else is unchanged.
+        let e = st.ingest_from(&base(json!({ "session_id": "m6", "hook_event_name": "UserPromptSubmit", "prompt": "Fix the cart" })), Some("sdk-cli"), None, "claude-code", Origin::default()).unwrap();
+        assert_eq!((&e["session"]["project"], &e["session"]["title"], &e["session"]["entrypoint"], &e["session"]["activity"]), (&json!("shop"), &json!("Fix the cart"), &json!("sdk"), &json!("Fix the cart")));
+    }
+
+    #[test]
     fn keeps_a_valid_t3_code_thread_and_ignores_a_bad_one() {
         let mut st = Store::default();
         let thread = "fceae35e-a7d0-4d26-b667-aa2413567acf";
@@ -946,6 +1077,32 @@ mod tests {
         st.ingest_from(&base(json!({ "hook_event_name": "Stop" })), Some("t3-code"), None, "claude-code", Origin { t3_thread: Some("../x?y"), ..Origin::default() });
         assert_eq!(st.sessions[0].t3_thread.as_deref(), Some(thread));
         assert_eq!(serde_json::to_value(&st.sessions[0]).unwrap()["t3Thread"], thread);
+    }
+
+    #[test]
+    fn a_settled_t3_code_thread_sends_its_agent_home_and_its_log_cant_bring_it_back_until_it_writes_again() {
+        fn untitled(_: &str) -> Option<Transcript> { None }
+        let mut st = Store { read: Some(untitled), ..Store::default() };
+        let hook = |st: &mut Store, sid: &str, thread: Option<&str>, kind: &str| {
+            st.ingest_from(&base(json!({ "session_id": sid, "hook_event_name": kind })), Some("t3-code"), None, "claude-code", Origin { t3_thread: thread, ..Origin::default() });
+        };
+        hook(&mut st, "s1", Some("aaaaaaaa-0000-4000-8000-000000000001"), "Stop");
+        hook(&mut st, "s2", Some("thread:delegated-task:x"), "Stop");
+        hook(&mut st, "s3", Some("aaaaaaaa-0000-4000-8000-000000000003"), "Stop");
+        hook(&mut st, "s4", None, "Stop");
+        let last = st.sessions[0].last_event_at;
+        let gone: HashMap<String, u64> = [("aaaaaaaa-0000-4000-8000-000000000001", last + 1000), ("thread:delegated-task:x", last + 1000),
+            ("aaaaaaaa-0000-4000-8000-000000000003", last - 1000)]   // settled before its last news: it works on
+            .into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+        assert_eq!(st.t3_threads().len(), 3);
+        assert_eq!(st.drop_settled(&gone), ["s1", "s2"]);
+        assert_eq!(st.sessions.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["s3", "s4"]);
+        assert!(st.drop_settled(&gone).is_empty());
+        let log = |at: u64| Found { at, entrypoint: Some("t3-code".into()), ..found("s1", "done") };
+        assert!(st.adopt(log(last + 500)).is_none());                       // the log it left behind
+        assert_eq!(st.adopt(log(last + 2000)).unwrap()["type"], "SessionFound");   // it wrote again after you settled
+        hook(&mut st, "s2", Some("thread:delegated-task:x"), "UserPromptSubmit");   // unsettled and picked up again
+        assert!(st.sessions.iter().any(|s| s.id == "s2"));
     }
 
     #[test]
@@ -1038,6 +1195,18 @@ mod tests {
         st.adopt(old);
         st.prune();
         assert!(st.sessions.is_empty());
+    }
+
+    #[test]
+    fn a_quiet_session_leaves_only_through_prune_which_names_it_never_quietly_in_a_snapshot() {
+        let mut st = Store::default();
+        st.ingest(&base(json!({ "hook_event_name": "UserPromptSubmit", "prompt": "Fix the queue" })), None, None);
+        st.ingest(&base(json!({ "hook_event_name": "UserPromptSubmit", "prompt": "Still going", "session_id": "s2" })), None, None);
+        st.sessions[0].last_event_at = now_ms() - STALE_MS - 1;
+        let ids = |st: &mut Store| st.snapshot()["sessions"].as_array().unwrap().iter().map(|s| s["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(ids(&mut st), ["s1", "s2"]);   // a page that connects now must not be the only one told
+        assert_eq!(st.prune(), ["s1"]);
+        assert_eq!(ids(&mut st), ["s2"]);
     }
 
     #[test]

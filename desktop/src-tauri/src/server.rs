@@ -11,6 +11,7 @@ use crate::ollama;
 use crate::packs;
 use crate::setup;
 use crate::store::{self, Origin, Store};
+use crate::t3;
 use axum::{
     body::Bytes,
     extract::{ws::{Message, WebSocket, WebSocketUpgrade}, Path, Query, Request, State},
@@ -220,10 +221,13 @@ async fn watch_logs(st: AppState) {
 async fn rescan(st: &AppState) {
     {
         // Each chat's folder is looked up here too, before the store's lock: that read can wait on a macOS prompt.
-        let (found, models, archived) = tokio::task::spawn_blocking(|| {
+        // T3 Code threads are looked up for the sessions already here: a chat found in its log has none.
+        let threads = st.store.lock().unwrap().t3_threads();
+        let (found, models, archived, settled) = tokio::task::spawn_blocking(move || {
             let found = discover::scan_home(store::now_ms());
             for f in &found { store::learn_checkout(&f.cwd); }
-            (found, ollama_models(), discover::archived_home())
+            let settled = t3::state_file_home().map(|file| t3::threads_gone(&threads, &file)).unwrap_or_default();
+            (found, ollama_models(), discover::archived_home(), settled)
         }).await.unwrap_or_default();
         let mut store = st.store.lock().unwrap();
         let keep: Vec<String> = models.iter().map(|f| f.id.clone()).collect();
@@ -238,13 +242,14 @@ async fn rescan(st: &AppState) {
         for id in store.drop_archived(&archived) {
             broadcast(st, json!({ "type": "event", "event": { "type": "SessionEnd", "sessionId": id, "at": store::now_ms(), "reason": "Archived in the Claude app" } }));
         }
+        for id in store.drop_settled(&settled) {
+            broadcast(st, json!({ "type": "event", "event": { "type": "SessionEnd", "sessionId": id, "at": store::now_ms(), "reason": "Settled in T3 Code" } }));
+        }
         // Models Ollama has loaded are agents too (ollama.rs); one walks out as soon as Ollama unloads it.
         for id in store.retire("ollama", &keep) {
             broadcast(st, json!({ "type": "event", "event": { "type": "SessionEnd", "sessionId": id, "at": store::now_ms(), "reason": "Ollama unloaded the model" } }));
         }
-        let before: Vec<String> = store.sessions.iter().map(|s| s.id.clone()).collect();
-        store.prune();
-        for id in before.iter().filter(|id| !store.sessions.iter().any(|s| &s.id == *id)) {
+        for id in store.prune() {
             broadcast(st, json!({ "type": "event", "event": { "type": "SessionEnd", "sessionId": id, "at": store::now_ms(), "reason": "No news for a while" } }));
         }
     }
@@ -338,7 +343,10 @@ async fn ingest(st: &Shared, headers: &HeaderMap, query: &HashMap<String, String
     let root = header("x-agent-office-project").or(payload["cwd"].as_str()).unwrap_or("").to_string();
     let _ = tokio::task::spawn_blocking(move || store::learn_checkout(&root)).await;
     let mut store = st.store.lock().unwrap();
-    let origin = Origin { app: header("x-agent-office-app"), term: header("x-agent-office-term"), tty: header("x-agent-office-tty"), chat: header("x-agent-office-chat"), t3_thread: header("x-agent-office-t3-thread") };
+    // curl sends the Multica agent's name as UTF-8, which to_str() refuses; bridge/server.js reads it as UTF-8 too.
+    let multica_agent = headers.get("x-agent-office-multica-agent").map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned());
+    let origin = Origin { app: header("x-agent-office-app"), term: header("x-agent-office-term"), tty: header("x-agent-office-tty"), chat: header("x-agent-office-chat"), t3_thread: header("x-agent-office-t3-thread"),
+                          multica_agent: multica_agent.as_deref() };
     let event = store.ingest_from(&payload, header("x-agent-office-entrypoint"), header("x-agent-office-project"), &agent, origin);
     if let Some(e) = &event {
         (st.on_change)(&store, e);
@@ -849,6 +857,21 @@ mod tests {
             assert!(!body.contains(UI) && !body.contains(HOOK));
             let head = head.to_lowercase();
             assert!(head.contains("x-frame-options: deny") && head.contains("x-content-type-options: nosniff"), "{head}");
+        }).await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_multica_task_is_named_after_its_agent_even_outside_plain_ascii() {
+        let port = serve().await;
+        tokio::task::spawn_blocking(move || {
+            let workdir = "/tmp/multica_workspaces_test/shop-0123456789ab/che-200-67e3209151d1/workdir";
+            let ev = format!(r#"{{"hook_event_name":"SessionStart","session_id":"multica-1","cwd":"{workdir}"}}"#);
+            let headers = [("X-Agent-Office-Token", HOOK), ("Content-Type", "application/json"), ("X-Agent-Office-Entrypoint", "sdk-cli"),
+                           ("X-Agent-Office-Project", workdir), ("X-Agent-Office-Multica-Agent", "Réviseur")];
+            assert_eq!(request(port, "POST", "/hook", &headers, ev.as_bytes()).0, 204);
+            let state: Value = serde_json::from_str(&page(port, "GET", "/api/state", "").1).unwrap();
+            let s = state["sessions"].as_array().unwrap().iter().find(|s| s["id"] == "multica-1").unwrap().clone();
+            assert_eq!((&s["project"], &s["title"], &s["entrypoint"]), (&json!("shop"), &json!("Réviseur · CHE-200"), &json!("multica")));
         }).await.unwrap();
     }
 
