@@ -14,6 +14,11 @@ function mix(a, b, t) {
 }
 const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const isMobile = () => matchMedia('(max-width:760px)').matches;
+// Phones and tablets get hot drawing the whole office at full speed, so they save power (see the frame loop in boot.js).
+// A finger is the main pointer on phones and Android tablets. An iPad says it is a Mac, but a Mac has no touch screen.
+// ?power=save or ?power=full overrides it, for a TV browser or for tests.
+const POWER_SAVE = (q => q ? q === 'save' : matchMedia('(pointer:coarse)').matches || (/Mac/.test(navigator.platform) && navigator.maxTouchPoints > 1))
+  (new URLSearchParams(location.search).get('power'));
 function part(geo, mat, parent, x = 0, y = 0, z = 0, shadow = true) { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.castShadow = shadow; m.receiveShadow = shadow; parent.add(m); return m; }
 function roundedBox(w, h, d, r, bevel = .04) {
   const s = new THREE.Shape(), x = -w / 2, y = -h / 2;
@@ -97,16 +102,17 @@ const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 900);
 const rig = new THREE.Group(); rig.add(camera); scene.add(rig);
 const renderer = new THREE.WebGLRenderer({ antialias: true });
-renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
+renderer.setPixelRatio(Math.min(devicePixelRatio || 1, POWER_SAVE ? 1.5 : 2));   // on a phone, 1.5 still looks sharp and draws about half the pixels of 2
 renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.type = POWER_SAVE ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
+renderer.shadowMap.autoUpdate = !POWER_SAVE;   // power saving draws the shadows again only when something moves
 stage.appendChild(renderer.domElement);
 const canvas = renderer.domElement;
 
 const hemi = new THREE.HemisphereLight(0xffffff, 0x888888, 1); scene.add(hemi);
 const sun = new THREE.DirectionalLight(0xffffff, .7);
 sun.position.set(10, 20, 12); sun.castShadow = true;
-const sm = isMobile() ? 1024 : 2048; sun.shadow.mapSize.set(sm, sm);
+const sm = isMobile() || POWER_SAVE ? 1024 : 2048; sun.shadow.mapSize.set(sm, sm);
 Object.assign(sun.shadow.camera, { left:-19, right:19, top:15, bottom:-15, near:1, far:70 });
 sun.shadow.bias = -0.0006; scene.add(sun);
 
