@@ -166,6 +166,33 @@ test('a pack\'s model, buffer and picture load here and, with the key, through t
   } finally { await Promise.all(devices.map(d => d.close())); t.close(); }
 });
 
+test('Connect a device asks for one code at a time, drops late answers, and stops its countdown when closed', async ({ page, office }) => {
+  const asked = [];
+  await page.route('**/api/pair', async route => {
+    const n = asked.push(Date.now());
+    await new Promise(r => setTimeout(r, 400));
+    await route.fulfill({ json: { code: `CODE-000${n}`, link: `https://office.example.com/#code=CODE000${n}`, address: 'https://office.example.com', expiresIn: n === 1 ? 2 : 300 } });
+  });
+  await open(page, office);
+  await page.locator('[data-tab="custom"]').click();
+  await page.evaluate(() => { newPairCode(); newPairCode(); });                 // a double click
+  await expect(page.locator('#pair-code')).toHaveText('CODE-0001');
+  expect(asked.length).toBe(1);
+  await page.locator('#pair-new').click();                                       // a new code, then close before it comes
+  await page.locator('#pair-done').click();
+  await page.waitForTimeout(800);
+  await expect(page.locator('#pair')).toBeHidden();                              // the late answer doesn't open it again
+  expect(asked.length).toBe(2);
+  const left = await page.locator('#pair-timer').textContent();
+  await page.waitForTimeout(2500);                                               // the first code's 2 s have run out
+  expect(await page.locator('#pair-timer').textContent()).toBe(left);           // no countdown runs behind the closed dialog
+  await page.locator('#pair-open').click();
+  await expect(page.locator('#pair-code')).toHaveText('CODE-0003');
+  await expect(page.locator('#pair-timer')).toHaveText(/^Works once in the next 4:5\d$/);
+  await page.waitForTimeout(1500);
+  await expect(page.locator('#pair-timer')).toHaveText(/^Works once in the next 4:5\d$/);   // still counting down
+});
+
 test('Connect a device is only on the computer that runs the office, live', async ({ page, office }) => {
   await open(page, office);
   await page.locator('[data-tab="custom"]').click();

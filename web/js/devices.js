@@ -5,7 +5,10 @@
 // for that code instead of saying to open the office from the menu (connection.js).
 const LOCAL_PAGE = !STATIC_WEB && location.protocol === 'http:';
 const pairEl = $('#pair');
-let pairTimer = 0;
+// pairTimer: the countdown on screen. pairAsk counts requests for a code: an answer to an older one, or one that
+// comes after the dialog closed, is dropped. pairBusy: one request at a time, so a double click makes one code.
+let pairTimer = 0, pairAsk = 0, pairBusy = false;
+const stopPairTimer = () => { clearInterval(pairTimer); pairTimer = 0; };
 $('#devices-title').hidden = $('#devices').hidden = !LOCAL_PAGE;
 
 // The link as a QR code, so a phone's camera opens it. Whole pixels per module and the standard quiet zone of 4
@@ -27,29 +30,35 @@ function pairView(view) {
   (view === 'ask' ? $('#pair-address') : $('#pair-done')).focus();
 }
 async function newPairCode() {
-  clearInterval(pairTimer);
-  let r = null; try { r = await officeAuth.fetch('/api/pair', { method: 'POST' }); } catch (_) {}
+  if (pairBusy) return;
+  const ask = ++pairAsk; pairBusy = true; stopPairTimer();
+  let r = null, made = null;
+  try { r = await officeAuth.fetch('/api/pair', { method: 'POST' }); if (r.ok) made = await r.json(); } catch (_) {}
+  pairBusy = false;
+  if (ask !== pairAsk) return;
   if (r && r.status === 409) { pairView('ask'); return; }
-  if (!r || !r.ok) { pairEl.close(); toast('Couldn’t make a code. Check that the office server is running, then try again.'); return; }
-  const { code, link, address, expiresIn } = await r.json(), ends = Date.now() + expiresIn * 1000;
+  if (!made) { pairEl.close(); toast('Couldn’t make a code. Check that the office server is running, then try again.'); return; }
+  const { code, link, address, expiresIn } = made, ends = Date.now() + expiresIn * 1000;
   $('#pair-code').textContent = code; $('#pair-link').textContent = link; $('#pair-copy').textContent = 'Copy link';
   $('#pair-host').textContent = address.replace(/^https:\/\//, ''); $('#pair-address').value = address;
   drawPairQr(link);
+  // Each countdown stops only its own timer, so one that runs out can't stop the countdown of a newer code.
+  let timer = 0;
   const tick = () => {
     const left = Math.max(0, Math.ceil((ends - Date.now()) / 1000));
     $('#pair-code').classList.toggle('gone', !left);
     $('#pair-scan').hidden = !left;                // a camera would open a link that no longer works
     $('#pair-timer').textContent = left ? `Works once in the next ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : 'This code has run out. Make a new one.';
-    if (!left) clearInterval(pairTimer);
+    if (!left) { clearInterval(timer); if (pairTimer === timer) pairTimer = 0; }
   };
-  tick(); pairTimer = setInterval(tick, 1000);
+  tick(); pairTimer = timer = setInterval(tick, 1000);
   pairView('show');
 }
 $('#pair-open').onclick = newPairCode;
 $('#pair-new').onclick = newPairCode;
-$('#pair-change').onclick = () => { clearInterval(pairTimer); pairView('ask'); $('#pair-address').select(); };
+$('#pair-change').onclick = () => { pairAsk++; stopPairTimer(); pairView('ask'); $('#pair-address').select(); };
 $('#pair-cancel').onclick = $('#pair-done').onclick = () => pairEl.close();
-pairEl.addEventListener('close', () => clearInterval(pairTimer));
+pairEl.addEventListener('close', () => { pairAsk++; stopPairTimer(); });
 $('#pair-ask').onsubmit = async e => {
   e.preventDefault();
   let r = null; try { r = await officeAuth.fetch('/api/public-url', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: $('#pair-address').value }) }); } catch (_) {}
