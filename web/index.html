@@ -136,6 +136,19 @@
         <label><input type="checkbox" id="opt-sound" checked> Chime when an agent finishes or needs you</label>
         <label><input type="checkbox" id="opt-hear" checked> Hear the selected agent at work</label>
       </div>
+      <div class="try-sounds" role="group" aria-labelledby="try-sounds-title">
+        <span id="try-sounds-title">Try the sounds</span>
+        <button type="button" class="btn sm" data-try="typing">Typing</button>
+        <button type="button" class="btn sm" data-try="walking">Walking</button>
+        <button type="button" class="btn sm" data-try="rug">On a rug</button>
+        <button type="button" class="btn sm" data-try="running">Running</button>
+        <button type="button" class="btn sm" data-try="page">Page turn</button>
+        <button type="button" class="btn sm" data-try="cup">Cup</button>
+        <button type="button" class="btn sm" data-try="basketball">Basketball</button>
+        <button type="button" class="btn sm" data-try="arcade">Arcade</button>
+        <button type="button" class="btn sm" data-try="chime">Chime</button>
+      </div>
+      <p class="note" id="try-muted" hidden>Sounds are muted. Use the speaker button at the top to hear them again.</p>
       <p class="note">Every agent hums its own little tune when it's done, so you can tell who finished without looking. When one needs you, it knocks. Pick an agent to hear it at work: keys as it types, steps as it walks.</p>
       <h3>Privacy</h3>
       <div class="toggles">

@@ -27,6 +27,9 @@ const cycleAt = (t0, t1, period, u) => {
   for (let k = Math.floor(t0 / period - u); (k + u) * period <= t1; k++) if ((k + u) * period > t0) out.push((k + u) * period);
   return out;
 };
+// One shot of the hoop machine, as shares of its cycle (updateHoops), which the arms follow: the ball leaves the hands
+// at .38, reaches the hoop at .68 (in, or off the rim or the board), and drops onto the chute at .8.
+const shotCues = result => [[.38, 'ballRelease', {}], [.68, 'hoopShot', { result }], ...(result === 'swish' ? [[.72, 'scoreBleep', {}]] : []), [.8, 'chuteBounce', {}]];
 // What each pose sounds like. A voice gets the stretch (t0, t1] of the agent's animation clock (a.animT) that this frame
 // moved through, and a memory m that lasts as long as the pose, and returns the sounds due in that stretch as
 // [time on that clock, cue in FOLEY, options]. Poses with no voice are quiet: thinking, waiting, idling, dancing.
@@ -53,14 +56,12 @@ const HEARD = {
   },
   pace: (a, t0, t1) => swingEnds(t0, t1, STRIDE.walk)              // softer as it slows to turn
     .map(([t, foot]) => [t, 'footstep', { foot, pace: 'walk', surface: groundUnder(a), gain: Math.abs(Math.cos(t * PACE_RATE)) }]).filter(c => c[2].gain > .25),
-  // The hoop machine runs its own shot cycle (updateHoops), and the arms follow it: the ball leaves the hands at .38,
-  // reaches the hoop at .68 (in, or off the rim or the board), and drops onto the chute at .8.
   shoot(a, t0, t1) {
     const h = hoops.find(h => h.player === a);
     if (!h) return [];
-    const off = h.t - t1, at = (u, cue, opts = {}) => cycleAt(t0 + off, t1 + off, HOOP_PERIOD, u).map(t => [t - off, cue, opts]);
-    return [...at(.38, 'ballRelease'), ...at(.68, 'hoopShot', { result: h.make ? 'swish' : h.side > 0 ? 'rim' : 'board' }),
-      ...(h.make ? at(.72, 'scoreBleep') : []), ...at(.8, 'chuteBounce')];
+    const off = h.t - t1;
+    return shotCues(h.make ? 'swish' : h.side > 0 ? 'rim' : 'board')
+      .flatMap(([u, cue, opts]) => cycleAt(t0 + off, t1 + off, HOOP_PERIOD, u).map(t => [t - off, cue, opts]));
   },
   // A button each time the hand comes down on it. The machine's tune plays under it (hearTune).
   arcade: (a, t0, t1) => swingEnds(t0, t1, ARCADE_TAP, 2 * ARCADE_TAP).map(([t]) => [t, 'arcadeButton', {}]),
@@ -126,8 +127,12 @@ function fadeTune(s, now) {
   holdParam(v.gain, now); v.gain.linearRampToValueAtTime(0, now + HEAR_TUNE_FADE);
   setTimeout(() => v.disconnect(), (HEAR_TUNE_FADE + .2) * 1000);
 }
-function listenTo(a) {
+function hearOut() {
   if (!hearMaster) { hearMaster = actx.createGain(); hearMaster.connect(soundOut); }
+  return hearMaster;
+}
+function listenTo(a) {
+  hearOut();
   const now = actx.currentTime, gain = actx.createGain(), lp = actx.createBiquadFilter(), near = actx.createGain(), pan = actx.createStereoPanner ? actx.createStereoPanner() : null;
   lp.type = 'lowpass'; lp.Q.value = .5;
   gain.gain.setValueAtTime(HEAR_STATES.background.gain, now); lp.frequency.setValueAtTime(HEAR_STATES.background.hz, now);   // it comes into focus from across the room
@@ -180,3 +185,33 @@ document.addEventListener('visibilitychange', () => {
 });
 $('#opt-hear').checked = hearOn();
 $('#opt-hear').onchange = e => { uiPrefs.hear = e.target.checked; saveUi(); if (e.target.checked) audio(); };
+
+// Customize → Sounds plays a few seconds of each sound on its own, as loud as an agent you've selected near the camera.
+// The same voices and rhythms make them as in the office, and they go out through the speaker button like the rest.
+// Each gives [seconds from now, cue, options]; a 'chime' cue is a chime's notes.
+const strides = (pace, surface, until) => swingEnds(0, until, STRIDE[pace]).map(([t, foot]) => [t, 'footstep', { foot, pace, surface }]);
+const SOUND_TRIALS = {
+  typing: () => FOLEY.typingSchedule(hearRand, 2.5).map(s => [s.dt, 'keyStroke', { kind: s.kind }]),
+  walking: () => strides('walk', 'wood', 2.5),
+  rug: () => strides('walk', 'carpet', 2.5),
+  running: () => [...strides('run', 'wood', 1.8), [1.9, 'skid', {}]],
+  page: () => [[.1, 'pageTurn', {}], [1.5, 'pageTurn', {}]],
+  cup: () => [[.1, 'cupSetDown', {}]],
+  basketball: () => ['swish', 'rim'].flatMap((result, i) => shotCues(result).map(([u, cue, o]) => [(i + u - .3) * HOOP_PERIOD, cue, o])),
+  arcade: () => [...swingEnds(0, 2.5, ARCADE_TAP, 2 * ARCADE_TAP).map(([t]) => [t, 'arcadeButton', {}]),
+    ...Array.from({ length: Math.ceil(2.5 / FOLEY.TUNE_STEP) }, (_, step) => [step * FOLEY.TUNE_STEP, 'chiptune', { step }]), [1.4, 'coinBlip', {}]],
+  chime: () => [[0, 'chime', { kind: 'needs' }], [1.4, 'chime', { kind: 'done' }]],
+};
+let soundTrial = null;                                             // the bus of the sound being tried; the next one fades it out
+function trySound(name) {
+  if (!audio()) return;
+  const now = actx.currentTime, at = now + HEAR_LEAD, chimes = name === 'chime', old = soundTrial;
+  if (old) { holdParam(old.gain, now); old.gain.linearRampToValueAtTime(0, now + .2); setTimeout(() => old.disconnect(), 400); }
+  const bus = soundTrial = actx.createGain();
+  bus.gain.value = chimes ? 1 : HEAR_GAIN; bus.connect(chimes ? soundOut : hearOut());
+  for (const [t, cue, o] of SOUND_TRIALS[name]()) {
+    if (cue === 'chime') chimeNotes(o.kind, CHIME_HZ, at + t, bus);
+    else FOLEY[cue](actx, bus, at + t, { gain: 1, rng: hearRand, ...o });
+  }
+}
+document.querySelectorAll('[data-try]').forEach(b => { b.onclick = () => trySound(b.dataset.try); });
