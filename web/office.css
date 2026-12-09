@@ -236,6 +236,8 @@ details.cust-agent[open] summary::after{transform:rotate(180deg)}
 .toggles label{display:flex;align-items:center;gap:10px;min-height:36px;padding:0 8px;border-radius:var(--r-md);cursor:pointer}
 .toggles label:hover{background:var(--panel-2)}
 .toggles input{accent-color:var(--accent);width:16px;height:16px;margin:0;flex:none}
+.try-sounds{display:flex;flex-wrap:wrap;gap:var(--sp-1);margin:var(--sp-2) var(--sp-2) 0}
+.try-sounds span{flex-basis:100%;font:500 var(--fs-body)/16px var(--font-b);color:var(--muted)}
 .cust .seg{margin:0 8px}
 .cust-row{display:flex;padding:0 8px}
 .note{margin:8px 8px 0;font:400 var(--fs-body)/16px var(--font-b);color:var(--muted)}
