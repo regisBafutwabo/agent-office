@@ -135,3 +135,26 @@ test('a worker sits on each seat as high as an agent, raises a swivel chair to l
   expect(r.pack.sitting, 'in a model pack\'s chair, a worker rolls it back').toBeLessThan(-.05);
   expect(r.pack.roll, 'and the chair goes back with the worker').toBeGreaterThan(.05);
 });
+
+test('a raised chair stays up while another worker sits in it, and goes down when the office is left to run', async ({ page, office }) => {
+  const cwd = '/tmp/e2e-chair-swap';
+  await office.hook({ hook_event_name: 'SessionStart', session_id: 'cs', cwd });
+  await open(page, office);
+  await expect.poll(() => page.evaluate(() => agents.some(x => x.kind === 'main' && x.live))).toBe(true);
+  const r = await page.evaluate(() => {
+    window.agentOffice.held = true;
+    const main = agents.find(x => x.kind === 'main'), S = main.floor.SPOTS;
+    const [w1, w2] = ['c1', 'c2'].map(id => liveSub(main, id, 'general-purpose', true));
+    const sp = S.desk.find(s => s.chair && !s.by && s !== main.home), C = sp.chair;
+    const seat = (a, s, pose) => { a.path = []; a.arrive = null; a.dest = null; a.spot = s; a.g.position.set(s.x, 0, s.z); a.pose = pose; };
+    const run = secs => { for (let i = 0; i < secs / .05; i++) step(.05); };   // whole frames, as the office runs them
+    seat(w1, sp, 'type'); run(3); const raised = C.userData.up;
+    // The first worker gets up and a second one sits down: the first must not lower the chair under the second.
+    seat(w1, S.meeting[1], 'idle'); seat(w2, sp, 'type'); run(3); const shared = C.userData.up;
+    seat(w2, S.meeting[2], 'idle'); run(3); const lowered = C.userData.up;
+    return { raised, shared, lowered };
+  });
+  expect(r.raised, 'a worker raises the chair').toBeGreaterThan(.15);
+  expect(r.shared, 'the chair stays up for the next worker').toBeCloseTo(r.raised, 3);
+  expect(r.lowered, 'the chair goes down once nobody sits in it').toBe(0);
+});

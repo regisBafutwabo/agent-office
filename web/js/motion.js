@@ -234,6 +234,17 @@ function removeAgent(a) {
 }
 
 /* ---------- per-frame agent update ---------- */
+// Who sits in each chair (not walking, its spot has the chair). Each agent asks this for every chair it raised, so
+// during a frame it is worked out once, on the first ask (step() turns inFrame on); outside a frame, such as a test
+// that moves one agent by hand, it is worked out again on each ask.
+let inFrame = false, chairSitterMap = null;
+function sittersOf(c) {
+  if (!inFrame || !chairSitterMap) {
+    chairSitterMap = new Map();
+    for (const o of agents) if (!o.path.length && o.spot && o.spot.chair) { const l = chairSitterMap.get(o.spot.chair); if (l) l.push(o); else chairSitterMap.set(o.spot.chair, [o]); }
+  }
+  return chairSitterMap.get(c) || [];
+}
 const lerpAngle = (a, b, t) => { let d = ((b - a + Math.PI) % (Math.PI * 2)) - Math.PI; if (d < -Math.PI) d += Math.PI * 2; return a + d * t; };
 const ELBOW_REST = -.15;                                           // arms hang with a slight bend
 const PACE_RATE = .9, PACE_HALF = .5, PACE_BACK = -.75;            // pacing: how fast, how far to each side, how far behind the seat
@@ -385,7 +396,7 @@ function updateAgent(a, dt, sdt) {
   }
   // Once it gets up, a chair it raised goes back down, unless someone else sits in it by then.
   for (const c of a.raised || []) if (c !== chair) {
-    const left = a.floor === curFloor && !agents.some(o => o !== a && !o.path.length && o.spot && o.spot.chair === c);
+    const left = a.floor === curFloor && !sittersOf(c).some(o => o !== a);
     if (left) c.userData.setUp(c.userData.up > 1e-3 ? c.userData.up * (1 - sk) : 0);
     if (!left || !c.userData.up) a.raised.delete(c);
   }
