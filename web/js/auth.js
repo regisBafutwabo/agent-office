@@ -1,7 +1,8 @@
 // True when built as a static web demo (e.g. GitHub Pages) with no local bridge or desktop server behind it.
 const STATIC_WEB = !!document.querySelector('meta[name="agent-office-static"]');
-// The office's key. It arrives once in the address, #k=… (the app's window, or the link the bridge prints) or a
-// one-time #code=… (the app's "Open in browser"), is kept in this browser only, and leaves the address at once.
+// The office's key. It arrives once in the address, #k=… (the app's window) or a one-time #code=… (the app's "Open
+// in browser", the link the bridge prints, or a link from Connect a device), is kept in this browser only, and
+// leaves the address at once. A phone, tablet or TV can also type its pairing code (devices.js), which redeem() trades.
 const officeAuth = (() => {
   const KEY = 'agent-office:key', hash = new URLSearchParams(location.hash.slice(1)), given = hash.get('k'), code = hash.get('code');
   let key = ''; try { key = localStorage.getItem(KEY) || ''; } catch (_) {}
@@ -10,10 +11,13 @@ const officeAuth = (() => {
   // A link pasted into an office tab that is already open changes only the fragment; start over to use it.
   addEventListener('hashchange', () => { if (/(^|&)(k|code)=/.test(location.hash.slice(1))) location.reload(); });
   if (given) keep(given);
-  const ready = !code || STATIC_WEB ? Promise.resolve() : fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code }) })
-    .then(r => r.ok ? r.json() : null).then(d => { if (d && typeof d.token === 'string') keep(d.token); }).catch(() => {});
+  // 'ok', 'wait' when wrong codes paused pairing for a minute (429), or 'wrong'.
+  const redeem = c => fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: c }) })
+    .then(r => r.status === 429 ? 'wait' : r.ok ? r.json().then(d => { if (d && typeof d.token === 'string') { keep(d.token); return 'ok'; } return 'wrong'; }) : 'wrong')
+    .catch(() => 'wrong');
+  const ready = !code || STATIC_WEB ? Promise.resolve() : redeem(code);
   return {
-    ready,
+    ready, redeem,
     fetch: (url, o = {}) => ready.then(() => fetch(url, { ...o, headers: key ? { ...o.headers, Authorization: 'Bearer ' + key } : o.headers })),
     protocols: () => key ? ['agent-office', 'agent-office.token.' + key] : ['agent-office'],
   };
