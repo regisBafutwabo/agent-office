@@ -96,6 +96,28 @@ test('a public address this computer already answers to is ignored, so a visitor
   }
 });
 
+test('the public-url file is read only when it is a plain file, and saved over a link without writing through it', { skip: process.platform === 'win32' }, () => {
+  const dir = tmp(), file = path.join(dir, 'public-url'), elsewhere = path.join(dir, 'elsewhere'), was = process.env.AGENT_OFFICE_PUBLIC_URL;
+  try {
+    delete process.env.AGENT_OFFICE_PUBLIC_URL;
+    fs.writeFileSync(elsewhere, 'https://planted.example.com\n');
+    fs.symlinkSync(elsewhere, file);
+    assert.equal(publicUrl(dir), null, 'a link is not followed');
+    fs.rmSync(file); fs.mkdirSync(file);
+    assert.equal(publicUrl(dir), null, 'nor is a folder read');
+    fs.rmSync(file, { recursive: true }); fs.symlinkSync(elsewhere, file);
+    assert.deepEqual(savePublicUrl('https://office.example.com', dir), parsePublicUrl('https://office.example.com'));
+    assert.equal(fs.readFileSync(elsewhere, 'utf8'), 'https://planted.example.com\n', 'the file the link named is untouched');
+    assert.ok(fs.lstatSync(file).isFile(), 'the link was replaced by a plain file');
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+    assert.deepEqual(fs.readdirSync(dir).sort(), ['elsewhere', 'public-url'], 'no file is left behind');
+    assert.deepEqual(publicUrl(dir), parsePublicUrl('https://office.example.com'));
+  } finally {
+    if (was === undefined) delete process.env.AGENT_OFFICE_PUBLIC_URL; else process.env.AGENT_OFFICE_PUBLIC_URL = was;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('through the tunnel, Host must be the public address and Origin, if sent, that same https origin', () => {
   const url = parsePublicUrl('https://office.example.com');
   for (const [host, origin] of [['office.example.com', undefined], ['Office.Example.com', 'https://office.example.com'], ['office.example.com', 'HTTPS://OFFICE.EXAMPLE.COM']])

@@ -198,36 +198,58 @@ pub fn parse_public_url(text: &str) -> Option<PublicUrl> {
 /// `local(host)` says whether the office already answers that Host as this computer (host_ok). Such an address is
 /// ignored: a visitor through the tunnel would pass for you, and reach what only this computer may.
 pub fn public_url(dir: &Path, local: impl Fn(&str) -> bool) -> Option<PublicUrl> {
-    static IGNORED: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
-    let raw = std::env::var("AGENT_OFFICE_PUBLIC_URL").ok().filter(|v| !v.is_empty())
-        .or_else(|| std::fs::read_to_string(dir.join(PUBLIC_URL_FILE)).ok()).unwrap_or_default();
+    let file = dir.join(PUBLIC_URL_FILE);
+    let raw = match std::env::var("AGENT_OFFICE_PUBLIC_URL").ok().filter(|v| !v.is_empty()) {
+        Some(v) => v,
+        None => read_own_file(&file).unwrap_or_else(|e| {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                ignore(format!("the file {}: it must be a plain file of yours, not a link. Save the address again from Connect a device.", file.display()));
+            }
+            String::new()
+        }),
+    };
     let url = parse_public_url(&raw);
     let mine = url.as_ref().is_some_and(|u| local(&u.host));
-    if (url.is_none() || mine) && !raw.trim().is_empty() {
-        let mut ignored = IGNORED.lock().unwrap();
-        if *ignored != raw { // said once, not on every request
-            if mine {
-                eprintln!("Ignored the public address \"{}\": the office already answers it as this computer, so a visitor through the tunnel would pass for you. Use the address of your tunnel, such as https://office.example.com.", raw.trim());
-            } else {
-                eprintln!("Ignored the public address \"{}\": it must look like https://office.example.com. The office's key must not cross the internet unencrypted.", raw.trim());
-            }
-            *ignored = raw;
-        }
+    if mine {
+        ignore(format!("the public address \"{}\": the office already answers it as this computer, so a visitor through the tunnel would pass for you. Use the address of your tunnel, such as https://office.example.com.", raw.trim()));
+    } else if url.is_none() && !raw.trim().is_empty() {
+        ignore(format!("the public address \"{}\": it must look like https://office.example.com. The office's key must not cross the internet unencrypted.", raw.trim()));
     }
     url.filter(|_| !mine)
 }
 
+/// Says why the public address was ignored, once, not on every request.
+fn ignore(why: String) {
+    static SAID: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+    let mut said = SAID.lock().unwrap();
+    if *said != why {
+        eprintln!("Ignored {why}");
+        *said = why;
+    }
+}
+
+/// Only a plain file of this user's: never through a link someone left in its place, and never another user's file.
+fn read_own_file(file: &Path) -> std::io::Result<String> {
+    let meta = std::fs::symlink_metadata(file)?;
+    let not_plain = || std::io::Error::other(format!("{} is not this user's plain file", file.display()));
+    if !meta.is_file() || !owned_by_me(&meta) { return Err(not_plain()); }
+    let mut f = open_existing(file)?; // O_NOFOLLOW, in case a link took its place since
+    if !f.metadata()?.is_file() { return Err(not_plain()); }
+    let mut text = String::new();
+    f.read_to_string(&mut text)?;
+    Ok(text)
+}
+
+/// Written to a new private file, then renamed into place: a link left at the name is replaced, never written
+/// through, and a reader never sees half an address.
 pub fn save_public_url(dir: &Path, text: &str) -> std::io::Result<Option<PublicUrl>> {
     let Some(url) = parse_public_url(text) else { return Ok(None) };
-    let file = dir.join(PUBLIC_URL_FILE);
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
-    opts.open(&file)?.write_all(format!("{}\n", url.origin).as_bytes())?;
-    #[cfg(unix)]
-    std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
-    Ok(Some(url))
+    let temp = dir.join(format!(".{PUBLIC_URL_FILE}-{}", &random_hex()[..12]));
+    let written = create_new(&temp).and_then(|mut f| f.write_all(format!("{}\n", url.origin).as_bytes())).and_then(|_| std::fs::rename(&temp, dir.join(PUBLIC_URL_FILE)));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    written.map(|_| Some(url))
 }
 
 /// A request through the tunnel names the public address in Host, and a browser's Origin is that address too.
@@ -443,6 +465,33 @@ mod tests {
         assert_eq!(std::fs::read_to_string(dir.join("public-url")).unwrap(), "https://office.example.com\n");
         assert_eq!(std::fs::metadata(dir.join("public-url")).unwrap().permissions().mode() & 0o777, 0o600);
         assert_eq!(parse_public_url(&std::fs::read_to_string(dir.join("public-url")).unwrap()), Some(office));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_public_url_file_is_read_only_when_it_is_a_plain_file_and_saved_over_a_link_without_writing_through_it() {
+        use std::os::unix::fs::PermissionsExt;
+        if std::env::var_os("AGENT_OFFICE_PUBLIC_URL").is_some() { return; }
+        let dir = std::env::temp_dir().join(format!("office-public-link-{}-{}", std::process::id(), random_hex()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (file, elsewhere) = (dir.join("public-url"), dir.join("elsewhere"));
+        std::fs::write(&elsewhere, "https://planted.example.com\n").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &file).unwrap();
+        assert_eq!(public_url(&dir, |_| false), None, "a link is not followed");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert_eq!(public_url(&dir, |_| false), None, "nor is a folder read");
+        std::fs::remove_dir(&file).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &file).unwrap();
+        assert_eq!(save_public_url(&dir, "https://office.example.com").unwrap(), parse_public_url("https://office.example.com"));
+        assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "https://planted.example.com\n", "the file the link named is untouched");
+        assert!(std::fs::symlink_metadata(&file).unwrap().is_file(), "the link was replaced by a plain file");
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        let mut names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        names.sort();
+        assert_eq!(names, ["elsewhere", "public-url"], "no file is left behind");
+        assert_eq!(public_url(&dir, |_| false), parse_public_url("https://office.example.com"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

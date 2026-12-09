@@ -138,22 +138,38 @@ export function parsePublicUrl(text) {
 }
 // `local(host)` says whether the office already answers that Host as this computer (hostOk). Such an address is
 // ignored: a visitor through the tunnel would pass for you, and reach what only this computer may.
-let ignoredPublicUrl = '';
+let ignored = '';
+const ignore = why => { if (why !== ignored) { ignored = why; console.error(`[office] Ignored ${why}`); } };   // said once, not on every request
 export function publicUrl(dir = dataDir(), local = () => false) {
   let raw = process.env.AGENT_OFFICE_PUBLIC_URL || '';
-  if (!raw) try { raw = fs.readFileSync(path.join(dir, PUBLIC_URL_FILE), 'utf8'); } catch {}
-  const url = parsePublicUrl(raw), mine = !!url && local(url.host);
-  if ((!url || mine) && raw.trim() && raw !== ignoredPublicUrl) {      // said once, not on every request
-    ignoredPublicUrl = raw;
-    console.error(mine ? `[office] Ignored the public address "${raw.trim()}": the office already answers it as this computer, so a visitor through the tunnel would pass for you. Use the address of your tunnel, such as https://office.example.com.`
-      : `[office] Ignored the public address "${raw.trim()}": it must look like https://office.example.com. The office's key must not cross the internet unencrypted.`);
+  if (!raw) try { raw = readOwnFile(path.join(dir, PUBLIC_URL_FILE)); } catch (err) {
+    if (err.code !== 'ENOENT') ignore(`the file ${path.join(dir, PUBLIC_URL_FILE)}: it must be a plain file of yours, not a link. Save the address again from Connect a device.`);
   }
+  const url = parsePublicUrl(raw), mine = !!url && local(url.host);
+  if (mine) ignore(`the public address "${raw.trim()}": the office already answers it as this computer, so a visitor through the tunnel would pass for you. Use the address of your tunnel, such as https://office.example.com.`);
+  else if (!url && raw.trim()) ignore(`the public address "${raw.trim()}": it must look like https://office.example.com. The office's key must not cross the internet unencrypted.`);
   return mine ? null : url;
 }
+// Only a plain file of this user's: never through a link someone left in its place, and never another user's file.
+function readOwnFile(file) {
+  const st = fs.lstatSync(file);
+  if (!st.isFile() || !ownedByMe(st)) throw Object.assign(new Error(`${file} is not this user's plain file`), { code: 'EPERM' });
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+  try {
+    if (!fs.fstatSync(fd).isFile()) throw Object.assign(new Error(`${file} is not a plain file`), { code: 'EPERM' });
+    return fs.readFileSync(fd, 'utf8');
+  } finally { fs.closeSync(fd); }
+}
+// Written to a new private file, then renamed into place: a link left at the name is replaced, never written through,
+// and a reader never sees half an address.
 export function savePublicUrl(text, dir = dataDir()) {
-  const url = parsePublicUrl(text), file = path.join(dir, PUBLIC_URL_FILE);
+  const url = parsePublicUrl(text), file = path.join(dir, PUBLIC_URL_FILE), temp = path.join(dir, `.${PUBLIC_URL_FILE}-${crypto.randomBytes(6).toString('hex')}`);
   if (!url) return null;
-  fs.writeFileSync(file, `${url.origin}\n`, { mode: 0o600 }); fs.chmodSync(file, 0o600);
+  try {
+    const fd = fs.openSync(temp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
+    try { fs.writeFileSync(fd, `${url.origin}\n`); } finally { fs.closeSync(fd); }
+    fs.renameSync(temp, file);
+  } catch (err) { fs.rmSync(temp, { force: true }); throw err; }
   return url;
 }
 // A request through the tunnel names the public address in Host, and a browser's Origin is that address too.
