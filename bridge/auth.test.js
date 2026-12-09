@@ -3,7 +3,7 @@ import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { secret, credentials, hostOk, originOk, parsePublicUrl, publicUrl, savePublicUrl, publicOk, visitorHttps, same, wsToken, CODES, codeKind, codeFile, issueCode, redeemCode, forgetCodes, wrongCodes } from './auth.js';
+import { secret, credentials, hostOk, originOk, parsePublicUrl, publicUrl, savePublicUrl, publicOk, visitorHttps, same, wsToken, CODES, codeKind, codeFile, issueCode, redeemCode, forgetCodes, wrongCodes, pairingClient } from './auth.js';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'office-auth-'));
 
@@ -197,16 +197,49 @@ test('pairing codes are 8 characters nobody mixes up, typed in any case with or 
   } finally { fs.rmSync(path.dirname(dir), { recursive: true, force: true }); }
 });
 
-test('five wrong pairing codes within a code\'s life pause pairing for a minute, then the count starts over', () => {
-  const wrong = wrongCodes(), t = 1_000_000;
-  for (let i = 0; i < 4; i++) assert.equal(wrong.add(t + i), false);
-  assert.equal(wrong.paused(t + 4), 0, 'four wrong codes pause nothing');
-  assert.equal(wrong.add(t + 5), true, 'the fifth starts a pause');
-  assert.equal(wrong.paused(t + 5), 60_000);
-  assert.equal(wrong.paused(t + 5 + 59_999), 1);
-  assert.equal(wrong.paused(t + 5 + 60_000), 0, 'over after a minute');
-  assert.equal(wrong.add(t + 60_005), false, 'and the count starts over');
+test('five wrong pairing codes from one client within a code\'s life pause that client for a minute, then the count starts over', () => {
+  const wrong = wrongCodes(), t = 1_000_000, me = 'tunnel:203.0.113.7';
+  for (let i = 0; i < 4; i++) assert.equal(wrong.add(me, t + i), null);
+  assert.equal(wrong.paused(me, t + 4), 0, 'four wrong codes pause nothing');
+  assert.equal(wrong.add(me, t + 5), 'client', 'the fifth starts a pause');
+  assert.equal(wrong.paused(me, t + 5), 60_000);
+  assert.equal(wrong.paused(me, t + 5 + 59_999), 1);
+  assert.equal(wrong.paused(me, t + 5 + 60_000), 0, 'over after a minute');
+  for (const other of ['tunnel:203.0.113.8', 'tunnel', 'local']) assert.equal(wrong.paused(other, t + 5), 0, `${other} is not paused`);
+  assert.equal(wrong.add(me, t + 60_005), null, 'and the count starts over');
   const old = wrongCodes();
-  for (let i = 0; i < 4; i++) old.add(t);
-  assert.equal(old.add(t + CODES.pair.lifeMs), false, 'wrong codes older than a code\'s life no longer count');
+  for (let i = 0; i < 4; i++) old.add(me, t);
+  assert.equal(old.add(me, t + CODES.pair.lifeMs), null, 'wrong codes older than a code\'s life no longer count');
+});
+
+test('wrong codes from many clients through the tunnel pause the tunnel, never this computer', () => {
+  const wrong = wrongCodes({ tunnelLimit: 12 }), t = 1_000_000;
+  for (let i = 0; i < 11; i++) assert.equal(wrong.add(`tunnel:10.0.0.${i}`, t + i), null, 'each client typed only one');
+  for (let i = 0; i < 4; i++) assert.equal(wrong.add('local', t + 20 + i), null, 'this computer does not count toward the tunnel');
+  assert.equal(wrong.add('tunnel:10.0.0.99', t + 30), 'tunnel', 'the twelfth from the tunnel pauses the tunnel');
+  for (const c of ['tunnel:10.0.0.1', 'tunnel:192.0.2.1', 'tunnel']) assert.equal(wrong.paused(c, t + 30), 60_000, c);
+  assert.equal(wrong.paused('local', t + 30), 0, 'this computer can still sign in');
+  assert.equal(wrong.paused('tunnel:192.0.2.1', t + 30 + 60_000), 0, 'over after a minute');
+  assert.equal(wrongCodes().tunnelLimit, 50);
+});
+
+test('at most maxClients clients are kept: idle ones go first, then the one heard from longest ago', () => {
+  const wrong = wrongCodes({ maxClients: 3 }), t = 1_000_000, life = CODES.pair.lifeMs;
+  wrong.add('tunnel:1', t); wrong.add('tunnel:2', t + life); wrong.add('tunnel:3', t + life);
+  wrong.add('tunnel:4', t + life + 1);                               // tunnel:1 has nothing left to count: it goes
+  assert.equal(wrong.size(), 3);
+  for (let i = 0; i < 3; i++) wrong.add('tunnel:2', t + life + 2);  // tunnel:2 is heard from again: 4 wrong codes
+  wrong.add('tunnel:5', t + life + 3);                               // none idle: tunnel:3, heard from longest ago, goes
+  assert.equal(wrong.size(), 3);
+  assert.equal(wrong.add('tunnel:2', t + life + 4), 'client', 'tunnel:2 kept its count');
+  for (let i = 0; i < 10_000; i++) wrong.add(`tunnel:${i}`, t + life + 5);
+  assert.equal(wrong.size(), 3, 'a flood of addresses never grows it');
+});
+
+test('a pairing client is this computer, or a visitor through the tunnel by the address Cloudflare gives', () => {
+  assert.equal(pairingClient('local', { 'cf-connecting-ip': '203.0.113.7' }), 'local', 'the header means nothing on this computer');
+  assert.equal(pairingClient('public', { 'cf-connecting-ip': '203.0.113.7' }), 'tunnel:203.0.113.7');
+  assert.equal(pairingClient('public', { 'cf-connecting-ip': ' 2001:DB8::1 ' }), 'tunnel:2001:db8::1');
+  for (const bad of [undefined, '', 'evil', 'x'.repeat(100), '1.2.3.4, 5.6.7.8', '1'.repeat(46)])
+    assert.equal(pairingClient('public', { 'cf-connecting-ip': bad }), 'tunnel', String(bad));
 });

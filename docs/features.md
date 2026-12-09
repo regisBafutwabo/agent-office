@@ -29,6 +29,7 @@ Every session you run becomes an agent with a desk on its project's floor.
 - **Called back:** send a prompt to an agent on a break and it sprints back to its desk in a cloud of dust and slides into its chair. From the rooftop it sprints to the lift first.
 - **Subagents:** they show up as smaller teammates. When one finishes, it stays at its desk while its main agent walks over to review the work, then lets it go. Subagents already at work when you open the office come back with their main agent.
 - **Teams across tools:** when an agent in T3 Code hands a task to another agent, in the same tool or another one, that agent sits with it as its subagent. It wears its own tool's badge and reports back when its task is done. If the agent that asked isn't in the office, it gets a desk of its own.
+- **Leaving:** an agent leaves when its session ends. When you settle, archive or delete a thread in T3 Code, the agent of that thread leaves too, in 10 seconds or less. If you unsettle the thread and the agent works again, the agent comes back.
 
 The placement rules live in `web/js/live.js` (search for "Placement rules").
 
@@ -49,7 +50,8 @@ A light on the chest shows the same status color.
 
 - **Crews:** pick **Pets** or **Robots** on your first visit. Pets are a bear, cat, rabbit, Maltese, raccoon and duck. Change crews anytime in **Customize → Agents**.
 - **Looks:** customize each agent's animal or face, body shape, colors and accessories (headphones, beanie, cap, glasses, antenna, scarf, backpack, mug). Looks are remembered per project.
-- **Defaults:** subagents look like a smaller "intern" version of their parent. Agents from other tools get an accessory (Cursor wears headphones, Codex a cap, and so on).
+- **Subagents:** subagents show up as little yellow workers, in each crew. A worker has a capsule body in a light shade of its agent's color, a yellow hard hat, khaki work trousers, boots and a tool belt. A round screen in the body shows the status. The buckle on the belt shows the status color. The badge on the front of the hard hat and the pocket have the color of the agent that the worker helps. Workers are smaller than agents, and they waddle when they walk.
+- **Defaults:** agents from other tools get an accessory (Cursor wears headphones, Codex a cap, and so on).
 - **Character Lab:** try looks side by side in `prototype/character-lab.html`.
 
 The first-visit tour shows floors, agent activity, tool connections and permission requests. Skip it, or replay it from **Customize → Getting started**. With no agents running, **Try demo** opens a sample team.
@@ -205,4 +207,5 @@ Codex CLI, Cursor, Antigravity, Gemini CLI, GitHub Copilot CLI, Qwen Code, Facto
 
 - The desktop app connects Codex and Cursor in one click (**Connect agents** in the menu bar or in Customize).
 - Setup for the others is in [adapters.md](adapters.md).
+- **Multica** needs no setup. When Multica runs a task with Claude Code on your computer, the Claude Code plugin reports it. All tasks of one Multica workspace share one floor, with the name of the workspace. Each agent shows the Multica agent name and the issue, for example "Reviewer · CHE-200". Its label is "Multica". The agent name needs plugin 0.5.1 or later. The desktop app updates its plugin automatically. If you installed the plugin from this repo, run `claude plugin marketplace update agent-office && claude plugin update agent-office@agent-office`. Then start a new task.
 - **Ollama** needs no setup. Each loaded model shows up on an Ollama floor: busy while it answers, idle while it waits, gone when Ollama unloads it. Ollama doesn't say which tool or project sent a prompt, so these agents can't ask for permission or show the chat.

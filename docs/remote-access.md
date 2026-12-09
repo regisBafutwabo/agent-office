@@ -77,7 +77,7 @@ We strongly recommend this step. Do it before step 6, so the address is never op
 
 Cloudflare's guide has the full steps: [Publish a self-hosted application](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/).
 
-> **Warning:** Without Access, all people that know the address can get to the code prompt of the office. The code still keeps them out. It has 8 characters and it works for 5 minutes. After 5 wrong codes, no code works for one minute. But with Access, Cloudflare stops them before they get to your computer.
+> **Warning:** Without Access, all people that know the address can get to the code prompt of the office. The code still keeps them out. It has 8 characters and it works for 5 minutes. After 5 wrong codes from a device, that device must wait one minute. If many devices type wrong codes, no device can connect through the tunnel for one minute. Your computer can always connect. But with Access, Cloudflare stops them before they get to your computer.
 
 ### 5. Turn on Always Use HTTPS
 
@@ -188,7 +188,7 @@ If you use Cloudflare Access, the office on the home screen can show the Access 
 
 - **To close the public address:** delete the file `public-url` from the data folder. If you set `AGENT_OFFICE_PUBLIC_URL`, remove it and start the office again. The office then refuses all requests through the tunnel. In a second, it also closes the connections that devices opened through the tunnel.
 - **To stop the tunnel:** stop `cloudflared`. To remove the service, run `cloudflared service uninstall`.
-- **To sign out all devices:** quit the office. Delete the file `ui-token` from the data folder. Start the office again. This also signs out the browsers on your computer. Open the office again from the app menu, or with the link that `npm start` shows.
+- **To sign out all devices:** quit the office. Delete the file `ui-token` from the data folder. Start the office again. This also signs out the browsers on your computer. Open the office again from the app menu. If you use `npm start`, press Enter in its terminal and open the new link.
 
 The data folder is `~/Library/Application Support/Agent Office` on a Mac, and `~/.config/agent-office` on Linux.
 
@@ -198,7 +198,7 @@ The data folder is `~/Library/Application Support/Agent Office` on a Mac, and `~
 |---|---|
 | A Cloudflare sign-in page | Sign in with an email address that your Access policy allows. If you opened a link from **Connect a device**, type the code after you sign in, or make a new code. |
 | "That code didn’t work." | The code is wrong, used or more than 5 minutes old. Make a new code on your computer. |
-| "Too many wrong codes. Wait a minute and try again." | Somebody typed 5 wrong codes. For one minute, no code works. Then type the code again. Your computer also shows "No device can connect for a minute". If you did not type the wrong codes, protect the address with Cloudflare Access (step 4). |
+| "Too many wrong codes. Wait a minute and try again." | This device typed 5 wrong codes, so it must wait one minute. Your computer shows "A device must wait a minute". Other devices can still connect. If many devices typed wrong codes, no device can connect through the tunnel for one minute, and your computer shows "No device can connect for a minute". Then type the code again. If you did not type the wrong codes, protect the address with Cloudflare Access (step 4). |
 | An empty page, or "HTTP ERROR 403" | The office does not know its public address. Set it with **Connect a device**. Make sure that `config.yml` has no `httpHostHeader`. Make sure that **Always Use HTTPS** is on, and that the address starts with `https://`. |
 | The office shows on the device but stops updating | Reload the page. Your Access sign-in can expire. Also make sure that **Network → WebSockets** is on for your domain in the Cloudflare dashboard. |
 | The home screen shows a small picture of the page, not the Agent Office icon | Cloudflare Access can stop the device from getting the icon before you sign in. Sign in to Access in the browser first, then add the office to the home screen again. |

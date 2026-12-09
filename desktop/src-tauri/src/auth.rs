@@ -4,6 +4,7 @@
 //!   hook-token  the hooks' key, kept as a curl header line: report events and ask for permission, nothing else
 //! Requests must also name this office in Host (an IP address, localhost, a name you allowed, or its public address),
 //! so a web page that rebinds its own domain to 127.0.0.1 can't reach it, and a browser's Origin must be the office itself.
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
@@ -334,33 +335,95 @@ impl CodeKind {
     }
 }
 
-/// Wrong pairing codes typed at /api/login. Five within a code's life pause every pairing code for a minute (429). The
-/// codes are kept, so a stranger who guesses can't wipe the one a person is about to type. Only well-formed pairing
-/// codes count: a garbled request or a launch code says nothing about guessing. Kept in memory, which is enough: only
-/// the office holding the port sees the guesses, resetting the count means restarting the office on this computer,
-/// and 5 guesses a minute against 31^8 codes that each live 5 minutes leave a guesser no real chance. bridge/auth.js
-/// counts the same.
+/// Wrong pairing codes typed at /api/login, counted for each client (pairing_client). Five from one client within a
+/// code's life make that client wait a minute (429), so a stranger who guesses can't lock out the device a person is
+/// signing in, or this computer. The codes are kept, so a guesser can't wipe the one a person is about to type. Only
+/// well-formed pairing codes count: a garbled request or a launch code says nothing about guessing.
+/// A guesser with many internet addresses gets 5 tries from each, so wrong codes from every client through the tunnel
+/// count together too: 50 of them pause pairing through the tunnel for a minute. That is about 50 guesses a minute at
+/// most, however many addresses they have: against 31^8 codes that each live 5 minutes, about one chance in three
+/// billion for each code. It is high enough that one guesser can't set it off alone, and it never pauses this
+/// computer. Clients are forgotten once they have nothing left to count; at most MAX_CLIENTS are kept, and the one
+/// heard from longest ago goes first, so a flood of addresses can't fill the memory. Kept in memory, which is enough:
+/// only the office holding the port sees the guesses, and resetting the count means restarting the office on this
+/// computer. bridge/auth.js counts the same.
 #[derive(Default)]
 pub struct WrongCodes {
+    clients: HashMap<String, Count>,
+    /// Wrong codes from every client through the tunnel.
+    tunnel: Count,
+}
+#[derive(Default)]
+struct Count {
     times: Vec<Instant>,
     until: Option<Instant>,
+    /// When this client was last heard from.
+    last: Option<Instant>,
+}
+impl Count {
+    /// Counts one; true when that starts a pause, and the count starts over.
+    fn add(&mut self, max: usize, now: Instant) -> bool {
+        self.times.retain(|t| now.saturating_duration_since(*t) < CodeKind::Pair.life());
+        self.times.push(now);
+        if self.times.len() < max { return false; }
+        self.times.clear();
+        self.until = Some(now + WrongCodes::PAUSE);
+        true
+    }
+    fn paused(&self, now: Instant) -> Option<Duration> {
+        self.until.map(|u| u.saturating_duration_since(now)).filter(|d| !d.is_zero())
+    }
+    fn idle(&self, now: Instant) -> bool {
+        self.paused(now).is_none() && self.times.iter().all(|t| now.saturating_duration_since(*t) >= CodeKind::Pair.life())
+    }
+}
+/// Which pause a wrong pairing code started.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pause {
+    /// The client that typed it waits a minute.
+    Client,
+    /// Every client through the tunnel waits a minute.
+    Tunnel,
 }
 impl WrongCodes {
     const LIMIT: usize = 5;
+    pub const TUNNEL_LIMIT: usize = 50;
+    const MAX_CLIENTS: usize = 1024;
     pub const PAUSE: Duration = Duration::from_secs(60);
-    /// How long until pairing codes work again; None when they work now.
-    pub fn paused(&self, now: Instant) -> Option<Duration> {
-        self.until.map(|u| u.saturating_duration_since(now)).filter(|d| !d.is_zero())
+    /// How long until `client` may type a pairing code again; None when it may now.
+    pub fn paused(&self, client: &str, now: Instant) -> Option<Duration> {
+        let own = self.clients.get(client).and_then(|c| c.paused(now));
+        let all = client.starts_with("tunnel").then(|| self.tunnel.paused(now)).flatten();
+        own.max(all)
     }
-    /// Counts one wrong pairing code; true when it starts a pause.
-    pub fn add(&mut self, now: Instant) -> bool {
-        self.times.retain(|t| now.saturating_duration_since(*t) < CodeKind::Pair.life());
-        self.times.push(now);
-        if self.times.len() < Self::LIMIT { return false; }
-        self.times.clear();
-        self.until = Some(now + Self::PAUSE);
-        true
+    /// Counts one wrong pairing code from `client`, and says which pause it started, if any.
+    pub fn add(&mut self, client: &str, now: Instant) -> Option<Pause> {
+        if !self.clients.contains_key(client) && self.clients.len() >= Self::MAX_CLIENTS {
+            self.clients.retain(|_, c| !c.idle(now));
+            while self.clients.len() >= Self::MAX_CLIENTS {
+                let Some(oldest) = self.clients.iter().min_by_key(|(_, c)| c.last).map(|(k, _)| k.clone()) else { break };
+                self.clients.remove(&oldest);
+            }
+        }
+        let count = self.clients.entry(client.to_string()).or_default();
+        count.last = Some(now);
+        let mine = count.add(Self::LIMIT, now);
+        let all = client.starts_with("tunnel") && self.tunnel.add(Self::TUNNEL_LIMIT, now);
+        if all { Some(Pause::Tunnel) } else if mine { Some(Pause::Client) } else { None }
     }
+    #[cfg(test)]
+    fn len(&self) -> usize { self.clients.len() }
+}
+
+/// Who typed a pairing code, for WrongCodes: this computer, or a visitor through the tunnel, told apart by the address
+/// Cloudflare puts in Cf-Connecting-IP. Only the tunnel reaches the public address (the office listens on this
+/// computer only), and Cloudflare sets that header itself. Without it, or with something that isn't an address,
+/// visitors share one count. bridge/auth.js tells them apart the same way.
+pub fn pairing_client(public: bool, cf_connecting_ip: Option<&str>) -> String {
+    if !public { return "local".into(); }
+    let ip = cf_connecting_ip.unwrap_or("").trim().to_ascii_lowercase();
+    let ok = (2..=45).contains(&ip.len()) && ip.bytes().all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.');
+    if ok { format!("tunnel:{ip}") } else { "tunnel".into() }
 }
 
 pub fn code_file(dir: &Path, kind: CodeKind, code: &str) -> PathBuf {
@@ -610,19 +673,60 @@ mod tests {
     }
 
     #[test]
-    fn five_wrong_pairing_codes_within_a_codes_life_pause_pairing_for_a_minute_then_the_count_starts_over() {
-        let (mut wrong, t) = (WrongCodes::default(), Instant::now());
+    fn five_wrong_pairing_codes_from_one_client_within_a_codes_life_pause_that_client_for_a_minute_then_the_count_starts_over() {
+        let (mut wrong, t, me) = (WrongCodes::default(), Instant::now(), "tunnel:203.0.113.7");
         let at = |ms: u64| t + Duration::from_millis(ms);
-        for i in 0..4 { assert!(!wrong.add(at(i))); }
-        assert_eq!(wrong.paused(at(4)), None, "four wrong codes pause nothing");
-        assert!(wrong.add(at(5)), "the fifth starts a pause");
-        assert_eq!(wrong.paused(at(5)), Some(Duration::from_secs(60)));
-        assert_eq!(wrong.paused(at(5 + 59_999)), Some(Duration::from_millis(1)));
-        assert_eq!(wrong.paused(at(5 + 60_000)), None, "over after a minute");
-        assert!(!wrong.add(at(60_005)), "and the count starts over");
+        for i in 0..4 { assert_eq!(wrong.add(me, at(i)), None); }
+        assert_eq!(wrong.paused(me, at(4)), None, "four wrong codes pause nothing");
+        assert_eq!(wrong.add(me, at(5)), Some(Pause::Client), "the fifth starts a pause");
+        assert_eq!(wrong.paused(me, at(5)), Some(Duration::from_secs(60)));
+        assert_eq!(wrong.paused(me, at(5 + 59_999)), Some(Duration::from_millis(1)));
+        assert_eq!(wrong.paused(me, at(5 + 60_000)), None, "over after a minute");
+        for other in ["tunnel:203.0.113.8", "tunnel", "local"] { assert_eq!(wrong.paused(other, at(5)), None, "{other} is not paused"); }
+        assert_eq!(wrong.add(me, at(60_005)), None, "and the count starts over");
         let mut old = WrongCodes::default();
-        for _ in 0..4 { old.add(t); }
-        assert!(!old.add(t + CodeKind::Pair.life()), "wrong codes older than a code's life no longer count");
+        for _ in 0..4 { old.add(me, t); }
+        assert_eq!(old.add(me, t + CodeKind::Pair.life()), None, "wrong codes older than a code's life no longer count");
+    }
+
+    #[test]
+    fn wrong_codes_from_many_clients_through_the_tunnel_pause_the_tunnel_never_this_computer() {
+        let (mut wrong, t) = (WrongCodes::default(), Instant::now());
+        for i in 0..WrongCodes::TUNNEL_LIMIT - 1 { assert_eq!(wrong.add(&format!("tunnel:10.0.{}.{}", i / 200, i % 200), t), None, "each client typed only one"); }
+        for _ in 0..4 { assert_eq!(wrong.add("local", t), None, "this computer does not count toward the tunnel"); }
+        assert_eq!(wrong.add("tunnel:10.9.9.9", t), Some(Pause::Tunnel), "the fiftieth from the tunnel pauses the tunnel");
+        for c in ["tunnel:10.0.0.1", "tunnel:192.0.2.1", "tunnel"] { assert_eq!(wrong.paused(c, t), Some(WrongCodes::PAUSE), "{c}"); }
+        assert_eq!(wrong.paused("local", t), None, "this computer can still sign in");
+        assert_eq!(wrong.paused("tunnel:192.0.2.1", t + WrongCodes::PAUSE), None, "over after a minute");
+    }
+
+    #[test]
+    fn at_most_max_clients_are_kept_and_a_flood_of_addresses_never_grows_the_count() {
+        let (mut wrong, t, life) = (WrongCodes::default(), Instant::now(), CodeKind::Pair.life());
+        wrong.add("tunnel:first", t);
+        for i in 1..WrongCodes::MAX_CLIENTS { wrong.add(&format!("tunnel:{i}"), t + life); }
+        for _ in 0..3 { wrong.add("tunnel:1", t + life + Duration::from_millis(1)); }   // heard from again: 4 wrong codes
+        assert_eq!(wrong.len(), WrongCodes::MAX_CLIENTS);
+        wrong.add("tunnel:new", t + life + Duration::from_millis(2));                   // tunnel:first had nothing left to count: it goes
+        assert_eq!(wrong.len(), WrongCodes::MAX_CLIENTS);
+        for i in 0..5000 { wrong.add(&format!("tunnel:flood{i}"), t + life + Duration::from_millis(3)); }
+        assert_eq!(wrong.len(), WrongCodes::MAX_CLIENTS, "a flood of addresses never grows it");
+        let mut kept = WrongCodes::default();
+        for i in 0..WrongCodes::MAX_CLIENTS { kept.add(&format!("tunnel:{i}"), t + Duration::from_millis(i as u64)); }
+        for _ in 0..3 { kept.add("tunnel:0", t + Duration::from_secs(2)); }            // the first one, heard from last
+        kept.add("tunnel:new", t + Duration::from_secs(3));                              // none idle: tunnel:1 goes, not tunnel:0
+        assert_eq!(kept.add("tunnel:0", t + Duration::from_secs(4)), Some(Pause::Client), "tunnel:0 kept its count");
+    }
+
+    #[test]
+    fn a_pairing_client_is_this_computer_or_a_visitor_through_the_tunnel_by_the_address_cloudflare_gives() {
+        assert_eq!(pairing_client(false, Some("203.0.113.7")), "local", "the header means nothing on this computer");
+        assert_eq!(pairing_client(true, Some("203.0.113.7")), "tunnel:203.0.113.7");
+        assert_eq!(pairing_client(true, Some(" 2001:DB8::1 ")), "tunnel:2001:db8::1");
+        let long = "x".repeat(100);
+        for bad in [None, Some(""), Some("evil"), Some(long.as_str()), Some("1.2.3.4, 5.6.7.8"), Some(&"1".repeat(46))] {
+            assert_eq!(pairing_client(true, bad), "tunnel", "{bad:?}");
+        }
     }
 
     #[test]

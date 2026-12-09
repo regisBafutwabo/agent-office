@@ -10,6 +10,8 @@ const uiPrefs = new Proxy(readUi(), {
   set(o, k, v) { o[k] = v; uiChanged.add(k); return true; },
   deleteProperty(o, k) { delete o[k]; uiChanged.add(k); return true; },
 });
+// A short-lived build offered a Helpers crew; those helpers are now how subagents look, so that choice means Robots.
+if (uiPrefs.crew === 'helpers') uiPrefs.crew = 'robots';
 const saveUi = () => {
   const stored = readUi();
   for (const k of uiChanged) { if (Object.hasOwn(uiPrefs, k)) stored[k] = uiPrefs[k]; else delete stored[k]; }

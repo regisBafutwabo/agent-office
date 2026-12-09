@@ -5,7 +5,7 @@ function connectLive() {
   catch (_) { startDemo(); return; }
   const fallback = setTimeout(() => { if (!live.everConnected) { try { ws.close(); } catch (_) {} explainLocked(); startDemo(); } }, 2500);
   live.ws = ws;
-  ws.onopen = () => { live.connected = live.everConnected = true; clearTimeout(fallback); setModeLine(); sendPresence(); loadSetup();
+  ws.onopen = () => { live.connected = live.everConnected = true; live.openedAt = Date.now(); clearTimeout(fallback); setModeLine(); sendPresence(); loadSetup();
     if (musicOn) ws.send(JSON.stringify({ type: 'music', on: true }));
     if (uiPrefs.code === false) ws.send(JSON.stringify({ type: 'code', show: false })); };
   ws.onmessage = m => { let msg; try { msg = JSON.parse(m.data); } catch (_) { return; }
@@ -16,11 +16,17 @@ function connectLive() {
     else if (msg.type === 'setup') loadSetup();
     else if (msg.type === 'rescanned') rescanned();
     else if (msg.type === 'approval') onApproval(msg.approval, true); else if (msg.type === 'approval-resolved') onApprovalResolved(msg); else if (msg.type === 'hooks-outdated') onOutdatedHooks(msg.hooks);
-    else if (msg.type === 'pairing-paused') onPairingPaused(); };
+    else if (msg.type === 'pairing-paused') onPairingPaused(msg.who); };
   ws.onclose = () => {
     clearTimeout(fallback);
     if (!live.everConnected) { explainLocked(); startDemo(); return; }
-    live.connected = false; onDisconnect(); setModeLine(); updateMusicBtn(); setTimeout(connectLive, 2000);
+    // Each new connection starts with a fresh snapshot, so nothing missed meanwhile stays missing: the office closes a
+    // page that fell too far behind (4000) for that. Each try waits twice as long as the last, up to 30 s, so an office
+    // that is down, or a device that keeps falling behind, isn't asked again and again; a connection that stayed up
+    // for a while starts over at 2 s.
+    if (Date.now() - (live.openedAt || 0) > 30_000) live.retryMs = 0;
+    live.retryMs = Math.min(30_000, (live.retryMs || 1000) * 2);
+    live.connected = false; onDisconnect(); setModeLine(); updateMusicBtn(); setTimeout(connectLive, live.retryMs);
   };
 }
 
@@ -30,5 +36,5 @@ function explainLocked() {
   if (live.lockedSaid) return; live.lockedSaid = true;
   officeAuth.fetch('/api/auth').then(r => { if (r.status !== 401) return;
     if (!LOCAL_PAGE) askForCode();
-    else toast('This office needs its key. Open it from the Agent Office menu (Open in browser), or with the link the office server printed. Showing the demo meanwhile.'); }).catch(() => {});
+    else toast('This office needs its key. Open it from the Agent Office menu (Open in browser), or press Enter in the terminal where the office runs and open the new link. Showing the demo meanwhile.'); }).catch(() => {});
 }

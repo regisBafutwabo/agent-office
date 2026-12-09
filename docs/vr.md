@@ -46,13 +46,14 @@ You need:
 
 Do these steps:
 
-1. Start the office with `npm start`. Keep the link that it shows. The link starts with `http://127.0.0.1:4747/#k=`.
+1. Start the office with `npm start`.
 2. Connect the headset to your computer with the USB cable.
 3. In the headset, allow USB debugging.
 4. On your computer, run `adb devices`. Make sure that the headset is in the list.
 5. Run `adb reverse tcp:4747 tcp:4747`. The headset can now open port 4747 of your computer as `localhost`.
-6. Run `adb shell am start -a android.intent.action.VIEW -d '<the link from step 1>'`. The office opens in the browser of the headset. You do not have to type the key.
-7. In the headset, select **Enter VR**.
+6. In the terminal of `npm start`, press Enter. The office shows a new link. The link starts with `http://127.0.0.1:4747/#code=`. It works one time, for one minute.
+7. In the next minute, run `adb shell am start -a android.intent.action.VIEW -d '<the link from step 6>'`. The office opens in the browser of the headset. You do not have to type the key. The headset keeps the key for the next time.
+8. In the headset, select **Enter VR**.
 
 If you use the Mac app, the steps are not tested. Use `npm start`.
 

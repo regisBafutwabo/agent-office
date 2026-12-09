@@ -11,6 +11,7 @@ use crate::ollama;
 use crate::packs;
 use crate::setup;
 use crate::store::{self, Origin, Store};
+use crate::t3;
 use axum::{
     body::Bytes,
     extract::{ws::{Message, WebSocket, WebSocketUpgrade}, Path, Query, Request, State},
@@ -49,6 +50,13 @@ const MAX_WS_MESSAGE: usize = 64 * 1024;
 /// How often a socket that came through the tunnel checks that the office still has that public address.
 const ADDRESS_CHECK: Duration = Duration::from_secs(1);
 
+/// A page that can't keep up (a slow phone through the tunnel) falls behind the 256 messages the office keeps for
+/// it, or takes longer than WRITE_TIMEOUT to take one. Its socket then closes with BEHIND (4000): the page connects
+/// again and starts from a fresh snapshot, instead of silently missing what it fell behind on. bridge/server.js
+/// does the same.
+const WRITE_TIMEOUT: Duration = if cfg!(test) { Duration::from_secs(1) } else { Duration::from_secs(10) };
+const BEHIND: u16 = 4000;
+
 /// Called after every accepted event, with the store still locked, so the app can update its tray and notify.
 pub type OnChange = Box<dyn Fn(&Store, &Value) + Send + Sync>;
 
@@ -77,7 +85,7 @@ struct Shared {
     /// Kinds of hooks refused for a missing or wrong key ({agent, reason, count, at}), so the office can say they
     /// need updating instead of silently showing no sessions.
     outdated: Mutex<Vec<Value>>,
-    /// Wrong pairing codes typed at /api/login, which pause pairing for a minute (auth::WrongCodes).
+    /// Wrong pairing codes typed at /api/login, which make the client that typed them wait a minute (auth::WrongCodes).
     wrong_codes: Mutex<auth::WrongCodes>,
 }
 type AppState = Arc<Shared>;
@@ -250,10 +258,13 @@ async fn watch_logs(st: AppState) {
 async fn rescan(st: &AppState) {
     {
         // Each chat's folder is looked up here too, before the store's lock: that read can wait on a macOS prompt.
-        let (found, models, archived) = tokio::task::spawn_blocking(|| {
+        // T3 Code threads are looked up for the sessions already here: a chat found in its log has none.
+        let threads = st.store.lock().unwrap().t3_threads();
+        let (found, models, archived, settled) = tokio::task::spawn_blocking(move || {
             let found = discover::scan_home(store::now_ms());
             for f in &found { store::learn_checkout(&f.cwd); }
-            (found, ollama_models(), discover::archived_home())
+            let settled = t3::state_file_home().map(|file| t3::threads_gone(&threads, &file)).unwrap_or_default();
+            (found, ollama_models(), discover::archived_home(), settled)
         }).await.unwrap_or_default();
         let mut store = st.store.lock().unwrap();
         let keep: Vec<String> = models.iter().map(|f| f.id.clone()).collect();
@@ -268,13 +279,14 @@ async fn rescan(st: &AppState) {
         for id in store.drop_archived(&archived) {
             broadcast(st, json!({ "type": "event", "event": { "type": "SessionEnd", "sessionId": id, "at": store::now_ms(), "reason": "Archived in the Claude app" } }));
         }
+        for id in store.drop_settled(&settled) {
+            broadcast(st, json!({ "type": "event", "event": { "type": "SessionEnd", "sessionId": id, "at": store::now_ms(), "reason": "Settled in T3 Code" } }));
+        }
         // Models Ollama has loaded are agents too (ollama.rs); one walks out as soon as Ollama unloads it.
         for id in store.retire("ollama", &keep) {
             broadcast(st, json!({ "type": "event", "event": { "type": "SessionEnd", "sessionId": id, "at": store::now_ms(), "reason": "Ollama unloaded the model" } }));
         }
-        let before: Vec<String> = store.sessions.iter().map(|s| s.id.clone()).collect();
-        store.prune();
-        for id in before.iter().filter(|id| !store.sessions.iter().any(|s| &s.id == *id)) {
+        for id in store.prune() {
             broadcast(st, json!({ "type": "event", "event": { "type": "SessionEnd", "sessionId": id, "at": store::now_ms(), "reason": "No news for a while" } }));
         }
     }
@@ -286,19 +298,20 @@ enum Via { Local, Public(String) }
 
 /// Hook and LocalPage paths answer only on this computer, never through the tunnel: hooks run here, and new devices
 /// are let in from here, so a device that came in through the tunnel can't make pairing codes or move the address.
-/// TunnelPage paths need the page's key only through the tunnel: app icons are plain <img> tags on this computer, with
-/// nothing private in them, but each new one asks macOS (focus::app_icon).
+/// TunnelPage paths need the page's key only through the tunnel: app icons and pack files are plain <img> tags and
+/// models on this computer, with nothing private in them, but through the tunnel each new icon asks macOS
+/// (focus::app_icon), and a pack's files are yours to share, not the internet's.
 enum Key { None, Page, Hook, LocalPage, TunnelPage }
 
 /// Which key a path needs. Everything under /api/ but app icons and the one-time-code login needs the page's; the
-/// page itself, its scripts and pack models are public.
+/// page itself and its scripts are public, and pack files are public on this computer.
 fn key_for(path: &str) -> Key {
     match path {
         "/hook" | "/permission" => Key::Hook,
         "/ws" => Key::Page,
         "/api/login" => Key::None,
         "/api/pair" | "/api/public-url" => Key::LocalPage,
-        p if p.starts_with("/api/app-icon/") => Key::TunnelPage,
+        p if p.starts_with("/api/app-icon/") || p.starts_with("/packs/") => Key::TunnelPage,
         p if p.starts_with("/api/") => Key::Page,
         _ => Key::None,
     }
@@ -375,23 +388,35 @@ fn refused_hook(st: &Shared, h: &HeaderMap, query: Option<&str>) {
 /// A one-time code (auth::issue) trades for the page's key: the "Open in browser" link, or the pairing code a phone,
 /// tablet or TV was given. Any office holding the port redeems them. Through the tunnel only a pairing code works:
 /// launch codes are for this computer. The kind is checked first, so a code of the wrong kind isn't used up. Pairing
-/// codes are short enough to guess, so wrong ones pause pairing for a minute (auth::WrongCodes). bridge/server.js
-/// answers the same.
-async fn login(State(st): State<AppState>, Extension(via): Extension<Via>, body: Bytes) -> Response {
+/// codes are short enough to guess, so wrong ones make the client that typed them wait a minute (auth::WrongCodes).
+/// The check, the code and the count happen under one lock, so two requests at once can't both slip past a pause.
+/// bridge/server.js answers the same.
+async fn login(State(st): State<AppState>, Extension(via): Extension<Via>, headers: HeaderMap, body: Bytes) -> Response {
     let code = serde_json::from_slice::<Value>(&body).ok().and_then(|v| v["code"].as_str().map(String::from));
     let kind = code.as_deref().and_then(auth::CodeKind::of);
     let pair = kind == Some(auth::CodeKind::Pair);
-    if let Some(wait) = st.wrong_codes.lock().unwrap().paused(Instant::now()).filter(|_| pair) {
-        let secs = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
-        return (StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER, secs.to_string())]).into_response();
+    let client = auth::pairing_client(via != Via::Local, headers.get("cf-connecting-ip").and_then(|v| v.to_str().ok()));
+    let paused = {
+        let mut wrong = st.wrong_codes.lock().unwrap();
+        let now = Instant::now();
+        if let Some(wait) = wrong.paused(&client, now).filter(|_| pair) {
+            let secs = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
+            return (StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER, secs.to_string())]).into_response();
+        }
+        let allowed = kind.is_some_and(|k| via == Via::Local || k == auth::CodeKind::Pair);
+        if allowed && code.is_some_and(|c| auth::redeem(&st.creds.dir, &c).is_some()) {
+            return ([(header::CACHE_CONTROL, "no-store")], Json(json!({ "token": st.creds.ui }))).into_response();
+        }
+        if pair { wrong.add(&client, now) } else { None }
+    };
+    match paused {
+        Some(auth::Pause::Client) => eprintln!("A device typed 5 wrong pairing codes. It must wait a minute before it can try again; other devices can still connect. If it wasn't you, protect the public address with Cloudflare Access (docs/remote-access.md)."),
+        Some(auth::Pause::Tunnel) => eprintln!("Devices typed {} wrong pairing codes through the tunnel. For a minute no device can connect with a code through the tunnel; the codes waiting work again after that. If it wasn't you, protect the public address with Cloudflare Access (docs/remote-access.md).", auth::WrongCodes::TUNNEL_LIMIT),
+        None => {}
     }
-    let allowed = kind.is_some_and(|k| via == Via::Local || k == auth::CodeKind::Pair);
-    if allowed && code.is_some_and(|c| auth::redeem(&st.creds.dir, &c).is_some()) {
-        return ([(header::CACHE_CONTROL, "no-store")], Json(json!({ "token": st.creds.ui }))).into_response();
-    }
-    if pair && st.wrong_codes.lock().unwrap().add(Instant::now()) {
-        eprintln!("Someone typed 5 wrong pairing codes. For a minute no device can connect with a code; the codes waiting work again after that. If it wasn't you, protect the public address with Cloudflare Access (docs/remote-access.md).");
-        broadcast(&st, json!({ "type": "pairing-paused", "seconds": auth::WrongCodes::PAUSE.as_secs() }));
+    if let Some(p) = paused {
+        let who = if p == auth::Pause::Client { "client" } else { "tunnel" };
+        broadcast(&st, json!({ "type": "pairing-paused", "who": who, "seconds": auth::WrongCodes::PAUSE.as_secs() }));
     }
     StatusCode::UNAUTHORIZED.into_response()
 }
@@ -438,7 +463,10 @@ async fn ingest(st: &Shared, headers: &HeaderMap, query: &HashMap<String, String
     let root = header("x-agent-office-project").or(payload["cwd"].as_str()).unwrap_or("").to_string();
     let _ = tokio::task::spawn_blocking(move || store::learn_checkout(&root)).await;
     let mut store = st.store.lock().unwrap();
-    let origin = Origin { app: header("x-agent-office-app"), term: header("x-agent-office-term"), tty: header("x-agent-office-tty"), chat: header("x-agent-office-chat"), t3_thread: header("x-agent-office-t3-thread") };
+    // curl sends the Multica agent's name as UTF-8, which to_str() refuses; bridge/server.js reads it as UTF-8 too.
+    let multica_agent = headers.get("x-agent-office-multica-agent").map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned());
+    let origin = Origin { app: header("x-agent-office-app"), term: header("x-agent-office-term"), tty: header("x-agent-office-tty"), chat: header("x-agent-office-chat"), t3_thread: header("x-agent-office-t3-thread"),
+                          multica_agent: multica_agent.as_deref() };
     let event = store.ingest_from(&payload, header("x-agent-office-entrypoint"), header("x-agent-office-project"), &agent, origin);
     if let Some(e) = &event {
         (st.on_change)(&store, e);
@@ -512,12 +540,16 @@ async fn permission(State(st): State<AppState>, Query(query): Query<HashMap<Stri
     Json(json!({ "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": decision_json } })).into_response()
 }
 
-/// Real app icons for the office (floor signs, lift, agent list): /api/app-icon/com.openai.codex.png
-async fn app_icon(Path(file): Path<String>) -> Response {
+/// Real app icons for the office (floor signs, lift, agent list): /api/app-icon/com.openai.codex.png. This computer
+/// keeps them a day. Through the tunnel an icon is for a device that showed the key: no browser or cache on the way
+/// may keep it. bridge/server.js answers the same.
+async fn app_icon(Extension(via): Extension<Via>, Path(file): Path<String>) -> Response {
     let bundle = file.trim_end_matches(".png").to_string();
+    let cache = if via == Via::Local { "max-age=86400" } else { "no-store" };
     match tokio::task::spawn_blocking(move || focus::app_icon(&bundle)).await.ok().flatten() {
-        Some(png) => ([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "max-age=86400")], png).into_response(),
-        None => StatusCode::NOT_FOUND.into_response(),
+        Some(png) => ([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, cache)], png).into_response(),
+        None if via == Via::Local => StatusCode::NOT_FOUND.into_response(),
+        None => (StatusCode::NOT_FOUND, [(header::CACHE_CONTROL, cache)]).into_response(),
     }
 }
 
@@ -616,7 +648,7 @@ async fn client(mut socket: WebSocket, st: AppState, via: Via) {
     let mut rx = st.tx.subscribe();
     let mut first = snapshot(&st);
     first["type"] = "snapshot".into();
-    if socket.send(Message::Text(first.to_string().into())).await.is_err() {
+    if !send_within(&mut socket, Message::Text(first.to_string().into())).await {
         return;
     }
     let mut visible = false;
@@ -625,8 +657,10 @@ async fn client(mut socket: WebSocket, st: AppState, via: Via) {
         tokio::select! {
             _ = recheck.tick(), if public.is_some() => if st.public_url().map(|u| u.host) != public { break },
             msg = rx.recv() => match msg {
-                Ok(text) => if socket.send(Message::Text(text.into())).await.is_err() { break },
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                // A page that takes nothing for WRITE_TIMEOUT wouldn't take a close message either: dropping the
+                // socket ends the connection, and the page connects again all the same.
+                Ok(text) => if !send_within(&mut socket, Message::Text(text.into())).await { break },
+                Err(broadcast::error::RecvError::Lagged(_)) => { too_far_behind(&mut socket).await; break }
                 Err(_) => break,
             },
             incoming = socket.recv() => match incoming {
@@ -660,7 +694,7 @@ async fn client(mut socket: WebSocket, st: AppState, via: Via) {
                                 None => Err("That session has ended".into()),
                             };
                             let reply = match result { Ok(m) => json!({ "type": "focus-result", "ok": true, "message": m }), Err(m) => json!({ "type": "focus-result", "ok": false, "message": m }) };
-                            if socket.send(Message::Text(reply.to_string().into())).await.is_err() { break; }
+                            if !send_within(&mut socket, Message::Text(reply.to_string().into())).await { break; }
                         }
                         Some("code") => {
                             // "Show code" in Customize
@@ -671,7 +705,7 @@ async fn client(mut socket: WebSocket, st: AppState, via: Via) {
                         Some("rescan") => {
                             // "Check again" on an empty office: look for running chats now instead of within 10 s.
                             rescan(&st).await;
-                            if socket.send(Message::Text(json!({ "type": "rescanned" }).to_string().into())).await.is_err() { break; }
+                            if !send_within(&mut socket, Message::Text(json!({ "type": "rescanned" }).to_string().into())).await { break; }
                         }
                         Some("decide") => {
                             let decision = match msg["decision"].as_str() { Some("allow") => "allow", Some("deny") => "deny", _ => "defer" };
@@ -692,6 +726,17 @@ async fn client(mut socket: WebSocket, st: AppState, via: Via) {
     if wants_music {
         st.music_listeners.fetch_sub(1, Ordering::SeqCst);
     }
+}
+
+/// Sends one message; false when the page is gone or doesn't take it within WRITE_TIMEOUT.
+async fn send_within(socket: &mut WebSocket, msg: Message) -> bool {
+    matches!(tokio::time::timeout(WRITE_TIMEOUT, socket.send(msg)).await, Ok(Ok(())))
+}
+
+/// Closes a page's socket with BEHIND, so it connects again for a fresh snapshot.
+async fn too_far_behind(socket: &mut WebSocket) {
+    use axum::extract::ws::CloseFrame;
+    let _ = send_within(socket, Message::Close(Some(CloseFrame { code: BEHIND, reason: "Too far behind".into() }))).await;
 }
 
 async fn three() -> impl IntoResponse {
@@ -732,9 +777,24 @@ fn page_policy(html: &[u8], socket: &str) -> String {
     ].join("; ")
 }
 
+/// Whether `path` is a link out of web/. A release build holds web/ inside the app, so nothing on disk is read. A debug
+/// build reads web/ from disk, and rust-embed follows links there wherever they point, so those are refused, as
+/// bridge/server.js refuses them.
+fn link_out_of_web(path: &str) -> bool {
+    if !cfg!(debug_assertions) { return false; }
+    let web = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web");
+    match (web.join(path).canonicalize(), web.canonicalize()) {
+        (Ok(file), Ok(web)) => !file.starts_with(web),
+        _ => false,
+    }
+}
+
 async fn asset(Extension(via): Extension<Via>, uri: Uri, headers: HeaderMap) -> Response {
     let path = uri.path().trim_start_matches('/');
     let path = if path.is_empty() { "index.html" } else { path };
+    if link_out_of_web(path) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     match Web::get(path) {
         Some(file) => {
             let mime = mime_guess::from_path(path).first_or_octet_stream();
@@ -979,6 +1039,21 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_multica_task_is_named_after_its_agent_even_outside_plain_ascii() {
+        let port = serve().await;
+        tokio::task::spawn_blocking(move || {
+            let workdir = "/tmp/multica_workspaces_test/shop-0123456789ab/che-200-67e3209151d1/workdir";
+            let ev = format!(r#"{{"hook_event_name":"SessionStart","session_id":"multica-1","cwd":"{workdir}"}}"#);
+            let headers = [("X-Agent-Office-Token", HOOK), ("Content-Type", "application/json"), ("X-Agent-Office-Entrypoint", "sdk-cli"),
+                           ("X-Agent-Office-Project", workdir), ("X-Agent-Office-Multica-Agent", "Réviseur")];
+            assert_eq!(request(port, "POST", "/hook", &headers, ev.as_bytes()).0, 204);
+            let state: Value = serde_json::from_str(&page(port, "GET", "/api/state", "").1).unwrap();
+            let s = state["sessions"].as_array().unwrap().iter().find(|s| s["id"] == "multica-1").unwrap().clone();
+            assert_eq!((&s["project"], &s["title"], &s["entrypoint"]), (&json!("shop"), &json!("Réviseur · CHE-200"), &json!("multica")));
+        }).await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_foreign_host_or_origin_is_refused_even_with_the_key() {
         let port = serve().await;
         tokio::task::spawn_blocking(move || {
@@ -1032,6 +1107,16 @@ mod tests {
             assert_eq!(icon(&[&[("Host", pub_host)], &TUNNEL[..]].concat()), 401);
             assert_eq!(icon(&[&[("Host", pub_host), ("Authorization", key.as_str())], &TUNNEL[..]].concat()), 404, "with the key it is looked up: no such app");
             assert_eq!(icon(&[]), 404, "on this computer no key is needed");
+            let cache = |bundle: &str, extra: &[(&str, &str)]| {
+                let (status, head, _) = request(port, "GET", &format!("/api/app-icon/{bundle}.png"), extra, b"");
+                (status, head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("cache-control: ").map(str::to_string)))
+            };
+            let far = [&[("Host", pub_host), ("Authorization", key.as_str())], &TUNNEL[..]].concat();
+            assert_eq!(cache("nope", &far), (404, Some("no-store".into())), "nothing on the way keeps an answer through the tunnel");
+            if cfg!(target_os = "macos") && cache("com.apple.finder", &[]).0 == 200 {   // a real icon, where macOS can look one up
+                assert_eq!(cache("com.apple.finder", &[]), (200, Some("max-age=86400".into())), "this computer keeps icons a day");
+                assert_eq!(cache("com.apple.finder", &far), (200, Some("no-store".into())));
+            }
             std::fs::write(&file, "http://office.example.com\n").unwrap();
             assert_eq!(state(&[("Host", pub_host)]), 403, "an http address is ignored");
             std::fs::remove_file(&file).unwrap();
@@ -1148,6 +1233,44 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_page_that_falls_too_far_behind_is_closed_so_it_connects_again_for_a_fresh_snapshot() {
+        let port = serve().await;
+        tokio::task::spawn_blocking(move || {
+            let mut slow = page_ws(port);
+            slow.next("snapshot").unwrap();
+            slow.text(r#"{"type":"presence","visible":true}"#);
+            std::thread::sleep(Duration::from_millis(100));
+            // From here on it reads nothing. While it counts as watching, a permission request waits for it.
+            let watched = || {
+                let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+                let body = r#"{"hook_event_name":"PermissionRequest","session_id":"slow","cwd":"/tmp","tool_name":"Bash","tool_input":{"command":"ls"}}"#;
+                write!(s, "POST /permission HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nX-Agent-Office-Token: {HOOK}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+                s.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+                let mut head = [0u8; 12];
+                !(s.read_exact(&mut head).is_ok() && head.ends_with(b"204"))
+            };
+            let line = format!("{} {}", "x".repeat(150), "y");
+            let content = [line.as_str(); 6].join("\n");
+            let mut sent = 0;
+            while watched() {
+                assert!(sent < 40_000, "the slow page was never closed");
+                let threads: Vec<_> = (0..8).map(|t| {
+                    let content = content.clone();
+                    std::thread::spawn(move || for i in 0..50 {
+                        let ev = json!({ "hook_event_name": "PostToolUse", "session_id": "slow", "cwd": "/tmp", "tool_name": "Write", "tool_input": { "file_path": format!("/tmp/f{t}-{sent}-{i}.txt"), "content": content }, "tool_response": {} });
+                        hook(port, "/hook", &ev.to_string());
+                    })
+                }).collect();
+                for t in threads { t.join().unwrap(); }
+                sent += 400;
+            }
+            assert!(slow.closes_within(Duration::from_secs(10)), "the office ended the slow page's connection");
+            let mut again = page_ws(port);
+            assert!(again.next("snapshot").is_some(), "a new connection starts from a fresh snapshot");
+        }).await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn malformed_bodies_and_socket_messages_are_refused_without_stopping_the_office() {
         let port = serve().await;
         tokio::task::spawn_blocking(move || {
@@ -1211,7 +1334,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_pairing_code_signs_a_device_in_through_the_tunnel_once_and_five_wrong_ones_pause_pairing_but_keep_the_codes() {
+    async fn a_pairing_code_signs_a_device_in_through_the_tunnel_once_and_five_wrong_ones_make_that_device_wait_but_keep_the_codes() {
         let dir = std::env::temp_dir().join(format!("office-pair-login-{}-{}", std::process::id(), auth::random_hex()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("public-url"), "https://office.example.com\n").unwrap();
@@ -1241,7 +1364,20 @@ mod tests {
             assert!((56..=60).contains(&wait), "{wait}");
             assert!(auth::code_file(&dir, auth::CodeKind::Pair, &b).exists(), "the code is kept for after the pause");
             assert!(auth::code_file(&dir, auth::CodeKind::Login, &launch).exists(), "a launch code refused through the tunnel is kept too");
-            assert_eq!(watcher.next("pairing-paused").unwrap()["seconds"], 60, "the office pages are told");
+            let notice = watcher.next("pairing-paused").unwrap();
+            assert_eq!((&notice["who"], &notice["seconds"]), (&json!("client"), &json!(60)), "the office pages are told that one device waits");
+            // ip: the visitor's address, as Cloudflare names it in Cf-Connecting-IP.
+            let from = |ip: &str, c: &str| request(port, "POST", "/api/login", &[&[("Host", "office.example.com"), ("Content-Type", "application/json"), ("Cf-Connecting-IP", ip)], &TUNNEL[..]].concat(), json!({ "code": c }).to_string().as_bytes()).0;
+            let here = |c: &str| request(port, "POST", "/api/login", &[("Content-Type", "application/json")], json!({ "code": c }).to_string().as_bytes()).0;
+            assert_eq!(from("198.51.100.2", &issue()), 200, "another device still signs in");
+            assert_eq!(here(&auth::issue(&dir, auth::CodeKind::Login).unwrap()), 200, "and so does this computer");
+
+            // Many addresses, one wrong code each: with the five above, 50 through the tunnel pause the tunnel.
+            for i in 0..45 { assert_eq!(from(&format!("10.0.0.{i}"), "ZZZZ-ZZZZ"), 401, "{i}"); }
+            let c = issue();
+            assert_eq!(from("192.0.2.50", &c), 429, "a new address waits too");
+            assert_eq!(here(&c), 200, "this computer is never paused by the tunnel");
+            assert_eq!(watcher.next("pairing-paused").unwrap()["who"], "tunnel");
             let _ = std::fs::remove_dir_all(&dir);
         }).await.unwrap();
     }
@@ -1329,6 +1465,25 @@ mod tests {
         assert_eq!(seen.lock().unwrap().len(), 3, "the app hears of each kind once");
     }
 
+    /// A release build holds web/ inside the app. A debug build reads it from disk, where a link in web/ could point
+    /// anywhere: only files that really lie in web/ are served. bridge/server.js checks the same.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_pages_files_are_served_only_from_web_never_through_a_link_out_of_it() {
+        let outside = std::env::temp_dir().join(format!("office-outside-{}-{}.txt", std::process::id(), auth::random_hex()));
+        std::fs::write(&outside, "AUDIT_FIXTURE_ONLY outside web").unwrap();
+        let name = format!("escape-test-rs-{}.txt", std::process::id());
+        let link = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web").join(&name);
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        let port = serve().await;
+        let (escape, inside) = tokio::task::spawn_blocking(move || (request(port, "GET", &format!("/{name}"), &[], b""), request(port, "GET", "/js/core.js", &[], b"").0)).await.unwrap();
+        let _ = std::fs::remove_file(&link);
+        let _ = std::fs::remove_file(&outside);
+        assert_eq!(escape.0, 403);
+        assert!(!escape.2.contains("AUDIT_FIXTURE_ONLY"));
+        assert_eq!(inside, 200, "files really in web/ are still served");
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn the_page_runs_only_its_own_scripts() {
         use base64::Engine;
@@ -1363,20 +1518,32 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn packs_serve_models_inert_and_refuse_documents() {
+    async fn packs_serve_models_inert_and_refuse_documents_and_need_the_key_only_through_the_tunnel() {
         let base = std::env::temp_dir().join(format!("office-server-packs-{}-{}", std::process::id(), store::now_ms()));
         std::fs::create_dir_all(base.join("kit")).unwrap();
+        std::fs::create_dir_all(base.join("data")).unwrap();
+        std::fs::write(base.join("data/public-url"), "https://office.example.com\n").unwrap();
         std::fs::write(base.join("kit/sofa.glb"), "glTF-fixture").unwrap();
         std::fs::write(base.join("kit/evil.html"), "<script>fetch('/api/state')</script>").unwrap();
         std::fs::write(base.join("kit/evil.svg"), "<svg xmlns='http://www.w3.org/2000/svg'><script>1</script></svg>").unwrap();
         // Only this test reads packs through the server, so pointing the env at its folder is safe.
         std::env::set_var("AGENT_OFFICE_PACKS", &base);
-        let port = serve().await;
-        let (glb, html, svg) = tokio::task::spawn_blocking(move || (request(port, "GET", "/packs/kit/sofa.glb", &[], b""), request(port, "GET", "/packs/kit/evil.html", &[], b"").0, request(port, "GET", "/packs/kit/evil.svg", &[], b"").0)).await.unwrap();
+        let port = serve_with(base.join("data"), Box::new(|_, _| {})).await;
+        let (glb, html, svg, tunnel) = tokio::task::spawn_blocking(move || {
+            let through = |key: Option<&str>| {
+                let bearer = key.map(|k| format!("Bearer {k}"));
+                let mut h = vec![("Host", "office.example.com"), TUNNEL[0], TUNNEL[1]];
+                if let Some(b) = &bearer { h.push(("Authorization", b.as_str())); }
+                request(port, "GET", "/packs/kit/sofa.glb", &h, b"").0
+            };
+            (request(port, "GET", "/packs/kit/sofa.glb", &[], b""), request(port, "GET", "/packs/kit/evil.html", &[], b"").0, request(port, "GET", "/packs/kit/evil.svg", &[], b"").0,
+                (through(None), through(Some(HOOK)), through(Some(UI))))
+        }).await.unwrap();
         std::fs::remove_dir_all(&base).unwrap();
         let head = glb.1.to_lowercase();
-        assert_eq!(glb.0, 200);
+        assert_eq!(glb.0, 200, "on this computer no key is needed");
         assert!(head.contains("content-type: model/gltf-binary") && head.contains("x-content-type-options: nosniff") && head.contains("sandbox"), "{head}");
         assert_eq!((html, svg), (403, 403));
+        assert_eq!(tunnel, (401, 401, 200), "through the tunnel only the page's key reads a pack");
     }
 }

@@ -44,6 +44,7 @@ test('coming back after a while shows what happened meanwhile', async ({ page, o
   await expect(recap).toBeVisible();
   await expect(recap).toContainText('While you were away · last here 30m ago');
   await expect(recap.locator('.recap-row', { hasText: 'Upgrade the router' })).toContainText('finished · 1 failed command');
+  await expect(recap.locator('.recap-row', { hasText: 'Upgrade the router' }).locator('.need-quip')).toHaveCount(0);   // one failure is no story
   await recap.locator('.recap-row', { hasText: 'Upgrade the router' }).click();
   await expect(page.locator('#detail')).toBeVisible();
   await expect(page.locator('#d-name')).toHaveText('Upgrade the router');
@@ -120,4 +121,20 @@ test("a browser whose clock is off from the bridge's still sees clashes", async 
   await edit(office, 'k1', 'cart.js');
   await edit(office, 'k2', 'cart.js');
   await expect(row(page, 'Restyle the cart')).toContainText('Same file as Fix the cart total');
+});
+
+test('a rough stretch gets a line of office gossip under the plain facts', async ({ page, office }) => {
+  await page.addInitScript(t => localStorage.setItem('agent-office:seen', String(t)), Date.now() - 30 * 60 * 1000);
+  await start(office, 'g1', 'Fix the flaky test');
+  for (let i = 0; i < 3; i++) await office.hook({ hook_event_name: 'PostToolUseFailure', session_id: 'g1', cwd, tool_name: 'Bash', tool_input: { command: 'npm test' }, error: 'exit 1' });
+  await office.hook({ hook_event_name: 'Stop', session_id: 'g1', cwd });
+  await open(page, office);
+  await page.locator('#recap-bell').click();
+  const r = page.locator('#recap .recap-row', { hasText: 'Fix the flaky test' });
+  await expect(r.locator('.need-what')).toHaveText('finished · 3 failed commands');
+  const quip = await r.locator('.need-quip').textContent();
+  expect(quip).toMatch(/coffee machine|muttering|keyboard/);
+  await page.locator('#recap-close').click();
+  await page.locator('#recap-bell').evaluate(() => { missedSince = 1; missedUntil = serverNow(); refreshMissed(); showRecap(); });
+  await expect(r.locator('.need-quip')).toHaveText(quip);   // drawn again, the same quip
 });

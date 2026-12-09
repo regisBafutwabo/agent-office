@@ -22,6 +22,7 @@ web/              ── the 3D office (Three.js): index.html, office.css and th
 - If you open the office through a tunnel, the tunnel's provider can see the traffic. See [Other devices](remote-access.md#before-you-start-privacy).
 - Prompts and file names are shown in the office, so treat it like your terminal.
 - To keep code out of the office, turn off **Customize → Show code in agent cards and reviews**.
+- To know when you settle a T3 Code thread, the office reads T3 Code's state file (`~/.t3/userdata/statev2.sqlite`, or the `userdata` folder in `T3CODE_HOME`). It opens the file as read-only, and reads only the threads of agents that are in the office. It never writes to the file. The Node server needs Node 22.13 or later for this.
 
 ## Keys
 

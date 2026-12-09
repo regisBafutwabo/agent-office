@@ -91,25 +91,58 @@ export function issueCode(kind, dir = dataDir()) {
   fs.closeSync(fs.openSync(codeFile(kind, code, dir), fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600));
   return code;
 }
-// Wrong pairing codes typed at /api/login. Five within a code's life pause every pairing code for a minute (429). The
-// codes are kept, so a stranger who guesses can't wipe the one a person is about to type. Only well-formed pairing
-// codes count: a garbled request or a launch code says nothing about guessing. Kept in memory, which is enough: only
-// the office holding the port sees the guesses, resetting the count means restarting the office on this computer, and
-// 5 guesses a minute against 31^8 codes that each live 5 minutes leave a guesser no real chance.
-export function wrongCodes({ limit = 5, windowMs = CODES.pair.lifeMs, pauseMs = 60_000 } = {}) {
-  let times = [], until = 0;
-  return {
-    pauseMs,
-    // How long until pairing codes work again, in milliseconds; 0 when they work now.
-    paused: (now = Date.now()) => Math.max(0, until - now),
-    // Counts one wrong pairing code; true when it starts a pause.
-    add(now = Date.now()) {
-      times = [...times.filter(t => now - t < windowMs), now];
-      if (times.length < limit) return false;
-      times = []; until = now + pauseMs;
-      return true;
-    },
+// Wrong pairing codes typed at /api/login, counted for each client (pairingClient). Five from one client within a
+// code's life make that client wait a minute (429), so a stranger who guesses can't lock out the device a person is
+// signing in, or this computer. The codes are kept, so a guesser can't wipe the one a person is about to type. Only
+// well-formed pairing codes count: a garbled request or a launch code says nothing about guessing.
+// A guesser with many internet addresses gets 5 tries from each, so wrong codes from every client through the tunnel
+// count together too: 50 of them pause pairing through the tunnel for a minute. That is about 50 guesses a minute at
+// most, however many addresses they have: against 31^8 codes that each live 5 minutes, about one chance in three
+// billion for each code. It is high enough that one guesser can't set it off alone, and it never pauses this
+// computer. Clients are forgotten once they have nothing left to count; at most `maxClients` are kept, and the one
+// heard from longest ago goes first, so a flood of addresses can't fill the memory. Kept in memory, which is enough:
+// only the office holding the port sees the guesses, and resetting the count means restarting the office on this
+// computer. desktop/src-tauri/src/auth.rs counts the same.
+export function wrongCodes({ limit = 5, tunnelLimit = 50, windowMs = CODES.pair.lifeMs, pauseMs = 60_000, maxClients = 1024 } = {}) {
+  const clients = new Map(), tunnel = { times: [], until: 0 };      // clients: in the order they were last heard from
+  const isTunnel = client => client.startsWith('tunnel');
+  // Counts one in `b`; true when that starts a pause, and the count starts over.
+  const count = (b, max, now) => {
+    b.times = [...b.times.filter(t => now - t < windowMs), now];
+    if (b.times.length < max) return false;
+    b.times = []; b.until = now + pauseMs;
+    return true;
   };
+  const idle = (b, now) => b.until <= now && b.times.every(t => now - t >= windowMs);
+  return {
+    pauseMs, tunnelLimit,
+    // How long until `client` may type a pairing code again, in milliseconds; 0 when it may now.
+    paused: (client, now = Date.now()) => Math.max(0, (clients.get(client)?.until ?? 0) - now, isTunnel(client) ? tunnel.until - now : 0),
+    // Counts one wrong pairing code from `client`. 'tunnel' when that pauses every client through the tunnel,
+    // 'client' when it pauses this client, else null.
+    add(client, now = Date.now()) {
+      let b = clients.get(client);
+      clients.delete(client);
+      if (!b) {
+        if (clients.size >= maxClients) for (const [k, old] of clients) if (idle(old, now)) clients.delete(k);
+        while (clients.size >= maxClients) clients.delete(clients.keys().next().value);
+        b = { times: [], until: 0 };
+      }
+      clients.set(client, b);
+      const mine = count(b, limit, now), all = isTunnel(client) && count(tunnel, tunnelLimit, now);
+      return all ? 'tunnel' : mine ? 'client' : null;
+    },
+    size: () => clients.size,
+  };
+}
+// Who typed a pairing code, for wrongCodes: this computer, or a visitor through the tunnel, told apart by the address
+// Cloudflare puts in Cf-Connecting-IP. Only the tunnel reaches the public address (the office listens on this computer
+// only), and Cloudflare sets that header itself. Without it, or with something that isn't an address, visitors share
+// one count.
+export function pairingClient(via, headers) {
+  if (via === 'local') return 'local';
+  const ip = String(headers['cf-connecting-ip'] ?? '').trim().toLowerCase();
+  return /^[0-9a-f:.]{2,45}$/.test(ip) ? `tunnel:${ip}` : 'tunnel';
 }
 // The kind of code `given` looks like, without touching any file, so a caller can refuse a kind before using it up.
 export const codeKind = given => typeof given === 'string' && Object.keys(CODES).find(kind => CODES[kind].read(given)) || null;

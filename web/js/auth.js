@@ -1,7 +1,7 @@
 // True when built as a static web demo (e.g. GitHub Pages) with no local bridge or desktop server behind it.
 const STATIC_WEB = !!document.querySelector('meta[name="agent-office-static"]');
-// The office's key. It arrives once in the address, #k=… (the app's window, or the link the bridge prints) or a
-// one-time #code=… (the app's "Open in browser", or a link from Connect a device), is kept in this browser only, and
+// The office's key. It arrives once in the address, #k=… (the app's window) or a one-time #code=… (the app's "Open
+// in browser", the link the bridge prints, or a link from Connect a device), is kept in this browser only, and
 // leaves the address at once. A phone, tablet or TV can also type its pairing code (devices.js), which redeem() trades.
 const officeAuth = (() => {
   const KEY = 'agent-office:key', hash = new URLSearchParams(location.hash.slice(1)), given = hash.get('k'), code = hash.get('code');

@@ -1,7 +1,7 @@
 // A stand-in for a Cloudflare Tunnel on this computer: HTTPS with a throwaway self-signed certificate, forwarded to
 // the office over plain HTTP with Host and Origin as the browser sent them, WebSocket upgrades included. Like
-// Cloudflare's edge, it says the visitor came over https (X-Forwarded-Proto, Cf-Visitor), replacing what the browser
-// sent. cloudflared does the same (docs/remote-access.md), so the office sees what it would see from a phone on the internet.
+// Cloudflare's edge, it says the visitor came over https (X-Forwarded-Proto, Cf-Visitor) and names the visitor's
+// address (Cf-Connecting-IP; every device here has the same one), replacing what the browser sent. cloudflared does the same (docs/remote-access.md), so the office sees what it would see from a phone on the internet.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -9,7 +9,7 @@ import https from 'node:https';
 import net from 'node:net';
 import path from 'node:path';
 
-const CLOUDFLARE = { 'x-forwarded-proto': 'https', 'cf-visitor': '{"scheme":"https"}' };
+const CLOUDFLARE = { 'x-forwarded-proto': 'https', 'cf-visitor': '{"scheme":"https"}', 'cf-connecting-ip': '203.0.113.7' };
 
 export async function tunnel(officePort, dir) {
   const key = path.join(dir, 'tunnel-key.pem'), cert = path.join(dir, 'tunnel-cert.pem');
