@@ -669,9 +669,16 @@ test('a sip from a cup is heard as it reaches the lips, an empty hand is not, an
   expect(sip).toEqual([expect.objectContaining({ cue: 'sip', onBus: true })]);
   expect(sip[0].in).toBeCloseTo(.05 + .75, 1);                      // HEAR_LEAD, and the cup on its way up
 
-  // Sipping as often as it likes (every 2.5 to 6 s with a cup in hand), it is heard at most once in 5 s.
-  await page.evaluate(() => { agents.find(x => x.kind === 'main').fidgetIn = 0; });
-  const often = await attention(page, 30);
+  // Sipping every 3 s, it is heard at most once in 5 s. On its own it picks a sip or a look at random, every 2.5 to 6 s,
+  // so 30 s of that now and then held only one sip far enough from the others to be heard.
+  const often = await page.evaluate(async () => { const a = agents.find(x => x.kind === 'main'), t0 = a.animT, out = [];
+    heard.length = 0;
+    for (let i = 0; i < 120; i++) {
+      if (i % 12 === 0) { a.fidget = 'sip'; a.fidgetT = 0; a.fidgetIn = 99; }
+      await agentOffice.advance(.25);
+      for (const h of heard.splice(0)) if (h.cue === 'sip') out.push({ t: +(a.animT - t0).toFixed(2), cue: h.cue });
+    }
+    return out; });
   expect(often.length).toBeGreaterThanOrEqual(2);
   expect(often.length).toBeLessThanOrEqual(6);
   for (const g of gaps(often)) expect(g).toBeGreaterThanOrEqual(5);
