@@ -711,7 +711,11 @@ test('the waiting, stuck and cheering sounds are faint in the background, off wi
   await pose('idle'); await attention(page, 6);
   await pose('raise');
   await page.getByRole('tab', { name: 'Agents' }).click();
-  await selectWithAClick(page);
+  // Muted, the audio rests after 7 s and a click doesn't start it again, so wait for the agent to be picked, not for
+  // the audio: a slow machine gets this far after more than 7 s.
+  await page.evaluate(() => agentOffice.advance(.3));
+  await page.locator('#roster .agent-row').first().click();
+  await expect.poll(() => page.evaluate(() => selected?.kind)).toBe('main');
   await page.evaluate(() => agentOffice.advance(.3));
   await expect.poll(() => speakers(page)).toEqual({ onlyThroughMute: true, level: 0 });
 });
