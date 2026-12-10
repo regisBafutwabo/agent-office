@@ -725,7 +725,9 @@ test('the waiting, stuck and cheering sounds are faint in the background, off wi
   for (const p of ['idle', 'raise', 'idle', 'frazzled', 'idle', 'cheer']) { await pose(p); expect(await attention(page, 6), `${p}, with its sounds off`).toEqual([]); }
   await page.getByLabel('Hear the selected agent at work').check();
 
-  // The speaker button: the sounds still go through soundOut, which is silent.
+  // The speaker button: the sounds still go through soundOut, which is silent. Its level is read at the end, after the
+  // audio rests (7 s muted) and its clock stops, so keep it live from now: its fade to silence is read as it happens.
+  await page.evaluate(() => keepLive(soundOut));
   await page.getByRole('button', { name: 'Mute sounds' }).click();
   await pose('idle'); await attention(page, 6);
   await pose('raise');
