@@ -63,6 +63,7 @@ addEventListener('keydown', e => {
   }
   if (e.key === '[') setLiftOpen(liftEl.classList.contains('collapsed'));
   if (e.key === ']') setPanelOpen(!panelOpen());
+  if ((e.key === 'm' || e.key === 'M') && !e.metaKey && !e.ctrlKey && !e.altKey && !e.repeat) setMuted(!soundMuted());
   if (e.key === '\\') { const show = liftEl.classList.contains('collapsed') && !panelOpen(); setLiftOpen(show); setPanelOpen(show); }
   if (e.target.closest('.panel,.detail,.lift,.toasts,[role=tablist]')) return;   // let focused lists scroll and tabs take arrows
   if (e.key === 'PageUp') { goToFloor(Math.min(floors.length - 1, curFloor.i + 1)); e.preventDefault(); }

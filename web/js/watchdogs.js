@@ -158,20 +158,38 @@ function comeBack(a, state, activity) {
 const soundOn = () => uiPrefs.sound !== false;
 const STEPS = [-3, -2, 0, 2, 3];
 // An agent's pitch follows its project and color, so the same agent sounds the same every day: a few notes around 309 Hz.
-const pitchOf = a => 309 * 2 ** (STEPS[hashStr(`${a.cwd || a.project.key}|${a.color}`) % STEPS.length] / 12);
-let actx = null;
+const CHIME_HZ = 309;
+const pitchOf = a => CHIME_HZ * 2 ** (STEPS[hashStr(`${a.cwd || a.project.key}|${a.color}`) % STEPS.length] / 12);
+let actx = null, soundOut = null;
 function audio() {
-  if (!actx) { const Ctx = window.AudioContext || window.webkitAudioContext; if (!Ctx) return null; actx = new Ctx(); }
+  if (!actx) {
+    const Ctx = window.AudioContext || window.webkitAudioContext; if (!Ctx) return null;
+    actx = new Ctx(); soundOut = actx.createGain(); soundOut.gain.value = soundMuted() ? 0 : 1; soundOut.connect(actx.destination);
+  }
   if (actx.state === 'suspended') actx.resume().catch(() => {});
   return actx;
 }
-['pointerdown', 'keydown'].forEach(ev => addEventListener(ev, () => { if (soundOn()) audio(); }, { passive: true }));
-function tone(t, freq, vol, len) {
+// The speaker button silences everything the office plays, chimes and agents alike: every sound goes out through
+// soundOut. It fades rather than cuts, so a sound already playing never clicks off. The checkboxes in Customize choose
+// which sounds play; this only says whether you hear them right now.
+const soundMuted = () => uiPrefs.mute === true;
+function setMuted(on) {
+  if (on !== soundMuted()) { uiPrefs.mute = on; saveUi(); }
+  const b = $('#mute-btn'); b.setAttribute('aria-pressed', on); b.title = on ? 'Turn sounds back on  M' : 'Mute sounds  M';
+  $('#try-muted').hidden = !on;
+  if (!soundOut) return;
+  const g = soundOut.gain, now = actx.currentTime;
+  holdParam(g, now); g.linearRampToValueAtTime(on ? 0 : 1, now + .15);
+}
+setMuted(soundMuted());
+$('#mute-btn').onclick = () => setMuted(!soundMuted());
+['pointerdown', 'keydown'].forEach(ev => addEventListener(ev, () => { if (soundOn() || hearOn()) audio(); }, { passive: true }));
+function tone(t, freq, vol, len, dest = soundOut) {
   const o = actx.createOscillator(), v = actx.createGain();
   o.type = 'sine'; o.frequency.value = freq;
   v.gain.setValueAtTime(0, t); v.gain.linearRampToValueAtTime(vol, t + .015);   // a short fade-in, so it never clicks
   v.gain.exponentialRampToValueAtTime(.001, t + len);
-  o.connect(v); v.connect(actx.destination); o.start(t); o.stop(t + len + .02);
+  o.connect(v); v.connect(dest); o.start(t); o.stop(t + len + .02);
 }
 const lastChime = new Map();
 function chime(kind, a, preview) {
@@ -180,10 +198,12 @@ function chime(kind, a, preview) {
   if (!preview && now - (lastChime.get(k) || -1e9) < 4000) return;   // PermissionRequest and Notification both report one prompt
   lastChime.set(k, now);
   if (!audio() || actx.state !== 'running' && !preview) return;
-  const f = pitchOf(a), t = actx.currentTime + .03;
-  if (kind === 'done') tone(t, f, .2, 1.15);                                                  // one tone
-  else if (kind === 'needs') { tone(t, f, .15, .45); tone(t + .2, f * 4 / 3, .17, 1); }      // two, rising: "hey?"
-  else if (kind === 'merged') [1, 5 / 4, 3 / 2].forEach((m, i) => tone(t + i * .14, f * m, i === 2 ? .18 : .13, i === 2 ? 1.2 : .5));
+  chimeNotes(kind, pitchOf(a), actx.currentTime + .03);
+}
+function chimeNotes(kind, f, t, dest) {
+  if (kind === 'done') tone(t, f, .2, 1.15, dest);                                                  // one tone
+  else if (kind === 'needs') { tone(t, f, .15, .45, dest); tone(t + .2, f * 4 / 3, .17, 1, dest); }   // two, rising: "hey?"
+  else if (kind === 'merged') [1, 5 / 4, 3 / 2].forEach((m, i) => tone(t + i * .14, f * m, i === 2 ? .18 : .13, i === 2 ? 1.2 : .5, dest));
 }
 // While the tab is in the background, its title says who's done or waiting, until you look again.
 const baseTitle = document.title, unseen = [];
