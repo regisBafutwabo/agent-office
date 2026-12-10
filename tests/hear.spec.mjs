@@ -5,9 +5,10 @@ const edit = (office, file, id = 'h1') => office.hook({ hook_event_name: 'PreToo
 
 // Notes every sound the office plays (each cue in foley.js, with its options, the bus it goes to and how soon it's
 // due), every Web Audio source it starts, every linear fade (with the audio time it was set at), and every connection
-// between audio nodes. keepLive(node) lets a test read the node's levels as they are now: Chromium updates an
-// AudioParam's value only while a sound flows through its node, so between two sounds it reads what the level was at
-// the last one. A silent source keeps one flowing.
+// between audio nodes. A fade's length counts from the time it was set: on a slow machine the audio clock runs on for
+// seconds before a test can read it. keepLive(node) lets a test read the node's levels as they are now: Chromium
+// updates an AudioParam's value only while a sound flows through its node, so between two sounds it reads what the
+// level was at the last one. A silent source keeps one flowing.
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
     window.started = 0;
