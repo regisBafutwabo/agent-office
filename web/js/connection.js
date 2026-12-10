@@ -3,7 +3,13 @@ function connectLive() {
   let ws;
   try { ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws', officeAuth.protocols()); }
   catch (_) { startDemo(); return; }
-  const fallback = setTimeout(() => { if (!live.everConnected) { try { ws.close(); } catch (_) {} explainLocked(); startDemo(); } }, 2500);
+  // No answer in 2.5 s: show the demo. The wait is ten turns of 250 ms, not one timer: a page busy building the 3D
+  // office (a phone, or a computer that draws in software) can be away for seconds while the office's answer waits in
+  // line, and a single timer would fire first and close a connection the office had already accepted.
+  let turns = 0, fallback = 0;
+  const nextTurn = () => { fallback = setTimeout(() => { if (live.everConnected) return; if (++turns < 10) { nextTurn(); return; }
+    try { ws.close(); } catch (_) {} explainLocked(); startDemo(); }, 250); };
+  nextTurn();
   live.ws = ws;
   ws.onopen = () => { live.connected = live.everConnected = true; live.openedAt = Date.now(); clearTimeout(fallback); setModeLine(); sendPresence(); loadSetup();
     if (musicOn) ws.send(JSON.stringify({ type: 'music', on: true }));
