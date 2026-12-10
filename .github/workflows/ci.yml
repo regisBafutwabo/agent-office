@@ -44,11 +44,12 @@ jobs:
   # "Protect main" ruleset requires. Shards split the tests one by one (--fully-parallel, still with one worker), not
   # file by file, so a file of long tests such as devices.spec.mjs doesn't fill a shard on its own. Each shard gets the
   # same number of tests, in order, not the same time: hear.spec.mjs has 16+ tests of 20 s to 2.5 min here, and with
-  # four shards the one that got most of them ran past 15 minutes.
+  # four shards the one that got most of them ran past 15 minutes. Even with eight, the shard that gets most of
+  # hear.spec.mjs takes 9 to 15 minutes, as fast as the runner draws, so its limit leaves room for a slow runner.
   browser-shard:
     name: Office page in a browser (shard ${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
