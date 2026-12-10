@@ -270,6 +270,41 @@ test('every sound is short, can be heard, and is quieter than the chime', async 
   }
 });
 
+// The agent's own small sounds (a throat cleared, knocks, a sigh, a cheer, a sip), rendered offline as the office mixes
+// them with the camera close. Each must be heard, stay soft, and start and end at silence, so none clicks.
+test('the waiting, stuck, cheering and sipping sounds are soft, and start and end without a click', async ({ page, office }) => {
+  await open(page, office);
+  const renders = await page.evaluate(async () => {
+    const RATE = 48000, AT = .1, out = [];
+    const cues = [['throatClear', {}], ['knuckleTap', {}], ['sigh', {}], ['cheer', {}], ['cheer', { big: true }], ['sip', {}]];
+    for (const [cue, o] of cues) for (const seed of [1, 2, 3]) {
+      let s = seed; const rng = () => (s = (Math.imul(1664525, s) + 1013904223) >>> 0) / 4294967296;
+      const ctx = new OfflineAudioContext(1, 3 * RATE, RATE), bus = ctx.createGain();
+      bus.gain.value = HEAR_GAIN; bus.connect(ctx.destination);
+      FOLEY[cue](ctx, bus, AT, { gain: 1, rng, ...o });
+      const d = (await ctx.startRendering()).getChannelData(0), at = AT * RATE, ms = RATE / 1000;
+      let peak = 0, loud = 0, last = 0, sum = 0;
+      for (let i = 0; i < d.length; i++) { peak = Math.max(peak, Math.abs(d[i])); sum += d[i]; if (Math.abs(d[i]) > 1e-5) last = i; }
+      for (let i = 0; i + 50 * ms <= d.length; i += 10 * ms) { let e = 0; for (let j = i; j < i + 50 * ms; j++) e += d[j] * d[j]; loud = Math.max(loud, Math.sqrt(e / (50 * ms))); }
+      const edge = (from, to) => { let m = 0; for (let i = Math.max(0, from); i < to; i++) m = Math.max(m, Math.abs(d[i])); return m; };
+      out.push({ name: `${cue} ${JSON.stringify(o)} seed ${seed}`, peak, loud, before: edge(0, at), onset: edge(at, at + ms / 4) / peak,
+        tail: edge(last - 2 * ms, last + 1) / peak, mean: sum / (last - at), seconds: (last - at) / RATE });
+    }
+    return out;
+  });
+  const dB = v => 20 * Math.log10(v);
+  for (const r of renders) {
+    expect(dB(r.loud), `${r.name}: heard (loudest 50 ms at ${dB(r.loud).toFixed(1)} dBFS)`).toBeGreaterThan(-50);
+    expect(dB(r.loud), `${r.name}: soft, under the room (loudest 50 ms at ${dB(r.loud).toFixed(1)} dBFS)`).toBeLessThan(-30);
+    expect(r.peak, `${r.name}: far from clipping (peak ${r.peak.toFixed(3)})`).toBeLessThan(.5);
+    expect(r.before, `${r.name}: silent before it starts`).toBe(0);
+    expect(r.onset, `${r.name}: fades in, no click at the start (${(r.onset * 100).toFixed(1)}% of its peak in the first 0.25 ms)`).toBeLessThan(.1);
+    expect(r.tail, `${r.name}: fades out, no click at the end (${(r.tail * 100).toFixed(1)}% of its peak in the last 2 ms)`).toBeLessThan(.1);
+    expect(Math.abs(r.mean), `${r.name}: no DC offset`).toBeLessThan(r.peak * .01);
+    expect(r.seconds, `${r.name}: over in ${r.seconds.toFixed(2)} s`).toBeLessThan(1.4);
+  }
+});
+
 // What feeds the speakers directly, and soundOut's level now. Poll it to wait for a fade to finish.
 const speakers = page => page.evaluate(() => { keepLive(soundOut);
   return { onlyThroughMute: wires.filter(([, to]) => to === actx.destination).every(([from]) => from === soundOut), level: soundOut.gain.value }; });
