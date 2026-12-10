@@ -5,9 +5,10 @@ const edit = (office, file, id = 'h1') => office.hook({ hook_event_name: 'PreToo
 
 // Notes every sound the office plays (each cue in foley.js, with its options, the bus it goes to and how soon it's
 // due), every Web Audio source it starts, every linear fade (with the audio time it was set at), and every connection
-// between audio nodes. keepLive(node) lets a test read the node's levels as they are now: Chromium updates an
-// AudioParam's value only while a sound flows through its node, so between two sounds it reads what the level was at
-// the last one. A silent source keeps one flowing.
+// between audio nodes. A fade's length counts from the time it was set: on a slow machine the audio clock runs on for
+// seconds before a test can read it. keepLive(node) lets a test read the node's levels as they are now: Chromium
+// updates an AudioParam's value only while a sound flows through its node, so between two sounds it reads what the
+// level was at the last one. A silent source keeps one flowing.
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
     window.started = 0;
@@ -15,11 +16,16 @@ test.beforeEach(async ({ page }) => {
     AudioNode.prototype.connect = function (to, ...a) { wires.push([this, to]); return connect.call(this, to, ...a); };
     for (const N of [AudioBufferSourceNode, OscillatorNode]) { const start = N.prototype.start; N.prototype.start = function (...a) { started++; return start.apply(this, a); }; }
     window.keepLive = node => { if (node.live) return; const p = node.live = actx.createConstantSource(); p.offset.value = 0; p.connect(node); p.start(); };
+    // How soon a sound is due, from the audio time the office last read. Chromium's audio clock can move on by a whole
+    // audio callback (5 to 40 ms) between the office reading it and a second read here, in one go of the page.
+    const clock = Object.getOwnPropertyDescriptor(BaseAudioContext.prototype, 'currentTime');
+    Object.defineProperty(BaseAudioContext.prototype, 'currentTime', { configurable: true, get() { return this.readAt = clock.get.call(this); } });
+    window.dueIn = (ctx, t) => t - (ctx.readAt ?? ctx.currentTime);
     window.ramps = []; const ramp = AudioParam.prototype.linearRampToValueAtTime;
     AudioParam.prototype.linearRampToValueAtTime = function (v, t) { ramps.push({ param: this, v, t, at: actx?.currentTime }); return ramp.call(this, v, t); };
     addEventListener('DOMContentLoaded', () => {
       window.heard = [];
-      for (const [k, f] of Object.entries(FOLEY)) if (typeof f === 'function' && k !== 'typingSchedule') FOLEY[k] = (ctx, dest, t, o) => { heard.push({ cue: k, dest, in: t - ctx.currentTime, ...o, rng: undefined }); return f(ctx, dest, t, o); };
+      for (const [k, f] of Object.entries(FOLEY)) if (typeof f === 'function' && k !== 'typingSchedule') FOLEY[k] = (ctx, dest, t, o) => { heard.push({ cue: k, dest, in: dueIn(ctx, t), ...o, rng: undefined }); return f(ctx, dest, t, o); };
     });
   });
 });
@@ -264,6 +270,41 @@ test('every sound is short, can be heard, and is quieter than the chime', async 
   }
 });
 
+// The agent's own small sounds (a throat cleared, knocks, a sigh, a cheer, a sip), rendered offline as the office mixes
+// them with the camera close. Each must be heard, stay soft, and start and end at silence, so none clicks.
+test('the waiting, stuck, cheering and sipping sounds are soft, and start and end without a click', async ({ page, office }) => {
+  await open(page, office);
+  const renders = await page.evaluate(async () => {
+    const RATE = 48000, AT = .1, out = [];
+    const cues = [['throatClear', {}], ['knuckleTap', {}], ['sigh', {}], ['cheer', {}], ['cheer', { big: true }], ['sip', {}]];
+    for (const [cue, o] of cues) for (const seed of [1, 2, 3]) {
+      let s = seed; const rng = () => (s = (Math.imul(1664525, s) + 1013904223) >>> 0) / 4294967296;
+      const ctx = new OfflineAudioContext(1, 3 * RATE, RATE), bus = ctx.createGain();
+      bus.gain.value = HEAR_GAIN; bus.connect(ctx.destination);
+      FOLEY[cue](ctx, bus, AT, { gain: 1, rng, ...o });
+      const d = (await ctx.startRendering()).getChannelData(0), at = AT * RATE, ms = RATE / 1000;
+      let peak = 0, loud = 0, last = 0, sum = 0;
+      for (let i = 0; i < d.length; i++) { peak = Math.max(peak, Math.abs(d[i])); sum += d[i]; if (Math.abs(d[i]) > 1e-5) last = i; }
+      for (let i = 0; i + 50 * ms <= d.length; i += 10 * ms) { let e = 0; for (let j = i; j < i + 50 * ms; j++) e += d[j] * d[j]; loud = Math.max(loud, Math.sqrt(e / (50 * ms))); }
+      const edge = (from, to) => { let m = 0; for (let i = Math.max(0, from); i < to; i++) m = Math.max(m, Math.abs(d[i])); return m; };
+      out.push({ name: `${cue} ${JSON.stringify(o)} seed ${seed}`, peak, loud, before: edge(0, at), onset: edge(at, at + ms / 4) / peak,
+        tail: edge(last - 2 * ms, last + 1) / peak, mean: sum / (last - at), seconds: (last - at) / RATE });
+    }
+    return out;
+  });
+  const dB = v => 20 * Math.log10(v);
+  for (const r of renders) {
+    expect(dB(r.loud), `${r.name}: heard (loudest 50 ms at ${dB(r.loud).toFixed(1)} dBFS)`).toBeGreaterThan(-50);
+    expect(dB(r.loud), `${r.name}: soft, under the room (loudest 50 ms at ${dB(r.loud).toFixed(1)} dBFS)`).toBeLessThan(-30);
+    expect(r.peak, `${r.name}: far from clipping (peak ${r.peak.toFixed(3)})`).toBeLessThan(.5);
+    expect(r.before, `${r.name}: silent before it starts`).toBe(0);
+    expect(r.onset, `${r.name}: fades in, no click at the start (${(r.onset * 100).toFixed(1)}% of its peak in the first 0.25 ms)`).toBeLessThan(.1);
+    expect(r.tail, `${r.name}: fades out, no click at the end (${(r.tail * 100).toFixed(1)}% of its peak in the last 2 ms)`).toBeLessThan(.1);
+    expect(Math.abs(r.mean), `${r.name}: no DC offset`).toBeLessThan(r.peak * .01);
+    expect(r.seconds, `${r.name}: over in ${r.seconds.toFixed(2)} s`).toBeLessThan(1.4);
+  }
+});
+
 // What feeds the speakers directly, and soundOut's level now. Poll it to wait for a fade to finish.
 const speakers = page => page.evaluate(() => { keepLive(soundOut);
   return { onlyThroughMute: wires.filter(([, to]) => to === actx.destination).every(([from]) => from === soundOut), level: soundOut.gain.value }; });
@@ -429,17 +470,22 @@ const watchDoors = page => page.evaluate(() => {
   for (const k of ['doorOpen', 'doorClose']) {
     const f = FOLEY[k];
     FOLEY[k] = (ctx, dest, t, o) => { const lp = wires.findLast(([from]) => from === dest)?.[1], bus = listening.find(s => s.a.kind === 'main');
-      doors.push({ cue: k, lift: lift.open, gain: dest.gain.value, hz: lp?.frequency.value, in: t - ctx.currentTime, throughBus: wires.some(([from, to]) => from === lp && to === bus?.near), dest });
+      doors.push({ cue: k, lift: lift.open, gain: dest.gain.value, hz: lp?.frequency.value, in: dueIn(ctx, t), throughBus: wires.some(([from, to]) => from === lp && to === bus?.near), dest });
       return f(ctx, dest, t, o); };
   }
 });
 // Where a bus's fade has got to on the audio clock, which the doors copy. Tests run the office faster than that clock,
 // so wait for a fade to finish there before an agent reaches the doors.
 const settled = (page, gain) => expect.poll(() => page.evaluate(() => hearLevel(listening[0], actx.currentTime).gain)).toBeCloseTo(gain, 2);
-// Runs the office until `done` (an expression of the agent `a`) is true, and says whether it got there.
+// Runs the office until `done` (an expression of the agent `a`) is true, and says whether it got there. It runs in one
+// go, so the page takes no messages meanwhile: after a hook, wait for it to land first (landed).
 const until = (page, done) => page.evaluate(async done => { const a = agents.find(x => x.kind === 'main'), ok = new Function('a', 'return ' + done);
   for (let i = 0; i < 600 && !ok(a); i++) await agentOffice.advance(.1); return ok(a); }, done);
-const goTo = (page, where) => page.evaluate(where => { const a = agents.find(x => x.kind === 'main'); heard.length = 0;
+// Waits for a hook the test sent to reach the office, seen as `done` (an expression of the agent `a`) coming true.
+const landed = (page, done) => expect.poll(() => page.evaluate(done => new Function('a', 'return ' + done)(agents.find(x => x.kind === 'main')), done)).toBe(true);
+// Sends the agent somewhere, and keeps it there: on a break it would drift to another spot after 45 s of real time, and
+// on a slow machine a test runs that long.
+const goTo = (page, where) => page.evaluate(where => { const a = agents.find(x => x.kind === 'main'); heard.length = 0; a.nextRoam = Infinity;
   place(a, where === 'home' ? a.home : where === 'lift' ? DOOR : freeSpots([where], a.floor)[0], true); }, where);
 
 test('the lift doors are heard opening and shutting as the agent you follow leaves through them, in time with them', async ({ page, office }) => {
@@ -448,6 +494,7 @@ test('the lift doors are heard opening and shutting as the agent you follow leav
   await settled(page, 1);
   await watchDoors(page);
   await office.hook({ hook_event_name: 'SessionEnd', session_id: 'h1', cwd });
+  await landed(page, 'a.exiting');
   expect(await until(page, '!agents.includes(a)')).toBe(true);
   await page.evaluate(() => agentOffice.advance(.5));
   const d = await page.evaluate(() => doors.map(({ dest, ...x }) => ({ ...x, fades: ramps.some(r => r.param === dest.gain) })));
@@ -477,6 +524,7 @@ test('at the coffee bar the machine runs while the hands wait, then the cup come
 
   await page.evaluate(() => { agents.find(x => x.kind === 'main').arrivedAt = -1e9; });   // at the bar long enough to move on
   await edit(office, 'cart.js');                                   // back to work: it carries the cup and puts it down to type
+  await landed(page, 'a.busy');
   expect(await until(page, 'a.cupDown.visible')).toBe(true);
   await page.evaluate(() => agentOffice.advance(.1));
   const visit = await page.evaluate(() => heard.map(h => h.cue).filter(c => ['coffeeMachine', 'cupPickUp', 'cupSetDown'].includes(c)));
@@ -663,7 +711,11 @@ test('the waiting, stuck and cheering sounds are faint in the background, off wi
   await pose('idle'); await attention(page, 6);
   await pose('raise');
   await page.getByRole('tab', { name: 'Agents' }).click();
-  await selectWithAClick(page);
+  // Muted, the audio rests after 7 s and a click doesn't start it again, so wait for the agent to be picked, not for
+  // the audio: a slow machine gets this far after more than 7 s.
+  await page.evaluate(() => agentOffice.advance(.3));
+  await page.locator('#roster .agent-row').first().click();
+  await expect.poll(() => page.evaluate(() => selected?.kind)).toBe('main');
   await page.evaluate(() => agentOffice.advance(.3));
   await expect.poll(() => speakers(page)).toEqual({ onlyThroughMute: true, level: 0 });
 });
