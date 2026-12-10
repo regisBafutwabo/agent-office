@@ -388,12 +388,13 @@ const TRIES = {
 };
 const tally = list => list.reduce((n, k) => (n[k] = (n[k] || 0) + 1, n), {});
 // Opens Customize and plays the buttons in `names` one after the other. Each is heard on its own bus, as loud as a
-// selected agent, and the one before it fades out.
-async function tryEach(page, office, names) {
+// selected agent, and the one before it fades out. `after` is played first, not checked, so the first one fades it out.
+async function tryEach(page, office, names, after) {
   await office.hook({ hook_event_name: 'SessionStart', session_id: 'h1', cwd });
   await open(page, office);
   await page.getByRole('tab', { name: 'Customize' }).click();
   const sounds = page.getByRole('group', { name: 'Try the sounds' });
+  if (after) await sounds.getByRole('button', { name: after, exact: true }).click();
   for (const [i, name] of names.entries()) {
     await page.evaluate(() => { heard.length = 0; ramps.length = 0; window.before = { bus: soundTrial, started }; });
     await sounds.getByRole('button', { name, exact: true }).click();
@@ -406,7 +407,7 @@ async function tryEach(page, office, names) {
     expect(got.level, `${name}: as loud as a selected agent, or a chime`).toBeCloseTo(name === 'Chime' ? 1 : got.focused, 5);
     expect(got.sources, `${name}: real Web Audio sources`).toBeGreaterThan(0);
     if (name === 'Chime') expect(got.sources, 'the two notes that knock, then the one that hums').toBe(3);
-    if (i > 0) { expect(got.fade, `${name}: the one before fades out`).toBeGreaterThan(.1); expect(got.fade).toBeLessThanOrEqual(.21); }
+    if (i > 0 || after) { expect(got.fade, `${name}: the one before fades out`).toBeGreaterThan(.1); expect(got.fade).toBeLessThanOrEqual(.21); }
   }
   return sounds;
 }
@@ -417,7 +418,7 @@ test('Customize plays each sound of the office to try, one at a time', async ({ 
 });
 
 test('Customize plays the waiting, stuck, cheering and sipping sounds and the chime to try, and none while the speaker button mutes them', async ({ page, office }) => {
-  const sounds = await tryEach(page, office, ['Waiting', 'Stuck', 'Cheer', 'Sip', 'Chime']);
+  const sounds = await tryEach(page, office, ['Waiting', 'Stuck', 'Cheer', 'Sip', 'Chime'], 'Arcade');
   await expect(page.locator('#try-muted')).toBeHidden();
   await page.getByRole('button', { name: 'Mute sounds' }).click();
   await expect(page.getByText('Sounds are muted.')).toBeVisible();
