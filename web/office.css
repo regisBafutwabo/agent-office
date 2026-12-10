@@ -275,6 +275,8 @@ details.cust-agent[open] summary::after{transform:rotate(180deg)}
 .fix-setting{display:grid;gap:var(--sp-2)}
 .fix-setting .pack-intro{margin-bottom:0}
 .fix-setting .note{margin-top:0}
+.fix-show{margin:0;padding:0;border:0;min-width:0}
+.fix-show legend{padding:0 var(--sp-2);margin-bottom:var(--sp-1);font:500 var(--fs-body)/16px var(--font-b);color:var(--ink-2)}
 .note.fix-error,.city-picker .fixes-note.bad{color:var(--s-err)}
 .fixes{width:min(520px,calc(100% - 32px))}
 .fixes header{display:flex;align-items:flex-start;gap:var(--sp-3)}

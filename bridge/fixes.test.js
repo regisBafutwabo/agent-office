@@ -17,14 +17,21 @@ function office() {
     done: () => { delete process.env.FAKE_GH_DIR; fs.rmSync(dir, { recursive: true, force: true }); } };
 }
 
+const by = author => ({ kind: 'author', author }), REVIEW = { kind: 'review' };
 test('a repository and an author must be names GitHub could have; no author means Cursor', () => {
-  assert.deepEqual(parseConfig({ repo: ' acme/shop ' }), { repo: 'acme/shop', author: 'app/cursor' });
-  assert.deepEqual(parseConfig({ repo: 'my-org/web.app_2', author: 'octocat' }), { repo: 'my-org/web.app_2', author: 'octocat' });
-  assert.deepEqual(parseConfig({ repo: 'acme/shop', author: 'app/renovate' }).author, 'app/renovate');
+  assert.deepEqual(parseConfig({ repo: ' acme/shop ' }), { repo: 'acme/shop', filter: by('app/cursor') });
+  assert.deepEqual(parseConfig({ repo: 'my-org/web.app_2', filter: by(' octocat ') }), { repo: 'my-org/web.app_2', filter: by('octocat') });
+  assert.deepEqual(parseConfig({ repo: 'acme/shop', filter: { kind: 'author' } }).filter, by('app/cursor'));
+  assert.deepEqual(parseConfig({ repo: 'acme/shop', filter: { kind: 'review', author: 'octocat' } }), { repo: 'acme/shop', filter: REVIEW });
+  assert.deepEqual(parseConfig({ repo: 'acme/shop', author: 'app/renovate' }).filter, by('app/renovate'), 'a file saved before there were filters');
   for (const repo of ['', 'shop', 'acme/shop/pulls', 'https://github.com/acme/shop', 'acme/ shop', 'acme/shop;rm', 'ácme/shop', '-x/shop', 'acme.co/shop', `a/${'x'.repeat(101)}`, null])
     assert.equal(parseConfig({ repo }), null, String(repo));
-  for (const author of ['bot/cursor', 'app/', 'me me', '--help', 'app/cursor;x'])
+  for (const author of ['bot/cursor', 'app/', 'me me', '--help', 'app/cursor;x']) {
     assert.equal(parseConfig({ repo: 'acme/shop', author }), null, author);
+    assert.equal(parseConfig({ repo: 'acme/shop', filter: by(author) }), null, author);
+  }
+  for (const filter of ['review', { kind: 'mine' }, {}, [], 1])
+    assert.equal(parseConfig({ repo: 'acme/shop', filter }), null, JSON.stringify(filter));
 });
 
 test('the setting lives in a private file, never read through a link, and an empty repository turns the bench off', () => {
@@ -33,19 +40,24 @@ test('the setting lives in a private file, never read through a link, and an emp
     assert.equal(fixConfig(o.dir), null, 'off until a repository is set');
     assert.equal(saveConfig({ repo: 'acme/shop;rm -rf' }, o.dir), null);
     assert.ok(!fs.existsSync(file));
-    assert.deepEqual(saveConfig({ repo: 'acme/shop', author: '' }, o.dir), { repo: 'acme/shop', author: 'app/cursor' });
+    assert.deepEqual(saveConfig({ repo: 'acme/shop', filter: by('') }, o.dir), { repo: 'acme/shop', filter: by('app/cursor') });
     assert.equal(fs.statSync(file).mode & 0o777, 0o600);
-    assert.deepEqual(fixConfig(o.dir), { repo: 'acme/shop', author: 'app/cursor' });
+    assert.equal(fs.readFileSync(file, 'utf8'), '{"repo":"acme/shop","filter":{"kind":"author","author":"app/cursor"}}\n', 'the file fixes.rs writes');
+    assert.deepEqual(fixConfig(o.dir), { repo: 'acme/shop', filter: by('app/cursor') });
+    saveConfig({ repo: 'acme/shop', filter: REVIEW }, o.dir);
+    assert.deepEqual(fixConfig(o.dir), { repo: 'acme/shop', filter: REVIEW });
+    fs.writeFileSync(file, '{"repo":"acme/shop","author":"octocat"}\n');
+    assert.deepEqual(fixConfig(o.dir), { repo: 'acme/shop', filter: by('octocat') }, 'a file saved before there were filters');
     const elsewhere = path.join(o.dir, 'elsewhere.json');
     fs.writeFileSync(elsewhere, JSON.stringify({ repo: 'planted/repo' })); fs.rmSync(file); fs.symlinkSync(elsewhere, file);
     assert.equal(fixConfig(o.dir), null, 'a link is not followed');
     saveConfig({ repo: 'acme/shop' }, o.dir);
     assert.equal(JSON.parse(fs.readFileSync(elsewhere, 'utf8')).repo, 'planted/repo', 'the file the link named is untouched');
     assert.ok(fs.lstatSync(file).isFile());
-    assert.deepEqual(saveConfig({ repo: '' }, o.dir), { repo: null, author: 'app/cursor' });
+    assert.deepEqual(saveConfig({ repo: '' }, o.dir), { repo: null, filter: by('app/cursor') });
     assert.ok(!fs.existsSync(file)); assert.equal(fixConfig(o.dir), null);
     process.env.AGENT_OFFICE_FIX_REPO = 'acme/api';
-    assert.deepEqual(fixConfig(o.dir), { repo: 'acme/api', author: 'app/cursor', env: true });
+    assert.deepEqual(fixConfig(o.dir), { repo: 'acme/api', filter: by('app/cursor'), env: true });
   } finally { delete process.env.AGENT_OFFICE_FIX_REPO; o.done(); }
 });
 
@@ -74,7 +86,7 @@ test('gh reads both lists for the last week, and pages share one reading for a m
     o.gh('ok'); saveConfig({ repo: 'acme/shop' }, o.dir);
     const r = await fixes(o.dir, { gh: GH, now: NOW });
     assert.equal(r.ok, true); assert.equal(r.stale, false);
-    assert.deepEqual([r.repo, r.author, r.openCount, r.mergedCount, r.open.length, r.merged[0].number], ['acme/shop', 'app/cursor', 5, 2, 5, 404]);
+    assert.deepEqual([r.repo, r.filter, r.openCount, r.mergedCount, r.open.length, r.merged[0].number], ['acme/shop', by('app/cursor'), 5, 2, 5, 404]);
     const calls = o.calls();
     assert.equal(calls.length, 2, calls.join('\n'));
     assert.ok(calls.every(c => c.startsWith('pr list --repo=acme/shop --author=app/cursor --limit=100 ')), calls.join('\n'));
@@ -83,10 +95,23 @@ test('gh reads both lists for the last week, and pages share one reading for a m
     assert.equal(o.calls().length, 2, 'within a minute: the same reading');
     await fixes(o.dir, { gh: GH, now: NOW + 61_000 });
     assert.equal(o.calls().length, 4);
-    o.gh('empty'); saveConfig({ repo: 'acme/shop', author: 'app/renovate' }, o.dir);
+    o.gh('empty'); saveConfig({ repo: 'acme/shop', filter: by('app/renovate') }, o.dir);
     const none = await fixes(o.dir, { gh: GH, now: NOW });
-    assert.deepEqual([none.ok, none.openCount, none.mergedCount, none.author], [true, 0, 0, 'app/renovate']);
+    assert.deepEqual([none.ok, none.openCount, none.mergedCount, none.filter], [true, 0, 0, by('app/renovate')]);
     assert.match(o.calls().at(-1), /^api repos\/acme\/shop /, 'nothing found: the repository is checked');
+  } finally { o.done(); }
+});
+
+test('the review view reads the open pull requests that wait for gh\'s account, and no merged list', async () => {
+  const o = office();
+  try {
+    o.gh('ok'); saveConfig({ repo: 'acme/shop', filter: REVIEW }, o.dir);
+    const r = await fixes(o.dir, { gh: GH, now: NOW });
+    assert.deepEqual([r.ok, r.filter, r.openCount, r.open.map(p => [p.number, p.checks])], [true, REVIEW, 2, [[415, 'pass'], [398, 'running']]]);
+    assert.ok(!('mergedCount' in r) && !('merged' in r), 'a merged pull request waits for no one');
+    assert.deepEqual(o.calls(), ['pr list --repo=acme/shop --search=review-requested:@me --limit=100 --state=open --json=number,title,url,headRefName,isDraft,updatedAt,statusCheckRollup']);
+    o.gh('empty'); saveConfig({ repo: 'acme/shop', filter: REVIEW }, o.dir);
+    assert.deepEqual([(await fixes(o.dir, { gh: GH, now: NOW })).openCount, o.calls().at(-1)], [0, 'api repos/acme/shop --jq=.full_name'], 'nothing found: the repository is checked');
   } finally { o.done(); }
 });
 
@@ -97,7 +122,7 @@ test('each way gh fails has its reason; after a good reading the list stays, mar
     for (const [mode, reason] of [['signed-out', 'signed-out'], ['no-repo', 'no-repo'], ['garbage', 'failed']]) {
       o.gh(mode); saveConfig({ repo: 'acme/shop' }, o.dir);
       const r = await fixes(o.dir, { gh: GH, now: NOW });
-      assert.deepEqual({ ...r, at: typeof r.at }, { ok: false, repo: 'acme/shop', author: 'app/cursor', env: false, reason, at: 'number' }, mode);
+      assert.deepEqual({ ...r, at: typeof r.at }, { ok: false, repo: 'acme/shop', filter: by('app/cursor'), env: false, reason, at: 'number' }, mode);
     }
     saveConfig({ repo: 'acme/shop' }, o.dir);
     assert.equal((await fixes(o.dir, { gh: path.join(o.dir, 'no-such-gh'), now: NOW })).reason, 'no-gh');
@@ -112,7 +137,7 @@ test('each way gh fails has its reason; after a good reading the list stays, mar
     assert.deepEqual({ ...stale, stale: false, reason: undefined }, { ...good, reason: undefined }, 'the last good list, read at its own time');
     assert.deepEqual([stale.stale, stale.reason], [true, 'signed-out']);
     saveConfig({ repo: '' }, o.dir);
-    assert.deepEqual(await fixes(o.dir, { gh: GH }), { ok: false, reason: 'off', repo: null, author: 'app/cursor' });
+    assert.deepEqual(await fixes(o.dir, { gh: GH }), { ok: false, reason: 'off', repo: null, filter: by('app/cursor') });
   } finally { o.done(); }
 });
 

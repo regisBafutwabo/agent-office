@@ -10,7 +10,11 @@
   const fail = (text, code = 1) => { process.stderr.write(text + '\n'); process.exit(code); };
   if (mode === 'signed-out') fail('To get started with GitHub CLI, please run:  gh auth login\nAlternatively, populate the GH_TOKEN environment variable with a GitHub API authentication token.', 4);
   if (mode === 'garbage') { process.stdout.write('not json\n'); return; }
+  // `gh api user/repos… --jq=.[].full_name`: your repositories, one name a line.
+  if (args[0] === 'api' && args[1].startsWith('user/repos?')) { process.stdout.write(mode === 'ok' ? prs.repos.join('\n') + '\n' : ''); return; }
   if (args[0] === 'api') { if (mode === 'no-repo') fail('gh: Not Found (HTTP 404)'); process.stdout.write('acme/shop\n'); return; }
-  const kind = args.includes('--state=merged') ? 'merged' : 'open';
+  // Not searched by author or review, gh asks for the repository itself, and says when GitHub has none by that name.
+  const kind = args.includes('--json=author') ? 'authors' : args.includes('--search=review-requested:@me') ? 'review' : args.includes('--state=merged') ? 'merged' : 'open';
+  if (kind === 'authors' && mode === 'no-repo') fail("GraphQL: Could not resolve to a Repository with the name 'acme/gone'. (repository)");
   process.stdout.write(JSON.stringify(mode === 'ok' ? prs[kind] : []) + '\n');
 })();

@@ -1,7 +1,7 @@
-//! The Fix Bench: the pull requests that one author, such as Cursor's cloud agents (app/cursor), opens on one GitHub
-//! repository. GitHub CLI (gh) reads them with its own sign-in, so the office keeps no GitHub token. This is the one
-//! place the office asks the internet for something: only once you pick a repository, only while a page asks, and at
-//! most once a minute. bridge/fixes.js does the same.
+//! The Fix Bench: the pull requests on one GitHub repository that one author, such as Cursor's cloud agents
+//! (app/cursor), opens, or that wait for your review. GitHub CLI (gh) reads them with its own sign-in, so the office
+//! keeps no GitHub token. This is the one place the office asks the internet for something: only once you pick a
+//! repository, only while a page asks, and at most once a minute. bridge/fixes.js does the same.
 use crate::auth;
 use serde_json::{json, Map, Value};
 use std::io::Read;
@@ -29,10 +29,30 @@ const DEFAULT_AUTHOR: &str = "app/cursor";
 const GH_DIRS: [&str; 3] = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"];
 const GH: &str = if cfg!(windows) { "gh.exe" } else { "gh" };
 
+/// Which pull requests the bench shows.
+#[derive(Clone, Debug, PartialEq)]
+enum Filter {
+    /// The ones this author opens: a GitHub user, or app/ and a GitHub app's name.
+    Author(String),
+    /// The open ones that wait for a review from the account gh is signed in with.
+    Review,
+}
+impl Filter {
+    fn by_default() -> Filter {
+        Filter::Author(DEFAULT_AUTHOR.into())
+    }
+    fn to_json(&self) -> Value {
+        match self {
+            Filter::Author(author) => json!({ "kind": "author", "author": author }),
+            Filter::Review => json!({ "kind": "review" }),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct Config {
     repo: String,
-    author: String,
+    filter: Filter,
     /// Set by AGENT_OFFICE_FIX_REPO, which the page can't change.
     env: bool,
 }
@@ -59,11 +79,19 @@ fn author_ok(s: &str) -> bool {
     account_ok(s.strip_prefix("app/").unwrap_or(s))
 }
 
-/// {repo, author}, or None when either isn't a name GitHub could have. No author means app/cursor.
+/// {repo, filter}, or None when a name isn't one GitHub could have. No author means app/cursor, and a file saved before
+/// there were filters, {repo, author}, is read as that author's.
 fn parse_config(v: &Value) -> Option<Config> {
     let repo = text(&v["repo"]).trim().to_string();
-    let author = Some(text(&v["author"]).trim().to_string()).filter(|a| !a.is_empty()).unwrap_or_else(|| DEFAULT_AUTHOR.into());
-    (repo_ok(&repo) && author_ok(&author)).then_some(Config { repo, author, env: false })
+    let author_of = |a: &Value| Some(text(a).trim().to_string()).filter(|a| !a.is_empty()).unwrap_or_else(|| DEFAULT_AUTHOR.into());
+    let filter = match &v["filter"] {
+        Value::Null => Filter::Author(author_of(&v["author"])),
+        f if f["kind"] == "review" => Filter::Review,
+        f if f["kind"] == "author" => Filter::Author(author_of(&f["author"])),
+        _ => return None,
+    };
+    let names_ok = repo_ok(&repo) && match &filter { Filter::Author(author) => author_ok(author), Filter::Review => true };
+    names_ok.then_some(Config { repo, filter, env: false })
 }
 
 pub fn env_repo() -> Option<String> {
@@ -84,11 +112,11 @@ pub fn save_config(dir: &Path, v: &Value) -> std::io::Result<Option<Value>> {
     if text(&v["repo"]).trim().is_empty() {
         match std::fs::remove_file(dir.join(CONFIG_FILE)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
-            _ => return Ok(Some(json!({ "repo": null, "author": DEFAULT_AUTHOR }))),
+            _ => return Ok(Some(json!({ "repo": null, "filter": Filter::by_default().to_json() }))),
         }
     }
     let Some(c) = parse_config(v) else { return Ok(None) };
-    let saved = json!({ "repo": c.repo, "author": c.author });
+    let saved = json!({ "repo": c.repo, "filter": c.filter.to_json() });
     auth::write_own_file(dir, CONFIG_FILE, &format!("{saved}\n"))?;
     Ok(Some(saved))
 }
@@ -234,20 +262,27 @@ fn since(now: u64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
-fn fetch(repo: &str, author: &str, gh: Option<PathBuf>, now: u64) -> Result<Map<String, Value>, Reason> {
+fn fetch(repo: &str, filter: &Filter, gh: Option<PathBuf>, now: u64) -> Result<Map<String, Value>, Reason> {
     let gh = gh.ok_or(Reason::NoGh)?;
-    let ask = |rest: &[String]| [&["pr".into(), "list".into(), format!("--repo={repo}"), format!("--author={author}"), format!("--limit={FETCH}")][..], rest].concat();
+    // gh's search reads @me as the account gh is signed in with.
+    let by = match filter { Filter::Author(author) => format!("--author={author}"), Filter::Review => "--search=review-requested:@me".into() };
+    let ask = |rest: &[String]| [&["pr".into(), "list".into(), format!("--repo={repo}"), by.clone(), format!("--limit={FETCH}")][..], rest].concat();
     let open_args = ask(&["--state=open".into(), "--json=number,title,url,headRefName,isDraft,updatedAt,statusCheckRollup".into()]);
     let merged_args = ask(&["--state=merged".into(), format!("--search=merged:>={}", since(now)), "--json=number,title,url,mergedAt".into()]);
+    // A merged pull request waits for no one's review, so the review view has no merged list.
     let (open, merged) = std::thread::scope(|s| {
         let open = s.spawn(|| run(&gh, &open_args));
-        let merged = run(&gh, &merged_args);
+        let merged = matches!(filter, Filter::Author(_)).then(|| run(&gh, &merged_args));
         (open.join().unwrap_or(Err(Reason::Failed)), merged)
     });
-    let (Some(mut got), Some(merged)) = (parse_open(&open?), parse_merged(&merged?)) else { return Err(Reason::Failed) };
-    got.extend(merged);
-    // Asked by author, GitHub searches, and a search finds nothing in a repository it can't see too: tell those apart.
-    if got["openCount"] == 0 && got["mergedCount"] == 0 {
+    let (open, merged) = (open?, merged.transpose()?);
+    let mut got = parse_open(&open).ok_or(Reason::Failed)?;
+    if let Some(merged) = merged {
+        got.extend(parse_merged(&merged).ok_or(Reason::Failed)?);
+    }
+    // Asked by author or review, GitHub searches, and a search finds nothing in a repository it can't see too: tell
+    // those apart.
+    if got["openCount"] == 0 && got.get("mergedCount").is_none_or(|n| *n == 0) {
         run(&gh, &["api".into(), format!("repos/{repo}"), "--jq=.full_name".into()])?;
     }
     Ok(got)
@@ -283,8 +318,8 @@ impl Bench {
     }
     /// The bench for the page. A reading that fails keeps showing the last good one, marked stale, with the reason.
     fn read(&self, cfg: Option<Config>, gh: impl FnOnce() -> Option<PathBuf>, now: u64) -> Value {
-        let Some(Config { repo, author, env }) = cfg else { return json!({ "ok": false, "reason": "off", "repo": null, "author": DEFAULT_AUTHOR }) };
-        let key = format!("{repo} {author}");
+        let Some(Config { repo, filter, env }) = cfg else { return json!({ "ok": false, "reason": "off", "repo": null, "filter": Filter::by_default().to_json() }) };
+        let key = json!([repo, filter.to_json()]).to_string();
         let saves = self.saves.load(Ordering::SeqCst);
         let mut last = self.last.lock().unwrap();
         let same = last.as_ref().filter(|r| r.key == key && r.saves == saves);
@@ -292,11 +327,12 @@ impl Bench {
             return r.answer.clone();
         }
         let good = same.and_then(|r| r.good.clone());
-        let reading = fetch(&repo, &author, gh(), now).map(|mut got| { got.insert("at".into(), crate::store::now_ms().into()); got });
+        let reading = fetch(&repo, &filter, gh(), now).map(|mut got| { got.insert("at".into(), crate::store::now_ms().into()); got });
+        let filter = filter.to_json();
         let answer = match (&reading, &good) {
-            (Ok(got), _) => with(json!({ "ok": true, "repo": repo, "author": author, "env": env, "stale": false }), got),
-            (Err(why), Some(good)) => with(json!({ "ok": true, "repo": repo, "author": author, "env": env, "stale": true, "reason": why.as_str() }), good),
-            (Err(why), None) => json!({ "ok": false, "repo": repo, "author": author, "env": env, "reason": why.as_str(), "at": crate::store::now_ms() }),
+            (Ok(got), _) => with(json!({ "ok": true, "repo": repo, "filter": filter, "env": env, "stale": false }), got),
+            (Err(why), Some(good)) => with(json!({ "ok": true, "repo": repo, "filter": filter, "env": env, "stale": true, "reason": why.as_str() }), good),
+            (Err(why), None) => json!({ "ok": false, "repo": repo, "filter": filter, "env": env, "reason": why.as_str(), "at": crate::store::now_ms() }),
         };
         *last = Some(Reading { key, saves, at: now, answer: answer.clone(), good: reading.ok().or(good) });
         answer
@@ -333,8 +369,11 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             let dir = temp("fixes");
             let prs: Value = serde_json::from_str(PRS).unwrap();
-            std::fs::write(dir.join("open.json"), prs["open"].to_string()).unwrap();
-            std::fs::write(dir.join("merged.json"), prs["merged"].to_string()).unwrap();
+            for kind in ["open", "merged", "review", "authors"] {
+                std::fs::write(dir.join(format!("{kind}.json")), prs[kind].to_string()).unwrap();
+            }
+            let repos: Vec<&str> = prs["repos"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+            std::fs::write(dir.join("repos.txt"), repos.join("\n") + "\n").unwrap();
             let gh = dir.join("gh");
             std::fs::write(&gh, r#"#!/bin/sh
 here=$(dirname "$0")
@@ -345,12 +384,23 @@ case "$mode" in
   garbage) echo 'not json'; exit 0 ;;
   slow) exec sleep 10 ;;
 esac
+case "$1 $2" in "api user/repos?"*)
+  if [ "$mode" = ok ]; then cat "$here/repos.txt"; fi
+  exit 0 ;;
+esac
 if [ "$1" = api ]; then
   if [ "$mode" = no-repo ]; then echo 'gh: Not Found (HTTP 404)' >&2; exit 1; fi
   echo acme/shop; exit 0
 fi
+case "$*" in
+  *--json=author*) kind=authors
+    if [ "$mode" = no-repo ]; then echo "GraphQL: Could not resolve to a Repository with the name 'acme/gone'. (repository)" >&2; exit 1; fi ;;
+  *--search=review-requested:@me*) kind=review ;;
+  *--state=merged*) kind=merged ;;
+  *) kind=open ;;
+esac
 if [ "$mode" != ok ]; then echo '[]'; exit 0; fi
-case "$*" in *--state=merged*) cat "$here/merged.json" ;; *) cat "$here/open.json" ;; esac
+cat "$here/$kind.json"
 "#).unwrap();
             std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
             let fake = FakeGh { dir, gh };
@@ -378,12 +428,19 @@ case "$*" in *--state=merged*) cat "$here/merged.json" ;; *) cat "$here/open.jso
         fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.dir); }
     }
 
+    fn by(author: &str) -> Value {
+        json!({ "kind": "author", "author": author })
+    }
+
     #[test]
     fn a_repository_and_an_author_must_be_names_github_could_have_and_no_author_means_cursor() {
-        let c = |repo: &str, author: &str| Some(Config { repo: repo.into(), author: author.into(), env: false });
+        let c = |repo: &str, author: &str| Some(Config { repo: repo.into(), filter: Filter::Author(author.into()), env: false });
         assert_eq!(parse_config(&json!({ "repo": " acme/shop " })), c("acme/shop", "app/cursor"));
-        assert_eq!(parse_config(&json!({ "repo": "my-org/web.app_2", "author": "octocat" })), c("my-org/web.app_2", "octocat"));
-        assert_eq!(parse_config(&json!({ "repo": "acme/shop", "author": "app/renovate" })), c("acme/shop", "app/renovate"));
+        assert_eq!(parse_config(&json!({ "repo": "my-org/web.app_2", "filter": by(" octocat ") })), c("my-org/web.app_2", "octocat"));
+        assert_eq!(parse_config(&json!({ "repo": "acme/shop", "filter": { "kind": "author" } })), c("acme/shop", "app/cursor"));
+        assert_eq!(parse_config(&json!({ "repo": "acme/shop", "filter": { "kind": "review", "author": "octocat" } })),
+            Some(Config { repo: "acme/shop".into(), filter: Filter::Review, env: false }));
+        assert_eq!(parse_config(&json!({ "repo": "acme/shop", "author": "app/renovate" })), c("acme/shop", "app/renovate"), "a file saved before there were filters");
         let long = format!("a/{}", "x".repeat(101));
         for repo in [json!(""), json!("shop"), json!("acme/shop/pulls"), json!("https://github.com/acme/shop"), json!("acme/ shop"), json!("acme/shop;rm"),
             json!("ácme/shop"), json!("-x/shop"), json!("acme.co/shop"), json!(long), json!(format!("{}/shop", "a".repeat(40))), json!(null)] {
@@ -391,6 +448,10 @@ case "$*" in *--state=merged*) cat "$here/merged.json" ;; *) cat "$here/open.jso
         }
         for author in ["bot/cursor", "app/", "me me", "--help", "app/cursor;x"] {
             assert_eq!(parse_config(&json!({ "repo": "acme/shop", "author": author })), None, "{author}");
+            assert_eq!(parse_config(&json!({ "repo": "acme/shop", "filter": by(author) })), None, "{author}");
+        }
+        for filter in [json!("review"), json!({ "kind": "mine" }), json!({}), json!([]), json!(1)] {
+            assert_eq!(parse_config(&json!({ "repo": "acme/shop", "filter": filter })), None, "{filter}");
         }
     }
 
@@ -403,10 +464,14 @@ case "$*" in *--state=merged*) cat "$here/merged.json" ;; *) cat "$here/open.jso
         assert_eq!(config(None, &dir), None, "off until a repository is set");
         assert_eq!(save_config(&dir, &json!({ "repo": "acme/shop;rm -rf" })).unwrap(), None);
         assert!(!file.exists());
-        assert_eq!(save_config(&dir, &json!({ "repo": "acme/shop", "author": "" })).unwrap(), Some(json!({ "repo": "acme/shop", "author": "app/cursor" })));
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\"repo\":\"acme/shop\",\"author\":\"app/cursor\"}\n", "the file bridge/fixes.js writes");
+        assert_eq!(save_config(&dir, &json!({ "repo": "acme/shop", "filter": by("") })).unwrap(), Some(json!({ "repo": "acme/shop", "filter": by("app/cursor") })));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\"repo\":\"acme/shop\",\"filter\":{\"kind\":\"author\",\"author\":\"app/cursor\"}}\n", "the file bridge/fixes.js writes");
         assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
-        assert_eq!(config(None, &dir), Some(Config { repo: "acme/shop".into(), author: "app/cursor".into(), env: false }));
+        assert_eq!(config(None, &dir), Some(Config { repo: "acme/shop".into(), filter: Filter::by_default(), env: false }));
+        save_config(&dir, &json!({ "repo": "acme/shop", "filter": { "kind": "review" } })).unwrap();
+        assert_eq!(config(None, &dir), Some(Config { repo: "acme/shop".into(), filter: Filter::Review, env: false }));
+        std::fs::write(&file, "{\"repo\":\"acme/shop\",\"author\":\"octocat\"}\n").unwrap();
+        assert_eq!(config(None, &dir), Some(Config { repo: "acme/shop".into(), filter: Filter::Author("octocat".into()), env: false }), "a file saved before there were filters");
 
         let elsewhere = dir.join("elsewhere.json");
         std::fs::write(&elsewhere, r#"{"repo":"planted/repo"}"#).unwrap();
@@ -417,12 +482,12 @@ case "$*" in *--state=merged*) cat "$here/merged.json" ;; *) cat "$here/open.jso
         assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), r#"{"repo":"planted/repo"}"#, "the file the link named is untouched");
         assert!(std::fs::symlink_metadata(&file).unwrap().is_file(), "the link was replaced by a plain file");
 
-        assert_eq!(save_config(&dir, &json!({ "repo": "" })).unwrap(), Some(json!({ "repo": null, "author": "app/cursor" })));
+        assert_eq!(save_config(&dir, &json!({ "repo": "" })).unwrap(), Some(json!({ "repo": null, "filter": by("app/cursor") })));
         assert!(!file.exists());
         assert_eq!(config(None, &dir), None);
-        assert_eq!(save_config(&dir, &json!({ "repo": " " })).unwrap(), Some(json!({ "repo": null, "author": "app/cursor" })), "already off");
+        assert_eq!(save_config(&dir, &json!({ "repo": " " })).unwrap(), Some(json!({ "repo": null, "filter": by("app/cursor") })), "already off");
         // Not through the process environment: tests share it, and the bridge's test covers AGENT_OFFICE_FIX_REPO itself.
-        assert_eq!(config(Some("acme/api".into()), &dir), Some(Config { repo: "acme/api".into(), author: "app/cursor".into(), env: true }));
+        assert_eq!(config(Some("acme/api".into()), &dir), Some(Config { repo: "acme/api".into(), filter: Filter::by_default(), env: true }));
         assert_eq!(config(Some("not a repo".into()), &dir), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -474,8 +539,8 @@ case "$*" in *--state=merged*) cat "$here/merged.json" ;; *) cat "$here/open.jso
         f.save(&bench, json!({ "repo": "acme/shop" }));
         let r = f.read(&bench, NOW);
         assert_eq!((r["ok"].clone(), r["stale"].clone(), r["env"].clone()), (json!(true), json!(false), json!(false)));
-        assert_eq!(json!([r["repo"], r["author"], r["openCount"], r["mergedCount"], r["open"].as_array().unwrap().len(), r["merged"][0]["number"]]),
-            json!(["acme/shop", "app/cursor", 5, 2, 5, 404]));
+        assert_eq!(json!([r["repo"], r["filter"], r["openCount"], r["mergedCount"], r["open"].as_array().unwrap().len(), r["merged"][0]["number"]]),
+            json!(["acme/shop", by("app/cursor"), 5, 2, 5, 404]));
         assert!(r["at"].is_u64());
         let calls = f.calls();
         assert_eq!(calls.len(), 2, "{calls:?}");
@@ -494,10 +559,26 @@ case "$*" in *--state=merged*) cat "$here/merged.json" ;; *) cat "$here/open.jso
         assert_eq!(f.calls().len(), 6, "pages that ask at once share one run of gh");
 
         f.mode("empty");
-        f.save(&bench, json!({ "repo": "acme/shop", "author": "app/renovate" }));
+        f.save(&bench, json!({ "repo": "acme/shop", "filter": by("app/renovate") }));
         let none = f.read(&bench, NOW);
-        assert_eq!(json!([none["ok"], none["openCount"], none["mergedCount"], none["author"]]), json!([true, 0, 0, "app/renovate"]));
+        assert_eq!(json!([none["ok"], none["openCount"], none["mergedCount"], none["filter"]]), json!([true, 0, 0, by("app/renovate")]));
         assert!(f.calls().last().unwrap().starts_with("api repos/acme/shop "), "nothing found: the repository is checked");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_review_view_reads_the_open_pull_requests_that_wait_for_ghs_account_and_no_merged_list() {
+        let (f, bench) = (FakeGh::new(), Bench::new());
+        f.save(&bench, json!({ "repo": "acme/shop", "filter": { "kind": "review" } }));
+        let r = f.read(&bench, NOW);
+        let open: Vec<Value> = r["open"].as_array().unwrap().iter().map(|p| json!([p["number"], p["checks"]])).collect();
+        assert_eq!(json!([r["ok"], r["filter"], r["openCount"], open]), json!([true, { "kind": "review" }, 2, [[415, "pass"], [398, "running"]]]));
+        assert!(r.get("mergedCount").is_none() && r.get("merged").is_none(), "a merged pull request waits for no one");
+        assert_eq!(f.calls(), ["pr list --repo=acme/shop --search=review-requested:@me --limit=100 --state=open --json=number,title,url,headRefName,isDraft,updatedAt,statusCheckRollup"]);
+        f.mode("empty");
+        f.save(&bench, json!({ "repo": "acme/shop", "filter": { "kind": "review" } }));
+        assert_eq!(f.read(&bench, NOW)["openCount"], 0);
+        assert_eq!(f.calls().last().unwrap(), "api repos/acme/shop --jq=.full_name", "nothing found: the repository is checked");
     }
 
     #[cfg(unix)]
@@ -509,7 +590,7 @@ case "$*" in *--state=merged*) cat "$here/merged.json" ;; *) cat "$here/open.jso
             f.save(&bench, json!({ "repo": "acme/shop" }));
             let mut r = f.read(&bench, NOW);
             assert!(r.as_object_mut().unwrap().remove("at").is_some_and(|at| at.is_u64()), "{mode}");
-            assert_eq!(r, json!({ "ok": false, "repo": "acme/shop", "author": "app/cursor", "env": false, "reason": reason }), "{mode}");
+            assert_eq!(r, json!({ "ok": false, "repo": "acme/shop", "filter": by("app/cursor"), "env": false, "reason": reason }), "{mode}");
         }
         f.save(&bench, json!({ "repo": "acme/shop" }));
         assert_eq!(bench.read(config(None, &f.dir), || Some(f.dir.join("no-such-gh")), NOW)["reason"], "no-gh");
@@ -531,7 +612,7 @@ case "$*" in *--state=merged*) cat "$here/merged.json" ;; *) cat "$here/open.jso
         shown.as_object_mut().unwrap().remove("reason");
         assert_eq!(shown, good, "the last good list, read at its own time");
         f.save(&bench, json!({ "repo": "" }));
-        assert_eq!(f.read(&bench, NOW), json!({ "ok": false, "reason": "off", "repo": null, "author": "app/cursor" }));
+        assert_eq!(f.read(&bench, NOW), json!({ "ok": false, "reason": "off", "repo": null, "filter": by("app/cursor") }));
     }
 
     #[cfg(unix)]

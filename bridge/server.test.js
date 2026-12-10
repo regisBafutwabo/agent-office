@@ -521,15 +521,20 @@ test('this Mac points the Fix Bench at a repository; a device through the tunnel
   const save = (body, h = page()) => request('PUT', '/api/fixes/config', { headers: { 'content-type': 'application/json', ...h }, body: JSON.stringify(body) });
   try {
     assert.equal((await request('GET', '/api/fixes')).status, 401, 'reading needs the page key');
-    assert.deepEqual((await request('GET', '/api/fixes', { headers: page() })).json(), { ok: false, reason: 'off', repo: null, author: 'app/cursor' });
+    const cursor = { kind: 'author', author: 'app/cursor' };
+    assert.deepEqual((await request('GET', '/api/fixes', { headers: page() })).json(), { ok: false, reason: 'off', repo: null, filter: cursor });
     assert.equal((await save({ repo: 'acme/shop' }, {})).status, 401);
-    for (const bad of [{ repo: 'acme' }, { repo: 'acme/shop', author: 'not a name' }, { repo: 'https://github.com/acme/shop' }])
+    for (const bad of [{ repo: 'acme' }, { repo: 'acme/shop', filter: { kind: 'author', author: 'not a name' } }, { repo: 'acme/shop', filter: { kind: 'mine' } }, { repo: 'https://github.com/acme/shop' }])
       assert.equal((await save(bad)).status, 400, JSON.stringify(bad));
     for (const body of ['{', 'null', '[]'])
       assert.equal((await request('PUT', '/api/fixes/config', { headers: page({ 'content-type': 'application/json' }), body })).status, 400, body);
     assert.ok(!fs.existsSync(file));
-    const saved = await save({ repo: 'acme/shop', author: 'app/cursor' });
-    assert.equal(saved.status, 200); assert.deepEqual(saved.json(), { repo: 'acme/shop', author: 'app/cursor' });
+    const review = await save({ repo: 'acme/shop', filter: { kind: 'review' } });
+    assert.equal(review.status, 200); assert.deepEqual(review.json(), { repo: 'acme/shop', filter: { kind: 'review' } });
+    const waiting = (await request('GET', '/api/fixes', { headers: page() })).json();
+    assert.deepEqual([waiting.filter, waiting.open.map(p => p.number), 'merged' in waiting], [{ kind: 'review' }, [415, 398], false], 'gh read what waits for your review');
+    const saved = await save({ repo: 'acme/shop', filter: cursor });
+    assert.equal(saved.status, 200); assert.deepEqual(saved.json(), { repo: 'acme/shop', filter: cursor });
     assert.equal(fs.statSync(file).mode & 0o777, 0o600);
     fs.writeFileSync(pubFile, 'https://office.example.com\n');
     assert.equal((await save({ repo: 'evil/repo' }, page(pub))).status, 403, 'a device through the tunnel cannot point it elsewhere');
@@ -537,7 +542,7 @@ test('this Mac points the Fix Bench at a repository; a device through the tunnel
     const r = await request('GET', '/api/fixes', { headers: page(pub) });
     assert.equal(r.status, 200); assert.equal(r.headers['cache-control'], 'no-store');
     assert.deepEqual([r.json().ok, r.json().repo, r.json().open[0].number], [true, 'acme/shop', 412], 'gh read it');
-    assert.deepEqual((await save({ repo: '' })).json(), { repo: null, author: 'app/cursor' });
+    assert.deepEqual((await save({ repo: '' })).json(), { repo: null, filter: cursor });
     assert.ok(!fs.existsSync(file));
   } finally { fs.rmSync(file, { force: true }); fs.rmSync(pubFile, { force: true }); }
 });

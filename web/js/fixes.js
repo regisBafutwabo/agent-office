@@ -1,4 +1,4 @@
-/* ---------- fix bench: the pull requests a bot such as Cursor's cloud agents opened on one GitHub repository ---------- */
+/* ---------- fix bench: the pull requests a bot such as Cursor's cloud agents opened on one GitHub repository, or the ones waiting for your review ---------- */
 // The office server reads them with GitHub CLI and shares one reading a minute (bridge/fixes.js). The page asks while
 // it is on screen. The board outside the war room shows the counts and the newest ones; a click opens the list, with links.
 const FIX_POLL_MS = 60_000, FIX_ROWS = 6;
@@ -24,9 +24,12 @@ const fixDemo = () => {
     .map(([title, checks, m], i) => ({ number: 412 - i, title, url: '', branch: 'cursor/demo', draft: checks === 'none', checks, updatedAt: at(m) }));
   const merged = [['fix: keep the filter chips when you go back to the list', 900], ['fix: round the discount before tax, not after', 3000], ['fix: close the menu when you tap outside it', 7000]]
     .map(([title, m], i) => ({ number: 404 - i, title, url: '', mergedAt: at(m) }));
-  return { ok: true, demo: true, repo: 'acme/shop', author: 'app/cursor', stale: false, at: Date.now(), openCount: open.length, open, mergedCount: merged.length, merged };
+  return { ok: true, demo: true, repo: 'acme/shop', filter: { kind: 'author', author: 'app/cursor' }, stale: false, at: Date.now(), openCount: open.length, open, mergedCount: merged.length, merged };
 };
 const fixesShown = () => MODE === 'live' ? fixState : fixDemo();
+// Which pull requests, in a few words. A review view has no merged list: a merged pull request waits for no one.
+const fixReview = f => f.filter.kind === 'review';
+const fixWhat = f => fixReview(f) ? 'waiting for your review' : `pull requests by ${f.filter.author}`;
 const fixWhen = iso => { const m = Math.max(0, (Date.now() - Date.parse(iso)) / 60_000 | 0); return m < 60 ? `${m} min ago` : m < 1440 ? `${m / 60 | 0} h ago` : `${m / 1440 | 0} d ago`; };
 
 async function loadFixes() {
@@ -48,7 +51,7 @@ function fixWrap(x, s, max) {
 }
 function drawFixBoard(force) {
   const f = fixesShown(), sig = JSON.stringify(!f ? null : !f.ok ? [f.repo, f.reason]
-    : [f.repo, f.author, f.openCount, f.mergedCount, f.stale, hm(f.at), f.open.slice(0, FIX_ROWS).map(p => [p.number, p.title, p.checks, p.draft])]);
+    : [f.repo, f.filter, f.openCount, f.mergedCount, f.stale, hm(f.at), f.open.slice(0, FIX_ROWS).map(p => [p.number, p.title, p.checks, p.draft])]);
   if (!force && sig === fixSig) return; fixSig = sig;
   const x = fixBoard.x, W = 1024, H = 576, HEAD = 76;
   x.textAlign = 'left'; x.fillStyle = '#0A1115'; x.fillRect(0, 0, W, H); x.fillStyle = '#131E24'; x.fillRect(0, 0, W, HEAD);
@@ -62,12 +65,16 @@ function drawFixBoard(force) {
   }
   // The counts on the left, the newest open pull requests on the right.
   x.fillStyle = '#F2F5F6'; x.font = '700 96px "Bricolage Grotesque", sans-serif'; x.fillText(String(f.openCount), 32, HEAD + 120);
-  x.fillStyle = '#7D8F98'; x.font = `500 26px ${SANS}`; x.fillText('open', 36, HEAD + 156);
-  x.fillStyle = '#A194FF'; x.font = '700 64px "Bricolage Grotesque", sans-serif'; x.fillText(String(f.mergedCount), 32, HEAD + 272);
-  x.fillStyle = '#7D8F98'; x.font = `500 26px ${SANS}`; x.fillText('merged this week', 36, HEAD + 306);
+  x.fillStyle = '#7D8F98'; x.font = `500 26px ${SANS}`;
+  if (fixReview(f)) { x.fillText('waiting for', 36, HEAD + 156); x.fillText('your review', 36, HEAD + 188); }
+  else {
+    x.fillText('open', 36, HEAD + 156);
+    x.fillStyle = '#A194FF'; x.font = '700 64px "Bricolage Grotesque", sans-serif'; x.fillText(String(f.mergedCount), 32, HEAD + 272);
+    x.fillStyle = '#7D8F98'; x.font = `500 26px ${SANS}`; x.fillText('merged this week', 36, HEAD + 306);
+  }
   x.fillStyle = '#1D2A31'; x.fillRect(272, HEAD + 28, 2, H - HEAD - 100);
   const rows = f.open.slice(0, FIX_ROWS);
-  if (!rows.length) { x.fillStyle = '#7D8F98'; x.font = `500 30px ${SANS}`; x.fillText(fitText(x, `No open pull requests from ${f.author}`, 680), 304, HEAD + 70); }
+  if (!rows.length) { x.fillStyle = '#7D8F98'; x.font = `500 30px ${SANS}`; x.fillText(fitText(x, fixReview(f) ? 'Nothing waits for your review' : `No open pull requests from ${f.filter.author}`, 680), 304, HEAD + 70); }
   rows.forEach((p, i) => {
     const y = HEAD + 64 + i * 62;
     x.fillStyle = FIX_TONE[p.checks] || FIX_TONE.none; x.beginPath(); x.arc(316, y - 10, 11, 0, 7); x.fill();
@@ -89,18 +96,19 @@ function fixRow(p, demo, dot, sub) {
 }
 function renderFixes() {
   const f = fixesShown(), note = $('#fixes-note');
-  $('#fixes-sub').textContent = !f ? 'Reading GitHub…' : f.repo ? `${f.repo} · pull requests by ${f.author}` : 'No repository yet';
+  $('#fixes-sub').textContent = !f ? 'Reading GitHub…' : f.repo ? `${f.repo} · ${fixWhat(f)}` : 'No repository yet';
   note.textContent = !f ? '' : f.demo ? 'Made-up pull requests for the demo.' : !f.ok ? FIX_SAY[f.reason] || FIX_SAY.failed
     : f.stale ? `${FIX_SAY[f.reason] || FIX_SAY.failed} This list is from ${hm(f.at)}.` : '';
   note.hidden = !note.textContent; note.classList.toggle('bad', !!f && !f.demo && (!f.ok || f.stale) && f.reason !== 'off');
   $('#fixes-setup').hidden = !LOCAL_PAGE || MODE !== 'live' || !!(f && f.env);
   $('#fixes-setup').textContent = f && f.repo ? 'Change repository' : 'Choose a repository';
   if (!f || !f.ok) { $('#fixes-body').innerHTML = ''; return; }
-  const open = f.open.map(p => fixRow(p, f.demo, p.checks, `#${p.number} · ${FIX_CHECKS[p.checks]}${p.draft ? ' · Draft' : ''} · updated ${fixWhen(p.updatedAt)}`)).join('');
-  const merged = f.merged.map(p => fixRow(p, f.demo, 'merged', `#${p.number} · merged ${fixWhen(p.mergedAt)}`)).join('');
+  const open = f.open.map(p => fixRow(p, f.demo, p.checks, `#${p.number} · ${FIX_CHECKS[p.checks]}${p.draft ? ' · Draft' : ''} · updated ${fixWhen(p.updatedAt)}`));
   const shown = (n, all) => n < all ? ` · newest ${n} of ${all}` : '';
-  $('#fixes-body').innerHTML = `<h3>Open · ${f.openCount}${shown(f.open.length, f.openCount)}</h3>${open ? `<ul class="fix-list">${open}</ul>` : `<p>No open pull requests from ${esc(f.author)}.</p>`}`
-    + `<h3>Merged in the last 7 days · ${f.mergedCount}${shown(f.merged.length, f.mergedCount)}</h3>${merged ? `<ul class="fix-list">${merged}</ul>` : '<p>None this week.</p>'}`;
+  const list = (head, all, items, none) => `<h3>${head} · ${all}${shown(items.length, all)}</h3>${items.length ? `<ul class="fix-list">${items.join('')}</ul>` : `<p>${esc(none)}</p>`}`;
+  $('#fixes-body').innerHTML = fixReview(f) ? list('Waiting for your review', f.openCount, open, 'Nothing waits for your review.')
+    : list('Open', f.openCount, open, `No open pull requests from ${f.filter.author}.`)
+      + list('Merged in the last 7 days', f.mergedCount, f.merged.map(p => fixRow(p, f.demo, 'merged', `#${p.number} · merged ${fixWhen(p.mergedAt)}`)), 'None this week.');
 }
 function openFixes() { renderFixes(); if (!fixesEl.open) { fixesEl.showModal(); $('#fixes-done').focus(); } if (Date.now() - fixReadAt > 5000) loadFixes(); }
 $('#fixes-close').onclick = $('#fixes-done').onclick = () => fixesEl.close();
@@ -110,13 +118,18 @@ $('#fixes-setup').onclick = () => {
   $('#fix-repo').scrollIntoView({ block: 'center' }); $('#fix-repo').focus();
 };
 
-/* Customize: which repository and author, on this computer only (a device through the tunnel can't move it) */
+/* Customize: which repository and which pull requests, on this computer only (a device through the tunnel can't move it) */
 $('#fix-title').hidden = fixForm.hidden = !LOCAL_PAGE;
+const fixKind = () => fixForm.elements['fix-kind'].value;
+const fixFilter = () => fixKind() === 'review' ? { kind: 'review' } : { kind: 'author', author: $('#fix-author').value };
+const showFixKind = () => { $('#fix-author-field').hidden = fixKind() === 'review'; };
+fixForm.elements['fix-kind'].forEach(r => r.onchange = showFixKind);
 function fillFixForm() {
   const f = fixState; if (!f || fixForm.contains(document.activeElement)) return;
-  $('#fix-repo').value = f.repo || ''; $('#fix-author').value = f.repo && f.author !== 'app/cursor' ? f.author : '';
-  $('#fix-repo').disabled = $('#fix-author').disabled = $('#fix-save').disabled = !!f.env;
-  $('#fix-off').hidden = !f.repo || !!f.env;
+  $('#fix-repo').value = f.repo || ''; fixForm.elements['fix-kind'].value = f.repo ? f.filter.kind : 'author';
+  $('#fix-author').value = f.repo && !fixReview(f) && f.filter.author !== 'app/cursor' ? f.filter.author : '';
+  $('#fix-repo').disabled = $('#fix-author').disabled = $('#fix-show').disabled = $('#fix-save').disabled = !!f.env;
+  $('#fix-off').hidden = !f.repo || !!f.env; showFixKind();
   const n = $('#fix-note'); n.hidden = !f.env; n.textContent = f.env ? 'AGENT_OFFICE_FIX_REPO sets this repository when the office server starts. Change it there.' : '';
 }
 async function saveFixes(body) {
@@ -131,5 +144,5 @@ async function saveFixes(body) {
     : r && r.status === 409 ? 'AGENT_OFFICE_FIX_REPO sets this repository when the office server starts. Change it there.'
     : 'Couldn’t save. Check that the office server is running, then try again.';
 }
-fixForm.onsubmit = e => { e.preventDefault(); saveFixes({ repo: $('#fix-repo').value, author: $('#fix-author').value }); };
+fixForm.onsubmit = e => { e.preventDefault(); saveFixes({ repo: $('#fix-repo').value, filter: fixFilter() }); };
 $('#fix-off').onclick = () => saveFixes({ repo: '' });

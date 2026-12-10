@@ -73,6 +73,30 @@ test('Customize points the bench at a repository, and its card links to each pul
   await expect(page.locator('#fix-off')).toBeHidden();
 });
 
+test('the bench can show the pull requests that need your review instead of a bot\'s', async ({ page, office }) => {
+  await someone(office);
+  expect((await save(office, { repo: 'acme/shop' })).status).toBe(200);
+  await open(page, office);
+  await page.locator('[data-tab="custom"]').click();
+  await expect(page.locator('#fix-author')).toBeVisible();
+  await page.getByLabel('Pull requests that need my review').check();
+  await expect(page.locator('#fix-author')).toBeHidden();                          // no author to choose
+  await page.locator('#fix-save').click();
+  await expect(page.locator('#toasts')).toContainText('The Fix Bench now shows acme/shop.');
+
+  await clickBoard(page);
+  await expect(page.locator('#fixes-sub')).toHaveText('acme/shop · waiting for your review');
+  await expect(page.locator('#fixes h3')).toHaveText(['Waiting for your review · 2']);   // a merged pull request waits for no one
+  await expect(page.locator('#fixes .fix-list a').first()).toHaveAttribute('href', 'https://github.com/acme/shop/pull/415');
+  await page.locator('#fixes-done').click();
+
+  await page.reload();
+  await expect(page.locator('body')).toHaveClass(/live/);
+  await page.locator('[data-tab="custom"]').click();
+  await expect(page.getByLabel('Pull requests that need my review')).toBeChecked();
+  await expect(page.locator('#fix-author')).toBeHidden();
+});
+
 test('when GitHub can\'t answer, the card says why and what to do', async ({ page, office }) => {
   await someone(office);
   office.gh('signed-out');

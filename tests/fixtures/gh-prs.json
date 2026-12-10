@@ -24,5 +24,25 @@
   "merged": [
     { "number": 403, "title": "fix: round the discount before tax, not after", "url": "https://github.com/acme/shop/pull/403", "mergedAt": "2026-12-06T09:12:00Z" },
     { "number": 404, "title": "fix: keep the filter chips when you go back to the list", "url": "https://github.com/acme/shop/pull/404", "mergedAt": "2026-12-08T14:30:00Z" }
-  ]
+  ],
+  "review": [
+    { "number": 415, "title": "Add a size guide to the product page", "url": "https://github.com/acme/shop/pull/415",
+      "headRefName": "octocat/size-guide", "isDraft": false, "updatedAt": "2026-12-09T11:02:00Z",
+      "statusCheckRollup": [ { "__typename": "CheckRun", "completedAt": "2026-12-09T11:06:10Z", "conclusion": "SUCCESS", "startedAt": "2026-12-09T11:02:09Z", "status": "COMPLETED" } ] },
+    { "number": 398, "title": "Move the checkout to the new payments API", "url": "https://github.com/acme/shop/pull/398",
+      "headRefName": "hubot/payments-v2", "isDraft": false, "updatedAt": "2026-12-05T17:45:00Z",
+      "statusCheckRollup": [ { "__typename": "CheckRun", "completedAt": null, "conclusion": "", "startedAt": "2026-12-05T17:45:08Z", "status": "QUEUED" } ] }
+  ],
+  "authors": [
+    { "author": { "is_bot": true, "login": "app/cursor" } },
+    { "author": { "id": "MDQ6VXNlcjU4MzIzMQ==", "is_bot": false, "login": "octocat", "name": "The Octocat" } },
+    { "author": { "is_bot": true, "login": "app/cursor" } },
+    { "author": { "is_bot": true, "login": "app/dependabot" } },
+    { "author": { "is_bot": true, "login": "app/cursor" } },
+    { "author": { "id": "MDQ6VXNlcjU4MzIzMQ==", "is_bot": false, "login": "octocat", "name": "The Octocat" } },
+    { "author": { "is_bot": true, "login": "app/dependabot" } },
+    { "author": { "id": "MDQ6VXNlcjE0Nzc2MDg=", "is_bot": false, "login": "hubot", "name": "" } },
+    { "author": { "is_bot": true, "login": "app/cursor" } }
+  ],
+  "repos": ["acme/api", "ACME/Shop", "octo-org/infra", "acme/docs"]
 }

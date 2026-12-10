@@ -1519,24 +1519,29 @@ mod tests {
             };
             assert_eq!(request(port, "GET", "/api/fixes", &[], b"").0, 401, "reading needs the page key");
             let (status, _, off) = request(port, "GET", "/api/fixes", with_key, b"");
-            assert_eq!((status, serde_json::from_str::<Value>(&off).unwrap()), (200, json!({ "ok": false, "reason": "off", "repo": null, "author": "app/cursor" })));
+            let cursor = json!({ "kind": "author", "author": "app/cursor" });
+            assert_eq!((status, serde_json::from_str::<Value>(&off).unwrap()), (200, json!({ "ok": false, "reason": "off", "repo": null, "filter": cursor })));
             assert_eq!(save(r#"{"repo":"acme/shop"}"#, &[]).0, 401);
-            for bad in [r#"{"repo":"acme"}"#, r#"{"repo":"acme/shop","author":"not a name"}"#, r#"{"repo":"https://github.com/acme/shop"}"#, "{", "null", "[]"] {
+            for bad in [r#"{"repo":"acme"}"#, r#"{"repo":"acme/shop","filter":{"kind":"author","author":"not a name"}}"#, r#"{"repo":"acme/shop","filter":{"kind":"mine"}}"#,
+                r#"{"repo":"https://github.com/acme/shop"}"#, "{", "null", "[]"] {
                 assert_eq!(save(bad, with_key).0, 400, "{bad}");
             }
             assert!(!file.exists());
-            assert_eq!(save(r#"{"repo":"acme/shop","author":"app/cursor"}"#, with_key), (200, json!({ "repo": "acme/shop", "author": "app/cursor" })));
+            assert_eq!(save(r#"{"repo":"acme/shop","filter":{"kind":"review"}}"#, with_key), (200, json!({ "repo": "acme/shop", "filter": { "kind": "review" } })));
+            let (_, _, waiting) = request(port, "GET", "/api/fixes", with_key, b"");
+            assert_eq!(serde_json::from_str::<Value>(&waiting).unwrap()["filter"], json!({ "kind": "review" }));
+            assert_eq!(save(r#"{"repo":"acme/shop","filter":{"kind":"author","author":"app/cursor"}}"#, with_key), (200, json!({ "repo": "acme/shop", "filter": cursor })));
             #[cfg(unix)]
             assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&file).unwrap().permissions()) & 0o777, 0o600);
 
             std::fs::write(dir.join("public-url"), "https://office.example.com\n").unwrap();
             assert_eq!(save(r#"{"repo":"evil/repo"}"#, &[with_key, tunnel].concat()).0, 403, "a device through the tunnel cannot point it elsewhere");
-            assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\"repo\":\"acme/shop\",\"author\":\"app/cursor\"}\n");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\"repo\":\"acme/shop\",\"filter\":{\"kind\":\"author\",\"author\":\"app/cursor\"}}\n");
             let (status, head, bench) = request(port, "GET", "/api/fixes", &[with_key, tunnel].concat(), b"");
             assert_eq!(status, 200);
             assert_eq!(serde_json::from_str::<Value>(&bench).unwrap()["repo"], "acme/shop");
             assert!(head.to_lowercase().contains("cache-control: no-store"), "{head}");
-            assert_eq!(save(r#"{"repo":""}"#, with_key), (200, json!({ "repo": null, "author": "app/cursor" })));
+            assert_eq!(save(r#"{"repo":""}"#, with_key), (200, json!({ "repo": null, "filter": cursor })));
             assert!(!file.exists());
             let _ = std::fs::remove_dir_all(&dir);
         }).await.unwrap();
