@@ -5,9 +5,10 @@ const edit = (office, file, id = 'h1') => office.hook({ hook_event_name: 'PreToo
 
 // Notes every sound the office plays (each cue in foley.js, with its options, the bus it goes to and how soon it's
 // due), every Web Audio source it starts, every linear fade (with the audio time it was set at), and every connection
-// between audio nodes. keepLive(node) lets a test read the node's levels as they are now: Chromium updates an
-// AudioParam's value only while a sound flows through its node, so between two sounds it reads what the level was at
-// the last one. A silent source keeps one flowing.
+// between audio nodes. A fade's length counts from the time it was set: on a slow machine the audio clock runs on for
+// seconds before a test can read it. keepLive(node) lets a test read the node's levels as they are now: Chromium
+// updates an AudioParam's value only while a sound flows through its node, so between two sounds it reads what the
+// level was at the last one. A silent source keeps one flowing.
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
     window.started = 0;
@@ -15,11 +16,14 @@ test.beforeEach(async ({ page }) => {
     AudioNode.prototype.connect = function (to, ...a) { wires.push([this, to]); return connect.call(this, to, ...a); };
     for (const N of [AudioBufferSourceNode, OscillatorNode]) { const start = N.prototype.start; N.prototype.start = function (...a) { started++; return start.apply(this, a); }; }
     window.keepLive = node => { if (node.live) return; const p = node.live = actx.createConstantSource(); p.offset.value = 0; p.connect(node); p.start(); };
+    // How soon a sound is due, to the nearest 0.05 s: Chromium's audio clock can move on by a whole audio callback (5 ms
+    // or more) between the office reading it and this reading it, in one go of the page.
+    window.dueIn = (ctx, t) => Math.round((t - ctx.currentTime) * 20) / 20;
     window.ramps = []; const ramp = AudioParam.prototype.linearRampToValueAtTime;
     AudioParam.prototype.linearRampToValueAtTime = function (v, t) { ramps.push({ param: this, v, t, at: actx?.currentTime }); return ramp.call(this, v, t); };
     addEventListener('DOMContentLoaded', () => {
       window.heard = [];
-      for (const [k, f] of Object.entries(FOLEY)) if (typeof f === 'function' && k !== 'typingSchedule') FOLEY[k] = (ctx, dest, t, o) => { heard.push({ cue: k, dest, in: t - ctx.currentTime, ...o, rng: undefined }); return f(ctx, dest, t, o); };
+      for (const [k, f] of Object.entries(FOLEY)) if (typeof f === 'function' && k !== 'typingSchedule') FOLEY[k] = (ctx, dest, t, o) => { heard.push({ cue: k, dest, in: dueIn(ctx, t), ...o, rng: undefined }); return f(ctx, dest, t, o); };
     });
   });
 });
@@ -429,17 +433,20 @@ const watchDoors = page => page.evaluate(() => {
   for (const k of ['doorOpen', 'doorClose']) {
     const f = FOLEY[k];
     FOLEY[k] = (ctx, dest, t, o) => { const lp = wires.findLast(([from]) => from === dest)?.[1], bus = listening.find(s => s.a.kind === 'main');
-      doors.push({ cue: k, lift: lift.open, gain: dest.gain.value, hz: lp?.frequency.value, in: t - ctx.currentTime, throughBus: wires.some(([from, to]) => from === lp && to === bus?.near), dest });
+      doors.push({ cue: k, lift: lift.open, gain: dest.gain.value, hz: lp?.frequency.value, in: dueIn(ctx, t), throughBus: wires.some(([from, to]) => from === lp && to === bus?.near), dest });
       return f(ctx, dest, t, o); };
   }
 });
 // Where a bus's fade has got to on the audio clock, which the doors copy. Tests run the office faster than that clock,
 // so wait for a fade to finish there before an agent reaches the doors.
 const settled = (page, gain) => expect.poll(() => page.evaluate(() => hearLevel(listening[0], actx.currentTime).gain)).toBeCloseTo(gain, 2);
-// Runs the office until `done` (an expression of the agent `a`) is true, and says whether it got there.
+// Runs the office until `done` (an expression of the agent `a`) is true, and says whether it got there. Each step lets
+// the page take its messages first: a hook the test just sent can reach the office after this has started.
 const until = (page, done) => page.evaluate(async done => { const a = agents.find(x => x.kind === 'main'), ok = new Function('a', 'return ' + done);
-  for (let i = 0; i < 600 && !ok(a); i++) await agentOffice.advance(.1); return ok(a); }, done);
-const goTo = (page, where) => page.evaluate(where => { const a = agents.find(x => x.kind === 'main'); heard.length = 0;
+  for (let i = 0; i < 600 && !ok(a); i++) { await new Promise(r => setTimeout(r)); await agentOffice.advance(.1); } return ok(a); }, done);
+// Sends the agent somewhere, and keeps it there: on a break it would drift to another spot after 45 s of real time, and
+// on a slow machine a test runs that long.
+const goTo = (page, where) => page.evaluate(where => { const a = agents.find(x => x.kind === 'main'); heard.length = 0; a.nextRoam = Infinity;
   place(a, where === 'home' ? a.home : where === 'lift' ? DOOR : freeSpots([where], a.floor)[0], true); }, where);
 
 test('the lift doors are heard opening and shutting as the agent you follow leaves through them, in time with them', async ({ page, office }) => {
