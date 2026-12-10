@@ -4,9 +4,11 @@ const cwd = '/tmp/e2e-hear';
 const edit = (office, file, id = 'h1') => office.hook({ hook_event_name: 'PreToolUse', session_id: id, cwd, tool_name: 'Edit', tool_input: { file_path: `${cwd}/${file}`, old_string: 'a', new_string: 'b' } });
 
 // Notes every sound the office plays (each cue in foley.js, with its options and the bus it goes to), every Web Audio
-// source it starts, every linear fade, and every connection between audio nodes. keepLive(node) lets a test read the
-// node's levels as they are now: Chromium updates an AudioParam's value only while a sound flows through its node, so
-// between two sounds it reads what the level was at the last one. A silent source keeps one flowing.
+// source it starts, every linear fade (with the audio time it was set at), and every connection between audio nodes.
+// A fade's length counts from the time it was set: on a slow machine the audio clock runs on for seconds before a test
+// can read it. keepLive(node) lets a test read the node's levels as they are now: Chromium updates an AudioParam's
+// value only while a sound flows through its node, so between two sounds it reads what the level was at the last one.
+// A silent source keeps one flowing.
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
     window.started = 0;
@@ -15,7 +17,7 @@ test.beforeEach(async ({ page }) => {
     for (const N of [AudioBufferSourceNode, OscillatorNode]) { const start = N.prototype.start; N.prototype.start = function (...a) { started++; return start.apply(this, a); }; }
     window.keepLive = node => { if (node.live) return; const p = node.live = actx.createConstantSource(); p.offset.value = 0; p.connect(node); p.start(); };
     window.ramps = []; const ramp = AudioParam.prototype.linearRampToValueAtTime;
-    AudioParam.prototype.linearRampToValueAtTime = function (v, t) { ramps.push({ param: this, v, t }); return ramp.call(this, v, t); };
+    AudioParam.prototype.linearRampToValueAtTime = function (v, t) { ramps.push({ param: this, v, t, at: actx?.currentTime }); return ramp.call(this, v, t); };
     addEventListener('DOMContentLoaded', () => {
       window.heard = [];
       for (const [k, f] of Object.entries(FOLEY)) if (typeof f === 'function' && k !== 'typingSchedule') FOLEY[k] = (ctx, dest, t, o) => { heard.push({ cue: k, dest, ...o, rng: undefined }); return f(ctx, dest, t, o); };
@@ -156,7 +158,7 @@ test('the games are heard: the hoop machine shot by shot, and the arcade with it
   // Walking off, the tune fades out over 0.8 s and stops.
   const fade = await page.evaluate(async () => { const a = agents.find(x => x.kind === 'main'), v = listening[0].tune.v.gain;
     place(a, a.home, true); ramps.length = 0; await agentOffice.advance(.05);
-    const r = ramps.find(r => r.param === v && r.v === 0); return { tune: listening[0].tune, in: r && r.t - actx.currentTime }; });
+    const r = ramps.find(r => r.param === v && r.v === 0); return { tune: listening[0].tune, in: r && r.t - r.at }; });
   expect(fade.tune).toBeNull();
   expect(fade.in).toBeCloseTo(.8, 1);
   expect(count(await inRealTime(800), 'chiptune')).toBe(0);
@@ -277,7 +279,7 @@ test('the speaker button fades out every sound, chimes too, and stays muted afte
   await mute.click();
   await expect(mute).toHaveAttribute('aria-pressed', 'true');
   await expect(mute).toHaveAttribute('title', /Turn sounds back on/);
-  const fade = await page.evaluate(() => { const r = ramps.find(r => r.param === soundOut.gain); return r && { v: r.v, in: r.t - actx.currentTime }; });
+  const fade = await page.evaluate(() => { const r = ramps.find(r => r.param === soundOut.gain); return r && { v: r.v, in: r.t - r.at }; });
   expect(fade.v).toBe(0);
   expect(fade.in).toBeCloseTo(.15, 1);                              // a short fade, not a cut
   await chimes();
@@ -342,7 +344,7 @@ test('Customize plays each sound to try, one at a time, and the speaker button m
     const got = await page.evaluate(() => ({
       cues: heard.map(h => [h.cue, h.pace, h.surface, h.result].filter(Boolean).join(' ')), onItsBus: heard.every(h => h.dest === soundTrial),
       level: soundTrial.gain.value, focused: HEAR_GAIN, sources: started - before.started,
-      fade: before.bus && ramps.filter(r => r.param === before.bus.gain && r.v === 0).map(r => r.t - actx.currentTime)[0] }));
+      fade: before.bus && ramps.filter(r => r.param === before.bus.gain && r.v === 0).map(r => r.t - r.at)[0] }));
     check(tally(got.cues));
     expect(got.onItsBus, `${name}: on its own bus`).toBe(true);
     expect(got.level, `${name}: as loud as a selected agent, or a chime`).toBeCloseTo(name === 'Chime' ? 1 : got.focused, 5);
