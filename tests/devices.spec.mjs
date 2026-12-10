@@ -128,6 +128,33 @@ test('after 5 wrong codes, the device says to wait a minute, and this computer s
   } finally { await Promise.all(devices.map(d => d.close())); t.close(); }
 });
 
+// Saved to the home screen, the office gets its own icon and name. The phone fetches them without the key or a cookie,
+// and the saved office starts with storage of its own (iOS), so it asks for a code again instead of breaking.
+test('a phone can save the office to its home screen, with its icon and name, before it has the key', async ({ page, office, browser }) => {
+  const t = await tunnel(Number(new URL(office.url).port), office.root), devices = [];
+  try {
+    await open(page, office);
+    expect(await page.evaluate(url => officeAuth.fetch('/api/public-url', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }) }).then(r => r.status), t.url)).toBe(200);
+    const phone = await device(browser, { width: 390, height: 844 }); devices.push(phone);
+    await phone.page.goto(t.url + '/');
+    await expect(phone.page.locator('#signin')).toBeVisible();
+    const saved = await phone.page.evaluate(async () => {
+      const load = async href => { const r = await fetch(href, { credentials: 'omit' }); return { ok: r.ok, type: r.headers.get('content-type'), r }; };
+      const touch = document.querySelector('link[rel="apple-touch-icon"]'), link = document.querySelector('link[rel="manifest"]');
+      const icon = await load(touch.href), manifest = await load(link.href), json = await manifest.r.json();
+      const icons = await Promise.all(json.icons.map(async i => { const r = await load(new URL(i.src, link.href)); return { purpose: i.purpose, ok: r.ok, type: r.type }; }));
+      const img = new Image(); img.src = touch.href; await img.decode();
+      return { icon: { ok: icon.ok, type: icon.type, size: [img.naturalWidth, img.naturalHeight] }, manifest: { ok: manifest.ok, type: manifest.type },
+        name: json.name, display: json.display, start: new URL(json.start_url, link.href).href, icons,
+        title: document.querySelector('meta[name="apple-mobile-web-app-title"]').content, capable: document.querySelector('meta[name="apple-mobile-web-app-capable"]').content };
+    });
+    expect(saved).toEqual({ icon: { ok: true, type: 'image/png', size: [180, 180] }, manifest: { ok: true, type: 'application/manifest+json' },
+      name: 'Agent Office', display: 'standalone', start: t.url + '/', title: 'Agent Office', capable: 'yes',
+      icons: [{ purpose: 'any', ok: true, type: 'image/png' }, { purpose: 'any', ok: true, type: 'image/png' }, { purpose: 'maskable', ok: true, type: 'image/png' }] });
+    expect(phone.errors).toEqual([]);
+  } finally { await Promise.all(devices.map(d => d.close())); t.close(); }
+});
+
 // A pack's .gltf with its buffer and texture in files of their own: a triangle, its corners and a 1×1 picture.
 function texturedPack(root) {
   const dir = path.join(root, 'packs', 'kit'); fs.mkdirSync(dir, { recursive: true });

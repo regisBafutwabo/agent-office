@@ -1141,6 +1141,34 @@ mod tests {
         }).await.unwrap();
     }
 
+    /// A phone saves the office to its home screen without the key: iOS fetches the icon with no cookie or key at all.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_home_screen_icons_and_manifest_load_without_the_key_here_and_through_the_tunnel() {
+        let dir = std::env::temp_dir().join(format!("office-home-icon-{}-{}", std::process::id(), auth::random_hex()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("public-url"), "https://office.example.com\n").unwrap();
+        let port = serve_with(dir.clone(), Box::new(|_, _| {})).await;
+        tokio::task::spawn_blocking(move || {
+            let files = [("/manifest.webmanifest", "application/manifest+json"), ("/icons/apple-touch-icon.png", "image/png"), ("/icons/icon-192.png", "image/png"),
+                ("/icons/icon-512.png", "image/png"), ("/icons/maskable-512.png", "image/png"), ("/icons/favicon-32.png", "image/png")];
+            let tunnel = [&[("Host", "office.example.com")], &TUNNEL[..]].concat();
+            for extra in [&[][..], &tunnel[..]] {
+                for (path, mime) in files {
+                    let (status, head, _) = request(port, "GET", path, extra, b"");
+                    assert_eq!(status, 200, "{path} {extra:?}");
+                    assert!(head.to_lowercase().lines().any(|l| l == format!("content-type: {mime}")), "{path}: {head}");
+                }
+            }
+            let manifest: Value = serde_json::from_str(&request(port, "GET", "/manifest.webmanifest", &[], b"").2).unwrap();
+            assert_eq!((manifest["name"].as_str(), manifest["display"].as_str()), (Some("Agent Office"), Some("standalone")));
+            for icon in manifest["icons"].as_array().unwrap() {
+                assert_eq!(request(port, "GET", &format!("/{}", icon["src"].as_str().unwrap()), &[], b"").0, 200, "{icon}");
+            }
+            assert_eq!(request(port, "GET", "/api/state", &tunnel, b"").0, 401, "the rest still needs the key");
+            let _ = std::fs::remove_dir_all(&dir);
+        }).await.unwrap();
+    }
+
     /// A slow client, or a tunnel, can send a request's body a moment after its head. The office refuses from the head
     /// alone, but must still read the body: closing with it unread resets the connection, and the answer is lost.
     #[tokio::test(flavor = "multi_thread")]
