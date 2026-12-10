@@ -10,6 +10,7 @@ Everything the office does, in detail. For setup, see the [README](../README.md#
 - [Heads-ups](#heads-ups)
 - [Reactions and desk memories](#reactions-and-desk-memories)
 - [Reviewing what changed](#reviewing-what-changed)
+- [Fix Bench](#fix-bench)
 - [Jumping to an agent's chat](#jumping-to-an-agents-chat)
 - [Day, night and cities](#day-night-and-cities)
 - [Rooftop DJ](#rooftop-dj)
@@ -135,6 +136,36 @@ Good to know:
 - To keep code out of the office, turn off **Customize → Show code in agent cards and reviews**. The office then keeps and shows file names only.
 
 The war room has two screens for the whole floor. The large one is a review board: one row per session with its files to review, last command, active subagents and edited files. The small one shows the floor's latest edit. Click a screen to zoom in, click a row to open that session's review, and press Esc to go back. The screens are in the 3D view only.
+
+## Fix Bench
+
+The Fix Bench is a board outside the war room's glass. It shows the pull requests that a bot opens on one GitHub repository, such as the fixes that Cursor's cloud agents open.
+
+The board shows:
+
+- The number of open pull requests, and the number of pull requests merged in the last 7 days.
+- The newest open pull requests. A dot shows their checks: green when they passed, red when one failed, orange while they run, gray when there are no checks.
+
+Click the board to see the full list. Each pull request is a link to GitHub.
+
+To set up the Fix Bench:
+
+1. Install [GitHub CLI](https://cli.github.com) on the computer that runs the office.
+2. In a terminal, run `gh auth login`.
+3. Open **Customize → Fix Bench**.
+4. Type the repository as `owner/name`, such as `acme/shop`.
+5. Optional: type the author. The default is `app/cursor`, the GitHub app of Cursor's cloud agents. For a person, type their GitHub user name. For another GitHub app, type `app/` and its name.
+6. Click **Save**.
+
+Good to know:
+
+- The Fix Bench is off until you set a repository. To stop it, click **Turn off**.
+- The office reads GitHub as you, with your GitHub CLI sign-in. It does not keep a GitHub key of its own.
+- The office asks GitHub only while an office page is open. It asks at most once a minute, and again when you click **Save**. All pages share one answer.
+- If GitHub does not answer, the board shows the last list it got and tells you why.
+- Only the computer that runs the office can change the repository. A device that opens the office through a tunnel can see the board, but cannot change it.
+- To set the repository when the office server starts, set `AGENT_OFFICE_FIX_REPO`. Then **Customize** cannot change it.
+- The demo shows made-up pull requests.
 
 ## Jumping to an agent's chat
 
