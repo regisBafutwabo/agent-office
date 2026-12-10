@@ -155,15 +155,34 @@ function buildAvatar(a) {
   g.scale.setScalar(a.scale); scene.add(g);
 }
 
+// Frees what an agent owns in `root`: every geometry, and each material that is not one all agents share (JOINT, mats).
+// withMaps also frees those materials' textures (name tag, face screen, bubble): only when the agent is gone for good,
+// because a new look keeps them.
+function freeParts(root, withMaps) {
+  const shared = new Set([JOINT, ...Object.values(mats)]), owned = new Set();
+  root.traverse(o => { if (o.geometry) o.geometry.dispose(); [].concat(o.material || []).forEach(m => shared.has(m) || owned.add(m)); });
+  owned.forEach(m => { if (withMaps && m.map) m.map.dispose(); m.dispose(); });
+}
+// A pack character is a clone that shares the pack's geometry, materials and textures with every other agent,
+// so only its tinted materials and its skeleton's bone texture are the agent's own.
+function freeCharacter(a) {
+  a.g.remove(a.char.root);
+  a.char.root.traverse(o => { if (o.isSkinnedMesh) o.skeleton.dispose(); });
+  a.char.owned.forEach(m => m.dispose()); a.char = null;
+}
+// An agent that left: free its GPU memory, or each visit leaves dozens of geometries and 2 textures behind.
+function freeAgent(a) {
+  if (a.char) freeCharacter(a);
+  freeParts(a.g, true);
+  a.faceTex.dispose(); if (a.B) a.B.t.dispose();   // also when they are not on a mesh now (pets have no face screen)
+  for (const id of faceCache.keys()) if (id.startsWith(a.id + '|')) faceCache.delete(id);
+}
+
 // The body itself, rebuilt whenever the look changes.
 function buildRig(a) {
   const L = a.look = { ...a.look, color: a.color, accessories: [...(a.look.accessories || [])] };
-  if (a.char) { a.g.remove(a.char.root); a.char = null; }
-  if (a.rig) {
-    a.g.remove(a.rig); const owned = new Set(), shared = new Set([JOINT, ...Object.values(mats)]);
-    a.rig.traverse(o => { if (o.geometry) o.geometry.dispose(); if (o.material && !shared.has(o.material)) owned.add(o.material); });
-    owned.forEach(m => m.dispose());
-  }
+  if (a.char) freeCharacter(a);
+  if (a.rig) { a.g.remove(a.rig); freeParts(a.rig, false); }
   const worker = a.worker = a.kind === 'sub';   // every subagent, in any crew
   const owner = worker ? M((a.parent && a.parent.color) || a.color, { roughness: .6 }) : null;   // the parent's color on its worker
   const S = (worker ? WORKER_BODIES : BODIES)[L.body] || (worker ? WORKER_BODIES : BODIES).round, rig = a.rig = new THREE.Group(); a.g.add(rig);
