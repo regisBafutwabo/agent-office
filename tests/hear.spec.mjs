@@ -386,7 +386,9 @@ const settled = (page, gain) => expect.poll(() => page.evaluate(() => hearLevel(
 // Runs the office until `done` (an expression of the agent `a`) is true, and says whether it got there.
 const until = (page, done) => page.evaluate(async done => { const a = agents.find(x => x.kind === 'main'), ok = new Function('a', 'return ' + done);
   for (let i = 0; i < 600 && !ok(a); i++) await agentOffice.advance(.1); return ok(a); }, done);
-const goTo = (page, where) => page.evaluate(where => { const a = agents.find(x => x.kind === 'main'); heard.length = 0;
+// Sends the agent somewhere, and keeps it there: on a break it would drift to another spot after 45 s of real time, and
+// on a slow machine a test runs that long.
+const goTo = (page, where) => page.evaluate(where => { const a = agents.find(x => x.kind === 'main'); heard.length = 0; a.nextRoam = Infinity;
   place(a, where === 'home' ? a.home : where === 'lift' ? DOOR : freeSpots([where], a.floor)[0], true); }, where);
 
 test('the lift doors are heard opening and shutting as the agent you follow leaves through them, in time with them', async ({ page, office }) => {
