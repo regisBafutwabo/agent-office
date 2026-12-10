@@ -7,14 +7,18 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const SERVER = fileURLToPath(new URL('../bridge/server.js', import.meta.url));
+// GitHub CLI is the fake in tests/fixtures, first on the PATH: your own gh would ask GitHub as you.
+const FAKE_GH = fileURLToPath(new URL('./fixtures', import.meta.url));
 const freePort = () => new Promise(r => { const s = net.createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => r(port)); }); });
 
 // A bridge of its own per test, with its own keys, so tests never see a real office or each other.
 export const test = base.extend({
   scanMs: [undefined, { option: true }],   // how often the bridge looks for running chats (default 10 s)
   office: async ({ scanMs }, use) => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-office-e2e-')), data = path.join(root, 'data'), port = await freePort();
-    const child = spawn(process.execPath, [SERVER], { env: { ...process.env, HOME: path.join(root, 'home'), AGENT_OFFICE_DATA: data, AGENT_OFFICE_PACKS: path.join(root, 'packs'), AGENT_OFFICE_PORT: String(port), AGENT_OFFICE_HOST: '127.0.0.1', ...(scanMs ? { AGENT_OFFICE_SCAN_MS: String(scanMs) } : {}) }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-office-e2e-')), data = path.join(root, 'data'), port = await freePort(), fakeGh = path.join(root, 'gh');
+    fs.mkdirSync(fakeGh);
+    const child = spawn(process.execPath, [SERVER], { env: { ...process.env, HOME: path.join(root, 'home'), AGENT_OFFICE_DATA: data, AGENT_OFFICE_PACKS: path.join(root, 'packs'), AGENT_OFFICE_PORT: String(port), AGENT_OFFICE_HOST: '127.0.0.1',
+      PATH: `${FAKE_GH}${path.delimiter}${process.env.PATH}`, FAKE_GH_DIR: fakeGh, ...(scanMs ? { AGENT_OFFICE_SCAN_MS: String(scanMs) } : {}) }, stdio: ['ignore', 'pipe', 'pipe'] });
     let log = ''; child.stdout.on('data', d => { log += d; }); child.stderr.on('data', d => { log += d; });
     await expect.poll(() => log, { timeout: 15_000 }).toContain('Waiting for');
     const key = fs.readFileSync(path.join(data, 'ui-token'), 'utf8').trim(), url = `http://127.0.0.1:${port}`;
@@ -24,7 +28,9 @@ export const test = base.extend({
       const r = await fetch(url + '/hook', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Agent-Office-Token': hookKey, ...headers }, body: JSON.stringify(payload) });
       expect(r.status).toBe(204);
     };
-    await use({ url, key, hook, root, log: () => log });
+    // gh(mode): how the fake GitHub CLI answers from now on (tests/fixtures/gh).
+    const gh = mode => fs.writeFileSync(path.join(fakeGh, 'mode'), mode);
+    await use({ url, key, hook, gh, root, log: () => log });
     child.kill(); fs.rmSync(root, { recursive: true, force: true });
   },
   // Skip the welcome, the tour and the city picker; fail the test on any uncaught page error.

@@ -15,7 +15,7 @@ const floorLabels = [
   floorLabel('War room', 'Plan subagents', 1.4, -5.15, 2.6), floorLabel('Café', 'counter seats work too', 9.6, -3.45, 3),
   floorLabel('Lounge', 'bring a laptop', 9.4, 1.6, 2.8), floorLabel('Focus booths', 'deep work', .95, 3.75, 2.6),
   floorLabel('Hot desk', 'drop-in stools', .9, 8.35, 2.4), floorLabel('Game corner', 'breaks', -7.5, 5.55, 2.6),
-  floorLabel('Lifts', 'subagents arrive here', 11.2, .05, 2.4),
+  floorLabel('Lifts', 'subagents arrive here', 11.2, .05, 2.4), floorLabel('Fix Bench', 'bot pull requests', .6, -2.95, 2.4),
 ];
 
 /* ---------- rooftop trips ---------- */

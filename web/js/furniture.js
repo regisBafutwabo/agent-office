@@ -179,6 +179,24 @@ let screensDirty = true;
   const bs = new THREE.Mesh(new THREE.PlaneGeometry(1.86, .68), new THREE.MeshBasicMaterial({ map: board.t })); bs.position.set(0, 1.6, .03); sb.add(bs); board.mesh = bs;
 }
 
+/* ---------- zone: fix bench ---------- */
+// A standing bench outside the war room's glass, with a board of the fixes a bot opened on GitHub (fixes.js). It shows
+// one repository, not a floor's work, so every floor has the same board.
+const fixBoard = canvasTex(1024, 576);
+{ const g = grp(.6, -3.95);
+  box(2.2, .05, .62, mats.oak, 0, .92, 0, g);
+  [-1, 1].forEach(s => box(.06, .9, .5, mats.black, s * 1.02, .45, 0, g));
+  box(2.04, .04, .04, mats.black, 0, .2, 0, g);
+  [-1.02, 1.02].forEach(x => box(.05, 1.9, .05, mats.black, x, .95, -.5, g));
+  // The board leans back on two posts, low enough to keep the war room's screens in view behind it.
+  const lean = grp(0, -.12, 0, g); lean.position.y = .95; lean.rotation.x = -.38;
+  box(2.0, 1.15, .05, mats.bezel, 0, .575, 0, lean);
+  const s = new THREE.Mesh(new THREE.PlaneGeometry(1.92, 1.08), new THREE.MeshBasicMaterial({ map: fixBoard.t })); s.position.set(0, .575, .027); lean.add(s); fixBoard.mesh = s;
+  box(.42, .16, .2, M('#C2412D', { roughness: .5 }), -.62, 1.025, .16, g); box(.26, .03, .03, mats.black, -.62, 1.12, .16, g);   // a toolbox
+  cyl(.045, .04, .1, mats.mug, .74, .995, .18, g, 14);
+  block(.6, -4.05, 2.2, .82);
+}
+
 /* ---------- zone: café ---------- */
 const neon = canvasTex(512, 128);
 { const kf = box(7.7, .012, 5.3, mats.tile, 9.85, .006, -6.35, scene, false); kf.castShadow = false;

@@ -217,6 +217,7 @@ function drawLatestEdit(le) {
 // Redrawn only when what they show has changed.
 let screenSig = '';
 function drawScreens(force) {
+  drawFixBoard(force);
   const mains = boardMains(), now = Date.now(), zoomed = viewMode === 'screen';
   const rows = mains.map(m => { const c = changesOf(m); if (m.live && !c) loadChanges(m); return reviewRow(m, c, c && c.ok ? reviewedOf(c.root).sigs : {}, now, agents.filter(a => a.parent === m && !a.gone)); });
   const le = mains.map(m => m.lastEdit).filter(Boolean).sort((a, b) => b.at - a.at)[0] || null;
