@@ -16,9 +16,11 @@ test.beforeEach(async ({ page }) => {
     AudioNode.prototype.connect = function (to, ...a) { wires.push([this, to]); return connect.call(this, to, ...a); };
     for (const N of [AudioBufferSourceNode, OscillatorNode]) { const start = N.prototype.start; N.prototype.start = function (...a) { started++; return start.apply(this, a); }; }
     window.keepLive = node => { if (node.live) return; const p = node.live = actx.createConstantSource(); p.offset.value = 0; p.connect(node); p.start(); };
-    // How soon a sound is due, to the nearest 0.05 s: Chromium's audio clock can move on by a whole audio callback (5 ms
-    // or more) between the office reading it and this reading it, in one go of the page.
-    window.dueIn = (ctx, t) => Math.round((t - ctx.currentTime) * 20) / 20;
+    // How soon a sound is due, from the audio time the office last read. Chromium's audio clock can move on by a whole
+    // audio callback (5 to 40 ms) between the office reading it and a second read here, in one go of the page.
+    const clock = Object.getOwnPropertyDescriptor(BaseAudioContext.prototype, 'currentTime');
+    Object.defineProperty(BaseAudioContext.prototype, 'currentTime', { configurable: true, get() { return this.readAt = clock.get.call(this); } });
+    window.dueIn = (ctx, t) => t - (ctx.readAt ?? ctx.currentTime);
     window.ramps = []; const ramp = AudioParam.prototype.linearRampToValueAtTime;
     AudioParam.prototype.linearRampToValueAtTime = function (v, t) { ramps.push({ param: this, v, t, at: actx?.currentTime }); return ramp.call(this, v, t); };
     addEventListener('DOMContentLoaded', () => {
@@ -386,10 +388,12 @@ const watchDoors = page => page.evaluate(() => {
 // Where a bus's fade has got to on the audio clock, which the doors copy. Tests run the office faster than that clock,
 // so wait for a fade to finish there before an agent reaches the doors.
 const settled = (page, gain) => expect.poll(() => page.evaluate(() => hearLevel(listening[0], actx.currentTime).gain)).toBeCloseTo(gain, 2);
-// Runs the office until `done` (an expression of the agent `a`) is true, and says whether it got there. Each step lets
-// the page take its messages first: a hook the test just sent can reach the office after this has started.
+// Runs the office until `done` (an expression of the agent `a`) is true, and says whether it got there. It runs in one
+// go, so the page takes no messages meanwhile: after a hook, wait for it to land first (landed).
 const until = (page, done) => page.evaluate(async done => { const a = agents.find(x => x.kind === 'main'), ok = new Function('a', 'return ' + done);
-  for (let i = 0; i < 600 && !ok(a); i++) { await new Promise(r => setTimeout(r)); await agentOffice.advance(.1); } return ok(a); }, done);
+  for (let i = 0; i < 600 && !ok(a); i++) await agentOffice.advance(.1); return ok(a); }, done);
+// Waits for a hook the test sent to reach the office, seen as `done` (an expression of the agent `a`) coming true.
+const landed = (page, done) => expect.poll(() => page.evaluate(done => new Function('a', 'return ' + done)(agents.find(x => x.kind === 'main')), done)).toBe(true);
 // Sends the agent somewhere, and keeps it there: on a break it would drift to another spot after 45 s of real time, and
 // on a slow machine a test runs that long.
 const goTo = (page, where) => page.evaluate(where => { const a = agents.find(x => x.kind === 'main'); heard.length = 0; a.nextRoam = Infinity;
@@ -401,6 +405,7 @@ test('the lift doors are heard opening and shutting as the agent you follow leav
   await settled(page, 1);
   await watchDoors(page);
   await office.hook({ hook_event_name: 'SessionEnd', session_id: 'h1', cwd });
+  await landed(page, 'a.exiting');
   expect(await until(page, '!agents.includes(a)')).toBe(true);
   await page.evaluate(() => agentOffice.advance(.5));
   const d = await page.evaluate(() => doors.map(({ dest, ...x }) => ({ ...x, fades: ramps.some(r => r.param === dest.gain) })));
@@ -430,6 +435,7 @@ test('at the coffee bar the machine runs while the hands wait, then the cup come
 
   await page.evaluate(() => { agents.find(x => x.kind === 'main').arrivedAt = -1e9; });   // at the bar long enough to move on
   await edit(office, 'cart.js');                                   // back to work: it carries the cup and puts it down to type
+  await landed(page, 'a.busy');
   expect(await until(page, 'a.cupDown.visible')).toBe(true);
   await page.evaluate(() => agentOffice.advance(.1));
   const visit = await page.evaluate(() => heard.map(h => h.cue).filter(c => ['coffeeMachine', 'cupPickUp', 'cupSetDown'].includes(c)));
