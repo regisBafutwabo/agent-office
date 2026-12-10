@@ -234,6 +234,17 @@ function removeAgent(a) {
 }
 
 /* ---------- per-frame agent update ---------- */
+// Who sits in each chair (not walking, its spot has the chair). Each agent asks this for every chair it raised, so
+// during a frame it is worked out once, on the first ask (step() turns inFrame on); outside a frame, such as a test
+// that moves one agent by hand, it is worked out again on each ask.
+let inFrame = false, chairSitterMap = null;
+function sittersOf(c) {
+  if (!inFrame || !chairSitterMap) {
+    chairSitterMap = new Map();
+    for (const o of agents) if (!o.path.length && o.spot && o.spot.chair) { const l = chairSitterMap.get(o.spot.chair); if (l) l.push(o); else chairSitterMap.set(o.spot.chair, [o]); }
+  }
+  return chairSitterMap.get(c) || [];
+}
 const lerpAngle = (a, b, t) => { let d = ((b - a + Math.PI) % (Math.PI * 2)) - Math.PI; if (d < -Math.PI) d += Math.PI * 2; return a + d * t; };
 const ELBOW_REST = -.15;                                           // arms hang with a slight bend
 const PACE_RATE = .9, PACE_HALF = .5, PACE_BACK = -.75;            // pacing: how fast, how far to each side, how far behind the seat
@@ -267,8 +278,6 @@ function updateAgent(a, dt, sdt) {
     else { g.position.x += dx / d * step; g.position.z += dz / d * step; a.yawT = Math.atan2(dx, dz); }
   } else if (a.spot && a.spot.face) a.yawT = a.chatYaw ?? yawOf(a.spot.face) + (swivel ? Math.sin(a.animT * .8) * .45 : 0);
   a.yaw = lerpAngle(a.yaw, a.yawT ?? a.yaw, 1 - Math.exp(-sdt * (swivel ? 3 : 10))); g.rotation.y = a.yaw;
-  // The chair turns with whoever sits in it. Chairs are shared by every floor, so only the floor on show may move them.
-  if (!a.path.length && a.spot && a.spot.chair && a.floor === curFloor) a.spot.chair.rotation.y = a.yaw;
   const targetAppear = a.leaving ? 0 : 1; a.appear += (targetAppear - a.appear) * (1 - Math.exp(-sdt * 6));
   g.scale.setScalar(a.scale * Math.max(.001, a.appear));
   a.animT += sdt; const t = a.animT; const moving = a.path.length > 0;
@@ -324,7 +333,7 @@ function updateAgent(a, dt, sdt) {
   let cupDown = false;
   if (hasCoffee && !holdsCup && !moving && a.spot) {
     if (a.cupSpot !== a.spot) { a.cupSpot = a.spot; const at = cupDownAt(a, a.spot); a.cupDownAt = at;
-      if (at) a.cupDown.position.set(at.x - CUP.x, at.y + .05 + a.spot.y + .29, at.z - CUP.z); }   // the cup's bottom sits .05 below its group; the body sits at the seat
+      if (at) { const S = seatAt(a, a.spot); a.cupDown.position.set(at.x - CUP.x, at.y + .05 + S.y, at.z + S.z - CUP.z); } }   // the cup's bottom sits .05 below its group; the body sits at the seat
     cupDown = !!a.cupDownAt;
   }
   if (holdsCup) { l = moving ? -.5 + Math.sin(t * STRIDE.walk) * .08 : -.45; le = -1.1; }   // forearm up, the cup in front
@@ -372,15 +381,31 @@ function updateAgent(a, dt, sdt) {
     a.rig.position.set(Math.sin(u) * PACE_HALF * w, 0, PACE_BACK * w);
     a.rig.rotation.y = w ? lerpAngle(a.rig.rotation.y, pacing ? (Math.cos(u) > 0 ? 1 : -1) * Math.PI / 2 : 0, 1 - Math.exp(-sdt * 6)) : 0;
   }
-  // legs swing when walking and point forward when sitting; the body rests on the seat
+  // legs swing when walking and point forward when sitting (or hang from a raised chair); the body rests on the seat
   const seated = !moving && !pacing && !!a.spot && a.spot.y > 0;
+  const seat = seated ? seatAt(a, a.spot, holdsCup) : null, sk = 1 - Math.exp(-dt * 10);
   let legL = 0, legR = 0;
   if (moving && a.sprint && (a.sprint.skid || a.sprint.hold > 0)) { legL = -.75 * (a.sprint.skid ? 1 : .5); legR = .35; }   // front foot planted ahead
   else if (moving) { legL = Math.sin(t * (a.sprint ? STRIDE.run : STRIDE.walk)) * (a.sprint ? .95 : .55); legR = -legL; }
   else if (pacing) { legL = Math.sin(t * STRIDE.walk) * .5 * Math.abs(Math.cos(u)); legR = -legL; }
-  else if (seated) legL = legR = -1.45;
+  else if (seated && !seat.up) legL = legR = -1.45;   // from a raised chair, a worker's legs hang straight down, under the table
   else if (pose === 'shoot') { const u = a.shootU || 0; if (u > .36 && u < .46) legL = legR = -.35; }
-  a.pelvisY += ((seated ? a.spot.y + .29 : LEG) - a.pelvisY) * (1 - Math.exp(-dt * 10));
+  a.pelvisY += ((seat ? seat.y : LEG) - a.pelvisY) * sk; a.pelvisZ += ((seat ? seat.z : 0) - a.pelvisZ) * sk;
+  // The chair turns with whoever sits in it, and goes up or rolls back for a worker (seatAt). Chairs are shared by every
+  // floor, so only the floor on show may move them.
+  const chair = !a.path.length && a.spot && a.spot.chair && a.floor === curFloor ? a.spot.chair : null;
+  if (chair) {
+    const c = chair, was = c.userData.roll ?? 0, roll = c.userData.roll = was + ((seat ? seat.chair * bodyScale(a) : 0) - was) * sk;
+    c.rotation.y = a.yaw; c.position.set(a.spot.x + Math.sin(a.yaw) * roll, c.position.y, a.spot.z + Math.cos(a.yaw) * roll);
+    const up = c.userData.up + ((seat ? seat.up : 0) - c.userData.up) * sk; c.userData.setUp(up);
+    if (up) (a.raised ??= new Set()).add(c);
+  }
+  // Once it gets up, a chair it raised goes back down, unless someone else sits in it by then.
+  for (const c of a.raised || []) if (c !== chair) {
+    const left = a.floor === curFloor && !sittersOf(c).some(o => o !== a);
+    if (left) c.userData.setUp(c.userData.up > 1e-3 ? c.userData.up * (1 - sk) : 0);
+    if (!left || !c.userData.up) a.raised.delete(c);
+  }
   const k = 1 - Math.exp(-dt * LIMB_EASE);
   const A = a.arms; A.lz ??= 0; A.ls ??= 1; A.rs ??= 1; A.le ??= ELBOW_REST; A.re ??= ELBOW_REST;
   A.l += (l - A.l) * k; A.r += (r - A.r) * k; A.rz += (rz - A.rz) * k; A.lz += (lz - A.lz) * k; A.ls += (ls - A.ls) * k; A.rs += (rs - A.rs) * k;
@@ -393,7 +418,7 @@ function updateAgent(a, dt, sdt) {
   }
   a.legs.l += (legL - a.legs.l) * k; a.legs.r += (legR - a.legs.r) * k; a.hips[0].rotation.x = a.legs.l; a.hips[1].rotation.x = a.legs.r;
   a.tilt += (tilt - a.tilt) * k; a.head.rotation.x = a.tilt; a.head.rotation.y += (headYaw - a.head.rotation.y) * k;
-  a.pivot.position.y = a.pelvisY + bob;
+  a.pivot.position.y = a.pelvisY + bob; a.pivot.position.z = a.pelvisZ;
   a.lean = (a.lean || 0) + (lean - (a.lean || 0)) * k; a.pivot.rotation.x = a.lean;
   // Workers waddle: the capsule rocks from foot to foot in time with the steps.
   if (a.worker || a.roll) { a.roll = (a.roll || 0) + ((a.worker && moving ? -legL * .16 : 0) - (a.roll || 0)) * k; a.pivot.rotation.z = a.roll; }

@@ -42,6 +42,8 @@ function partsBox(parts) {
   for (const o of parts) { if (!o.geometry) continue; o.updateMatrix(); if (!o.geometry.boundingBox) o.geometry.computeBoundingBox(); b.union(t.copy(o.geometry.boundingBox).applyMatrix4(o.matrix)); }
   return b;
 }
+// Measured once, while every piece is as built: a swivel chair may be raised by the time a pack is picked.
+for (const s of SLOTS) s.room = partsBox(s.parts);
 function fitModel(src, room, opt) {
   const model = src.clone(true); model.rotation.y = (opt.rotate || 0) * Math.PI / 180;
   const lights = [];                                                // a model's own lights would be copied into every seat
