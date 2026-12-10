@@ -43,7 +43,7 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 /* ---------- boot ---------- */
-window.agentOffice = { agents, SPOTS, DOOR, camera };   // for debugging from the console
+window.agentOffice = { agents, SPOTS, DOOR, camera, frames: 0, powerSave: POWER_SAVE };   // for debugging from the console; frames counts the frames drawn
 curFloor = makeFloor('lobby', 'Your first project', true); rebuildTower();
 setLiftOpen(uiPrefs.lift !== false); if (uiPrefs.panel === false) setPanelOpen(false);
 showDetailTab(uiPrefs.detailTab === 'activity' ? 'activity' : 'chat');
@@ -63,7 +63,10 @@ if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { ag
 setGroupBy(groupBy());   // here, not in ui.js: uiPrefs comes from layout.js, and a timer there could fire before it loaded
 let last = performance.now(), uiT = 0;
 let screenT = 0;
-function step(dt) {
+// One step of the office: stepWorld moves time on, stepView brings the lift doors, labels, screens, camera and panels up to
+// date. Power saving runs stepWorld in pieces of up to 0.05 s and stepView once per frame, as nothing sees the view in between.
+function step(dt) { stepWorld(dt); stepView(dt); }
+function stepWorld(dt) {
   if (Math.abs(vo.x - vo.tx) > .3 || Math.abs(vo.y - vo.ty) > .3) { const k = 1 - Math.exp(-dt * 9); vo.x += (vo.tx - vo.x) * k; vo.y += (vo.ty - vo.y) * k; applyViewOffset(); }
   if ((viewMode === 'screen') !== !!vo.zoomed) layout();            // entering or leaving a screen reframes the view
   const sdt = dt * speed; simTime += sdt; tickTimers();
@@ -75,7 +78,10 @@ function step(dt) {
   updateHoops(dt); updateArcade(dt); updateParty(dt); updateClashes(); updateFx(dt); updateDust(sdt); updateSkyLife(dt); if (deskDirty) drawDesks();
   const atLift = agents.filter(a => a.floor === curFloor && !a.onRoof && Math.hypot(a.g.position.x - 12.6, a.g.position.z + 1.8) < 1.9);
   hearSelected(dt, sdt, atLift);                                   // the doors' sounds start as they do
-  { const want = atLift.length ? 1 : 0;
+}
+// Each part eases by 1 - e^(-dt·k) or moves by speed·dt, so one long dt ends in the same place as several short ones.
+function stepView(dt) {
+  { let want = 0; for (const a of agents) if (a.floor === curFloor && !a.onRoof && Math.hypot(a.g.position.x - 12.6, a.g.position.z + 1.8) < 1.9) want = 1;
     lift.open += (want - lift.open) * (1 - Math.exp(-dt * 6));
     lift.l.position.z = -1.8 - .275 - lift.open * .5; lift.r.position.z = -1.8 + .275 + lift.open * .5;
     lift.lamp.color.set(want ? '#59CD90' : '#2A3238'); }
@@ -90,10 +96,56 @@ function step(dt) {
     if (tEl.textContent !== txt) tEl.textContent = txt; }
 }
 let hiddenFrames = 0;
+// Power saving (phones and tablets, see POWER_SAVE in core.js): at most 30 frames a second, and 5 while the office is still.
+// "Still" means nobody on show walks, types, cheers, dances or plays; the camera and the view do not move; and nobody
+// touched the screen for a moment. Typing hands at 5 frames a second look broken, so a working office keeps 30.
+// Thinking, reading and resting only sway a little, so those can drop to 5 and save the most power. So does a raised hand
+// (waiting for you, or stuck): it can stay up for hours, and the wave, the beacon and the flashing screen still read at 5.
+// Pacing (an agent going in circles walks to and fro behind its seat) moves across the floor, so it keeps 30.
+const BUSY_POSES = new Set(['walk', 'pace', 'type', 'cheer', 'dance', 'arcade', 'play', 'shoot']);
+let frameAt = -Infinity, busyUntil = 0, shadowAt = 0, agentCount = 0;
+const camWas = new THREE.Matrix4();
+// The camera eases toward its goal and takes seconds to stop to the last digit, so a tiny change counts as still.
+const camMoved = () => camera.matrixWorld.elements.some((v, i) => Math.abs(v - camWas.elements[i]) > 1e-4);
+// Input only makes the office quick for a moment. The next frame comes within 1/30 s; it does not jump the queue, so a finger
+// that moves on every screen refresh still gets 30 frames a second, not 60.
+if (POWER_SAVE) for (const ev of ['pointerdown', 'pointermove', 'wheel', 'keydown', 'touchstart'])
+  addEventListener(ev, () => { busyUntil = performance.now() + 1500; }, { capture: true, passive: true });
+function officeStill() {
+  // The night lights, the clouds, the rooftop party's lights and DJ and the rest of the scenery move all the time, so they
+  // draw at 5 frames a second like everything else (an agent who dances keeps 30, by its pose).
+  if (fx.some(p => !p.steady) || dust.length || Math.abs(yOffTarget - yOff) > .001) return false;
+  if (Math.abs(vo.x - vo.tx) > .3 || Math.abs(vo.y - vo.ty) > .3 || camMoved()) return false;
+  // An agent that comes, goes or changes what it does wakes the office too. Remembering the last state and pose on each
+  // agent finds that without building a string every frame.
+  let still = agents.length === agentCount; agentCount = agents.length;
+  for (const a of agents) {
+    if (a.seenState !== a.state || a.seenPose !== a.pose) { a.seenState = a.state; a.seenPose = a.pose; still = false; }
+    if (still && a.g.visible && (a.path.length || Math.abs(a.appear - (a.leaving ? 0 : 1)) > .01 || BUSY_POSES.has(animationPose(a, false)))) still = false;
+  }
+  return still;
+}
 renderer.setAnimationLoop(() => {
-  const now = performance.now(), dt = Math.min(.05, (now - last) / 1000); last = now;
-  if (!window.agentOffice.held) step(dt);
-  if (!review.open || ++hiddenFrames % 30 === 0) renderer.render(scene, camera);   // the review window covers the office: a frame now and then is enough
+  const now = performance.now();
+  // A headset draws every frame it asks for: a frame left out there leaves a black or frozen picture in front of your eyes.
+  if (!POWER_SAVE || renderer.xr.isPresenting) {
+    const dt = Math.min(.05, (now - last) / 1000); last = now;
+    if (!window.agentOffice.held) step(dt);
+    if (POWER_SAVE) renderer.shadowMap.needsUpdate = true;
+    if (!review.open || ++hiddenFrames % 30 === 0) { renderer.render(scene, camera); window.agentOffice.frames++; }   // the review window covers the office: a frame now and then is enough
+    return;
+  }
+  const busy = now < busyUntil;
+  if (now - frameAt < (busy ? 1000 / 30 : 1000 / 5) - 4) return;   // 4 ms of slack, so a 60 Hz screen draws every other frame, not every third
+  frameAt = now;
+  // A frame now covers up to 0.2 s. The agents expect short steps, so take the world in pieces of at most 0.05 s, or they
+  // would walk in slow motion. A longer gap (a paused tab) is cut short, as before.
+  const span = Math.min(.25, (now - last) / 1000); last = now;
+  if (!window.agentOffice.held) { for (let left = span; left > 1e-4; left -= .05) stepWorld(Math.min(.05, left)); stepView(span); }
+  if (!officeStill()) busyUntil = Math.max(busyUntil, now + 1500);   // stay quick a moment longer, so a walk or a camera move ends smoothly
+  if (now < busyUntil || now - shadowAt > 1000) { renderer.shadowMap.needsUpdate = true; shadowAt = now; }   // still: the shadows once a second are enough
+  if (!review.open || ++hiddenFrames % 30 === 0) { renderer.render(scene, camera); window.agentOffice.frames++; }
+  camWas.copy(camera.matrixWorld);
 });
 // Advance simulation independently of the frame loop, even in a background tab.
 // Set `held = true` to keep the clock still between manual steps.
