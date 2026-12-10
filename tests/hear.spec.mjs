@@ -50,7 +50,8 @@ async function onABreak(page, office) {
   await office.hook({ hook_event_name: 'Stop', session_id: 'h1', cwd });
   await open(page, office);
   await expect.poll(() => page.evaluate(() => agents.some(x => x.kind === 'main'))).toBe(true);
-  await page.evaluate(() => { agentOffice.held = true; const a = agents.find(x => x.kind === 'main'); a.pref = 'desk'; goToFloor(a.floor.i); });
+  // Kept on its break: 45 s of real time after the Stop it would go for a walk, and on a slow machine a test runs that long.
+  await page.evaluate(() => { agentOffice.held = true; const a = agents.find(x => x.kind === 'main'); a.pref = 'desk'; a.nextRoam = Infinity; goToFloor(a.floor.i); });
   await settle(page);
 }
 
