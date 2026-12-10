@@ -1,7 +1,19 @@
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
 import { test, expect, open } from './office.mjs';
 
 // The Fix Bench reads GitHub through a fake GitHub CLI (tests/fixtures/gh) that knows made-up pull requests on acme/shop.
 const save = (office, body) => fetch(`${office.url}/api/fixes/config`, { method: 'PUT', headers: { Authorization: `Bearer ${office.key}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+const saved = async office => (await (await fetch(`${office.url}/api/fixes`, { headers: { Authorization: `Bearer ${office.key}` } })).json()).filter;
+// What the fake gh was asked, one line a call.
+const ghCalls = office => { try { return fs.readFileSync(path.join(office.root, 'gh', 'calls'), 'utf8').trim().split('\n').filter(Boolean); } catch { return []; } };
+// An agent at work in a checkout whose origin is acme/shop on GitHub.
+async function shopCheckout(office) {
+  const shop = path.join(office.root, 'shop'); fs.mkdirSync(shop);
+  execFileSync('git', ['init', '-q'], { cwd: shop }); execFileSync('git', ['remote', 'add', 'origin', 'git@github.com:acme/shop.git'], { cwd: shop });
+  await office.hook({ hook_event_name: 'SessionStart', session_id: 'fix-shop', cwd: shop });
+}
 // The colour of the board's check dot for open pull request `row` (0 is the newest), where drawFixBoard puts it.
 const dot = (page, row) => page.evaluate(r => [...fixBoard.c.getContext('2d').getImageData(316, 76 + 64 + r * 62 - 10, 1, 1).data.slice(0, 3)], row);
 // Click the board in the 3D office, as a person does: face it from the room, then click where it is on screen.
@@ -79,10 +91,10 @@ test('the bench can show the pull requests that need your review instead of a bo
   await open(page, office);
   await page.locator('[data-tab="custom"]').click();
   await expect(page.locator('#fix-author')).toBeVisible();
-  await page.getByLabel('Pull requests that need my review').check();
+  await page.getByLabel('Pull requests that need my review').check();               // saved at once
   await expect(page.locator('#fix-author')).toBeHidden();                          // no author to choose
-  await page.locator('#fix-save').click();
   await expect(page.locator('#toasts')).toContainText('The Fix Bench now shows acme/shop.');
+  await expect.poll(() => saved(office)).toEqual({ kind: 'review' });
 
   await clickBoard(page);
   await expect(page.locator('#fixes-sub')).toHaveText('acme/shop · waiting for your review');
@@ -95,6 +107,67 @@ test('the bench can show the pull requests that need your review instead of a bo
   await page.locator('[data-tab="custom"]').click();
   await expect(page.getByLabel('Pull requests that need my review')).toBeChecked();
   await expect(page.locator('#fix-author')).toBeHidden();
+});
+
+test('Customize lists the repositories to pick from, the office\'s first; picking one turns the board on', async ({ page, office }) => {
+  await shopCheckout(office);
+  await open(page, office);
+  await page.locator('[data-tab="custom"]').click();
+  const repos = page.locator('#fix-repos'), names = repos.locator('[data-pick] span');
+  await expect(repos).toBeHidden();
+  expect(ghCalls(office).filter(c => c.startsWith('api user/repos'))).toEqual([]);   // GitHub isn't asked until you choose
+
+  await page.locator('#fix-repo').click();
+  await expect(repos.locator('.fix-pick-h')).toHaveText(['In this office', 'On GitHub']);
+  await expect(names).toHaveText(['acme/shop', 'acme/api', 'octo-org/infra', 'acme/docs']);   // GitHub's ACME/Shop is the office's acme/shop
+  await page.locator('#fix-repo').fill('ACME/');
+  await expect(names).toHaveText(['acme/shop', 'acme/api', 'acme/docs']);
+  await page.locator('#fix-repo').fill('nothing-like-it');
+  await expect(repos).toContainText('No repository in the list matches. Type it as owner/name, then click Save.');
+  await page.locator('#fix-repo').press('Escape');
+  await expect(repos).toBeHidden();
+  await page.locator('#fix-repo').fill('');
+  await repos.getByRole('button', { name: 'acme/shop' }).click();
+  await expect(page.locator('#toasts')).toContainText('The Fix Bench now shows acme/shop.');
+  await expect(repos).toBeHidden();
+  await expect(page.locator('#fix-repo')).toHaveValue('acme/shop');
+  await expect.poll(() => dot(page, 1)).toEqual([0xFF, 0x7B, 0x72]);               // the board is on: #411's check failed
+
+  // Who opens pull requests on acme/shop, the most first; Cursor's cloud agents, the default, are marked.
+  await page.locator('#fix-author').click();
+  const authors = page.locator('#fix-authors');
+  await expect(authors.locator('[data-pick] span')).toHaveText(['app/cursor', 'octocat', 'app/dependabot', 'hubot']);
+  await expect(authors.locator('[aria-current="true"]')).toHaveAttribute('data-pick', 'app/cursor');
+  await expect(authors.locator('[data-pick="app/cursor"] small')).toHaveText('Bot · 4 pull requests');
+  await expect(authors.locator('[data-pick="hubot"] small')).toHaveText('1 pull request');
+  await page.locator('#fix-author').press('ArrowDown');                           // by keyboard: into the list, down one, Enter
+  await expect(authors.locator('[data-pick="app/cursor"]')).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await expect.poll(() => saved(office)).toEqual({ kind: 'author', author: 'octocat' });
+  await expect(authors).toBeHidden();
+  await expect(page.locator('#fix-author')).toBeFocused();
+  await expect(page.locator('#fix-author')).toHaveValue('octocat');
+});
+
+test('without GitHub CLI signed in, the lists say so, and a name can still be typed', async ({ page, office }) => {
+  await shopCheckout(office);
+  office.gh('signed-out');
+  await open(page, office);
+  await page.locator('[data-tab="custom"]').click();
+  await page.locator('#fix-repo').click();
+  const repos = page.locator('#fix-repos');
+  await expect(repos.locator('[role="status"]')).toHaveText('GitHub CLI (gh) is not signed in, so GitHub’s list is missing. Run gh auth login in a terminal. You can still type a repository as owner/name.');
+  await expect(repos.locator('[data-pick] span')).toHaveText(['acme/shop']);     // the office's checkouts still come
+  await page.locator('#fix-repo').fill('acme/api');
+  await page.locator('#fix-save').click();
+  await expect(page.locator('#toasts')).toContainText('The Fix Bench now shows acme/api.');
+
+  await page.locator('#fix-author').click();
+  await expect(page.locator('#fix-authors [role="status"]')).toHaveText('GitHub CLI (gh) is not signed in, so GitHub’s list is missing. Run gh auth login in a terminal. You can still type an author, such as app/cursor.');
+  await page.locator('#fix-author').fill('octocat');
+  await page.locator('#fix-author').press('Enter');
+  await expect.poll(() => saved(office)).toEqual({ kind: 'author', author: 'octocat' });
 });
 
 test('when GitHub can\'t answer, the card says why and what to do', async ({ page, office }) => {

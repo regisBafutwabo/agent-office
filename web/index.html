@@ -174,17 +174,23 @@
       <h3 class="live-only" id="fix-title" hidden>Fix Bench</h3>
       <form class="fix-setting live-only" id="fix-setting" hidden>
         <p class="pack-intro">Show the pull requests on one GitHub repository that a bot opens, such as the fixes from Cursor’s cloud agents, or the ones that need your review. The board stands outside the war room.</p>
-        <label class="field pack-field">Repository <input id="fix-repo" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="owner/name"></label>
+        <div class="fix-field">
+          <label class="field pack-field">Repository <input id="fix-repo" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="Pick, or type owner/name"></label>
+          <div class="fix-pick" id="fix-repos" role="group" aria-label="Repositories to pick from" hidden></div>
+        </div>
         <fieldset class="toggles fix-show" id="fix-show">
           <legend>Show</legend>
           <label><input type="radio" name="fix-kind" value="author" checked> Pull requests by an author</label>
           <label><input type="radio" name="fix-kind" value="review"> Pull requests that need my review</label>
         </fieldset>
-        <label class="field pack-field" id="fix-author-field">Author <input id="fix-author" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="app/cursor"></label>
+        <div class="fix-field" id="fix-author-field">
+          <label class="field pack-field">Author <input id="fix-author" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="app/cursor"></label>
+          <div class="fix-pick" id="fix-authors" role="group" aria-label="Authors to pick from" hidden></div>
+        </div>
         <p class="note" id="fix-note" hidden></p>
         <p class="note fix-error" id="fix-error" role="alert" hidden></p>
         <div class="pack-actions"><button class="btn sm primary" id="fix-save">Save</button><button type="button" class="btn sm" id="fix-off" hidden>Turn off</button></div>
-        <p class="note">The office reads GitHub with GitHub CLI (gh), signed in as you, once a minute while the office is open.</p>
+        <p class="note">The office reads GitHub with GitHub CLI (gh), signed in as you: once a minute while the office is open, and the lists to pick from when you open a field.</p>
       </form>
       <h3 class="live-only" id="devices-title" hidden>Other devices</h3>
       <div class="devices live-only" id="devices" hidden>

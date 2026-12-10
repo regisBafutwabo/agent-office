@@ -121,11 +121,13 @@ $('#fixes-setup').onclick = () => {
 /* Customize: which repository and which pull requests, on this computer only (a device through the tunnel can't move it) */
 $('#fix-title').hidden = fixForm.hidden = !LOCAL_PAGE;
 const fixKind = () => fixForm.elements['fix-kind'].value;
-const fixFilter = () => fixKind() === 'review' ? { kind: 'review' } : { kind: 'author', author: $('#fix-author').value };
+const fixFilter = (author = $('#fix-author').value) => fixKind() === 'review' ? { kind: 'review' } : { kind: 'author', author };
 const showFixKind = () => { $('#fix-author-field').hidden = fixKind() === 'review'; };
-fixForm.elements['fix-kind'].forEach(r => r.onchange = showFixKind);
-function fillFixForm() {
-  const f = fixState; if (!f || fixForm.contains(document.activeElement)) return;
+// Picking saves at once, as soon as there is a repository to save.
+const saveFixPick = (repo, author) => { if (repo.trim()) saveFixes({ repo, filter: fixFilter(author) }); };
+fixForm.elements['fix-kind'].forEach(r => r.onchange = () => { showFixKind(); saveFixPick($('#fix-repo').value); });
+function fillFixForm(force) {
+  const f = fixState; if (!f || (!force && fixForm.contains(document.activeElement))) return;
   $('#fix-repo').value = f.repo || ''; fixForm.elements['fix-kind'].value = f.repo ? f.filter.kind : 'author';
   $('#fix-author').value = f.repo && !fixReview(f) && f.filter.author !== 'app/cursor' ? f.filter.author : '';
   $('#fix-repo').disabled = $('#fix-author').disabled = $('#fix-show').disabled = $('#fix-save').disabled = !!f.env;
@@ -136,9 +138,9 @@ async function saveFixes(body) {
   let r = null; try { r = await officeAuth.fetch('/api/fixes/config', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); } catch (_) {}
   const err = $('#fix-error'); err.hidden = !!(r && r.ok);
   if (r && r.ok) {
-    const saved = await r.json(); document.activeElement.blur();
+    const saved = await r.json();
     toast(saved.repo ? `The Fix Bench now shows ${saved.repo}.` : 'The Fix Bench is off.');
-    fixState = null; fixReadAt = 0; await loadFixes(); return;
+    fixState = null; fixReadAt = 0; await loadFixes(); fillFixForm(true); return;
   }
   err.textContent = r && r.status === 400 ? 'Type the repository as owner/name, such as acme/shop. The author is a GitHub user, or app/ and the name of a GitHub app, such as app/cursor.'
     : r && r.status === 409 ? 'AGENT_OFFICE_FIX_REPO sets this repository when the office server starts. Change it there.'
@@ -146,3 +148,83 @@ async function saveFixes(body) {
 }
 fixForm.onsubmit = e => { e.preventDefault(); saveFixes({ repo: $('#fix-repo').value, filter: fixFilter() }); };
 $('#fix-off').onclick = () => saveFixes({ repo: '' });
+
+/* The lists under the Repository and Author fields, so no one has to type a name. The office server reads them only
+   when a field opens its list, so GitHub is asked for your repositories only while you choose one. */
+const FIX_PICK_WHY = {
+  'no-gh': 'GitHub CLI (gh) isn’t on this computer, so GitHub’s list is missing.',
+  'signed-out': 'GitHub CLI (gh) is not signed in, so GitHub’s list is missing. Run gh auth login in a terminal.',
+  'no-repo': 'GitHub can’t find this repository, or your account can’t see it.',
+  timeout: 'GitHub took too long to answer.',
+  failed: 'GitHub didn’t answer.',
+};
+const fixPickNote = text => text ? `<p class="note" role="status">${esc(text)}</p>` : '';
+const fixOpt = (value, sub, current) => `<li><button type="button" class="fix-opt" tabindex="-1" data-pick="${esc(value)}"${current ? ' aria-current="true"' : ''}><span>${esc(value)}</span>${sub ? `<small>${esc(sub)}</small>` : ''}</button></li>`;
+const fixGroup = (title, opts) => opts.length ? `<p class="fix-pick-h">${esc(title)}</p><ul aria-label="${esc(title)}">${opts.join('')}</ul>` : '';
+
+// A field with a list under it: opening the field reads the list, typing filters it, a click or Enter on an entry
+// picks it, and Escape or leaving the field closes it. A name that isn't listed can still be typed and saved.
+function fixPicker(input, box, { url, entries, pick }) {
+  const wrap = input.closest('.fix-field'); let got = null, ask = 0, query = '';   // query: what was typed since it opened
+  const opts = () => [...box.querySelectorAll('[data-pick]')];
+  const render = () => {
+    box.innerHTML = entries(got, query.trim().toLowerCase());
+    const first = opts()[0]; if (first) first.tabIndex = 0;                    // one Tab stop into the list, then arrows
+  };
+  const close = () => { box.hidden = true; };
+  async function load() {
+    const n = ++ask, at = url(); got = null; render();
+    if (!at) { got = { none: true }; render(); return; }
+    let r = null; try { r = await officeAuth.fetch(at); } catch (_) {}
+    let body = null; try { body = r && r.ok ? await r.json() : null; } catch (_) {}
+    if (n === ask) { got = body || { error: r ? r.status : 0 }; render(); }
+  }
+  input.addEventListener('focus', () => { if (box.hidden) { query = ''; box.hidden = false; load(); } });
+  input.addEventListener('input', () => { query = input.value; box.hidden = false; render(); });
+  input.addEventListener('keydown', e => {
+    if (e.key === 'ArrowDown' && opts().length) { opts()[0].focus(); e.preventDefault(); }
+    else if (e.key === 'Escape' && !box.hidden) { close(); e.stopPropagation(); }
+  });
+  box.addEventListener('keydown', e => {
+    e.stopPropagation();                                                       // the office's own keys (ui.js) skip fields, not their lists
+    const all = opts(), i = all.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { const to = all[i + (e.key === 'ArrowDown' ? 1 : -1)]; (to || (e.key === 'ArrowUp' ? input : all[i])).focus(); e.preventDefault(); }
+    else if (e.key === 'Escape') { input.focus(); close(); }
+  });
+  box.addEventListener('mousedown', e => e.preventDefault());                   // the field keeps the focus, so the list stays open for the click
+  box.addEventListener('click', e => {
+    const b = e.target.closest('[data-pick]'); if (!b) return;
+    input.value = b.dataset.pick; input.focus(); close(); pick(b.dataset.pick);   // focus first: a closed list reopens on focus
+  });
+  wrap.addEventListener('focusout', e => { if (!wrap.contains(e.relatedTarget)) close(); });
+}
+
+fixPicker($('#fix-repo'), $('#fix-repos'), {
+  url: () => '/api/fixes/repos',
+  entries(got, q) {
+    if (!got) return fixPickNote('Looking for your repositories…');
+    if (got.error !== undefined) return fixPickNote('Couldn’t read the list. Type the repository as owner/name.');
+    const hits = got.repos.filter(r => r.repo.toLowerCase().includes(q)), current = fixState && fixState.repo;
+    const group = (from, title) => fixGroup(title, hits.filter(r => r.from === from).map(r => fixOpt(r.repo, '', r.repo === current)));
+    const say = got.reason ? `${FIX_PICK_WHY[got.reason] || FIX_PICK_WHY.failed} You can still type a repository as owner/name.`
+      : !got.repos.length ? 'No repositories found. Type one as owner/name.' : !hits.length ? 'No repository in the list matches. Type it as owner/name, then click Save.' : '';
+    return fixPickNote(say) + group('office', 'In this office') + group('github', 'On GitHub');
+  },
+  pick: repo => saveFixPick(repo),
+});
+fixPicker($('#fix-author'), $('#fix-authors'), {
+  url: () => { const repo = $('#fix-repo').value.trim(); return repo && `/api/fixes/authors?repo=${encodeURIComponent(repo)}`; },
+  entries(got, q) {
+    if (!got) return fixPickNote('Looking for who opens pull requests here…');
+    if (got.none) return fixPickNote('Choose a repository first.');
+    if (got.error !== undefined) return fixPickNote(got.error === 400 ? 'Type the repository as owner/name first.' : 'Couldn’t read the list. Type an author, such as app/cursor.');
+    const hits = got.authors.filter(a => a.author.toLowerCase().includes(q));
+    // The saved author is marked; before one is saved, Cursor's cloud agents, the default.
+    const current = fixState && fixState.repo === got.repo && !fixReview(fixState) ? fixState.filter.author : 'app/cursor';
+    const say = got.reason ? `${FIX_PICK_WHY[got.reason] || FIX_PICK_WHY.failed} You can still type an author, such as app/cursor.`
+      : !got.authors.length ? 'No pull requests here yet. Type an author, such as app/cursor.' : !hits.length ? 'No author in the list matches. Type it, then click Save.' : '';
+    return fixPickNote(say) + fixGroup('Who opens pull requests here', hits.map(a =>
+      fixOpt(a.author, `${a.bot ? 'Bot · ' : ''}${a.count} pull request${a.count === 1 ? '' : 's'}`, a.author === current)));
+  },
+  pick: author => saveFixPick($('#fix-repo').value, author),
+});
