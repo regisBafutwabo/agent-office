@@ -4,8 +4,9 @@ const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
 function screenAt(cx, cy) {
   if (view !== '3d' || !onFloor() || flight || renderer.xr.isPresenting) return null;
   const r = canvas.getBoundingClientRect(); ndc.set(((cx - r.left) / r.width) * 2 - 1, -((cy - r.top) / r.height) * 2 + 1);
-  ray.setFromCamera(ndc, camera); const h = ray.intersectObjects([term.mesh, board.mesh], false)[0];
-  return h ? { on: h.object === term.mesh ? term : board, y: (1 - h.uv.y) * (h.object === term.mesh ? term : board).c.height } : null;
+  ray.setFromCamera(ndc, camera); const h = ray.intersectObjects([term.mesh, board.mesh, fixBoard.mesh], false)[0];
+  const on = h && [term, board, fixBoard].find(s => s.mesh === h.object);
+  return on ? { on, y: (1 - h.uv.y) * on.c.height } : null;
 }
 function agentAt(cx, cy) {
   const r = canvas.getBoundingClientRect(); ndc.set(((cx - r.left) / r.width) * 2 - 1, -((cy - r.top) / r.height) * 2 + 1);
@@ -43,8 +44,8 @@ function endPtr(e) {
     if (!a && !detail.hidden) select(null);                         // dismiss on a scene click, while keeping its navigation action
     if (viewMode === 'screen') {                                    // up close: a row opens that agent's changes, anywhere off the screens goes back
       const row = s && s.on === zoom.on && (s.on.rows || []).find(r => s.y >= r.y0 && s.y < r.y1);
-      if (!s) unzoom(); else if (s.on !== zoom.on) zoomTo(s.on); else if (row) openReview(row.m);
-    } else if (a) select(a, true); else if (s) zoomTo(s.on);
+      if (!s) unzoom(); else if (s.on === fixBoard) openFixes(); else if (s.on !== zoom.on) zoomTo(s.on); else if (row) openReview(row.m);
+    } else if (a) select(a, true); else if (s && s.on === fixBoard) openFixes(); else if (s) zoomTo(s.on);
     else if (f && (f !== curFloor || viewMode === 'building')) flyToFloor(f.i);
   }
   ptrs.delete(e.pointerId); if (ptrs.size < 2) pinch = null;

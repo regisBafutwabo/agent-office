@@ -271,6 +271,29 @@ details.cust-agent[open] summary::after{transform:rotate(180deg)}
 .pair-link code{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:400 var(--fs-caption)/16px var(--font-m);color:var(--ink-2)}
 .city-picker .pair-note{font-size:var(--fs-body)}
 .city-picker .pair-error{color:var(--s-err)}
+/* the Fix Bench: its setting in Customize, and the list that a click on its board opens */
+.fix-setting{display:grid;gap:var(--sp-2)}
+.fix-setting .pack-intro{margin-bottom:0}
+.fix-setting .note{margin-top:0}
+.note.fix-error,.city-picker .fixes-note.bad{color:var(--s-err)}
+.fixes{width:min(520px,calc(100% - 32px))}
+.fixes header{display:flex;align-items:flex-start;gap:var(--sp-3)}
+.fixes header .icon-btn{margin-left:auto}
+.city-picker .fixes-note{margin:var(--sp-2) 0 0}
+.fixes-body{max-height:min(60vh,520px);overflow:auto;margin:var(--sp-2) 0 var(--sp-4)}
+.fixes-body h3{margin:var(--sp-4) 0 var(--sp-1);font:600 var(--fs-caption)/16px var(--font-b);letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.fixes-body h3:first-child{margin-top:0}
+.city-picker .fixes-body p{margin:0}
+.fix-list{list-style:none;margin:0;padding:0}
+.fix-list a,.fix-row{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px var(--sp-2);align-items:center;padding:var(--sp-2);border-radius:var(--r-md);color:var(--ink);text-decoration:none}
+.fix-list a:hover{background:var(--panel-2)}
+.fix-t{font:500 var(--fs-body-lg)/18px var(--font-b);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fix-list small{grid-column:2;font:400 var(--fs-body)/16px var(--font-b);color:var(--muted)}
+.fix-dot{width:var(--sp-2);height:var(--sp-2);border-radius:50%;background:var(--s-idle)}
+.fix-dot[data-checks="pass"]{background:var(--s-done)}
+.fix-dot[data-checks="fail"]{background:var(--s-err)}
+.fix-dot[data-checks="running"]{background:var(--s-wait)}
+.fix-dot[data-checks="merged"]{background:var(--s-think)}
 .signin-code{display:block;width:100%;height:64px;margin:0 0 var(--sp-4);padding:0 var(--sp-3);border:1px solid var(--line);border-radius:var(--r-md);background:var(--panel);color:var(--ink);font:500 var(--fs-hero)/40px var(--font-m);letter-spacing:.08em;text-align:center;text-transform:uppercase}
 .signin-code::placeholder{color:color-mix(in srgb,var(--muted) 45%,transparent)}
 .signin-code:focus{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 25%,transparent);outline:none}

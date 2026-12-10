@@ -171,6 +171,16 @@
       <div class="toggles">
         <label title="Off: the office keeps and shows file names only, never the lines an agent changed."><input type="checkbox" id="opt-code" checked> Show code in agent cards and reviews</label>
       </div>
+      <h3 class="live-only" id="fix-title" hidden>Fix Bench</h3>
+      <form class="fix-setting live-only" id="fix-setting" hidden>
+        <p class="pack-intro">Show the pull requests that a bot opens on one GitHub repository, such as the fixes from Cursor’s cloud agents. The board stands outside the war room.</p>
+        <label class="field pack-field">Repository <input id="fix-repo" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="owner/name"></label>
+        <label class="field pack-field">Author <input id="fix-author" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="app/cursor"></label>
+        <p class="note" id="fix-note" hidden></p>
+        <p class="note fix-error" id="fix-error" role="alert" hidden></p>
+        <div class="pack-actions"><button class="btn sm primary" id="fix-save">Save</button><button type="button" class="btn sm" id="fix-off" hidden>Turn off</button></div>
+        <p class="note">The office reads GitHub with GitHub CLI (gh), signed in as you, once a minute while the office is open.</p>
+      </form>
       <h3 class="live-only" id="devices-title" hidden>Other devices</h3>
       <div class="devices live-only" id="devices" hidden>
         <p>See this office on your phone, tablet or TV, from anywhere.</p>
@@ -286,6 +296,13 @@
     <p class="rv-warn chg-warn" id="rv-warn" hidden></p>
     <div class="rv-body"><ol class="rv-files" id="rv-files"></ol><div class="rv-diff" id="rv-diff"></div></div>
     <footer><div class="rv-run" id="rv-run"></div><button class="btn" id="rv-refresh" title="Read the checkout again">Refresh</button><button class="btn" id="rv-chat" hidden></button><button class="btn primary" id="rv-mark">Mark reviewed</button></footer>
+  </dialog>
+  <dialog class="city-picker fixes" id="fixes" aria-labelledby="fixes-title">
+    <header><div><h2 id="fixes-title">Fix Bench</h2><p id="fixes-sub"></p></div>
+      <button class="icon-btn sm" id="fixes-close" aria-label="Close the Fix Bench"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></header>
+    <p class="fixes-note" id="fixes-note" hidden></p>
+    <div class="fixes-body" id="fixes-body"></div>
+    <div class="guide-actions"><button type="button" class="btn ghost" id="fixes-setup">Change repository</button><button type="button" class="btn primary" id="fixes-done">Done</button></div>
   </dialog>
   <dialog class="city-picker whats-new" id="whats-new" aria-labelledby="wn-title">
     <h2 id="wn-title">What's new</h2>

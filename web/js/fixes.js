@@ -1,6 +1,6 @@
 /* ---------- fix bench: the pull requests a bot such as Cursor's cloud agents opened on one GitHub repository ---------- */
 // The office server reads them with GitHub CLI and shares one reading a minute (bridge/fixes.js). The page asks while
-// it is on screen. The board outside the war room shows the counts and the newest ones.
+// it is on screen. The board outside the war room shows the counts and the newest ones; a click opens the list, with links.
 const FIX_POLL_MS = 60_000, FIX_ROWS = 6;
 const FIX_TONE = { pass: '#52C96F', fail: '#FF7B72', running: '#F2A22C', none: '#7D8F98' };
 const FIX_CHECKS = { pass: 'Checks passed', fail: 'A check failed', running: 'Checks are running', none: 'No checks' };
@@ -13,6 +13,7 @@ const FIX_SAY = {
   timeout: 'GitHub took too long to answer. The board tries again within a minute.',
   failed: 'The office couldn’t read the pull requests from GitHub. The board tries again within a minute.',
 };
+const fixesEl = $('#fixes'), fixForm = $('#fix-setting');
 // fixAsk counts requests: only the answer to the newest one counts, so a reading from before a save can't come back.
 let fixState = null, fixAsk = 0, fixReadAt = 0, fixSig = '';
 // The demo's bench: made-up pull requests, with times that stay recent.
@@ -33,7 +34,7 @@ async function loadFixes() {
   const ask = ++fixAsk; let got = null;
   try { const r = await officeAuth.fetch('/api/fixes'); if (r.ok) got = await r.json(); } catch (_) {}
   if (ask !== fixAsk || !got) return;
-  fixState = got; fixReadAt = Date.now();
+  fixState = got; fixReadAt = Date.now(); fillFixForm(); if (fixesEl.open) renderFixes();
 }
 setInterval(() => { if (!document.hidden) loadFixes(); }, FIX_POLL_MS);
 document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - fixReadAt > FIX_POLL_MS) loadFixes(); });
@@ -79,3 +80,56 @@ function drawFixBoard(force) {
   x.fillText(f.stale ? `Couldn’t update · showing the list from ${hm(f.at)}` : `${more > 0 ? `${more} more · ` : ''}Read at ${hm(f.at)} · Click for the list`, 32, H - 26);
   fixBoard.t.needsUpdate = true;
 }
+
+/* the card: every pull request on the board, as links to GitHub */
+function fixRow(p, demo, dot, sub) {
+  const href = !demo && /^https:\/\//.test(p.url) ? p.url : '';
+  const inner = `<i class="fix-dot" data-checks="${dot}"></i><span class="fix-t">${esc(p.title)}</span><small>${esc(sub)}</small>`;
+  return `<li>${href ? `<a href="${esc(href)}" target="_blank" rel="noopener" title="${esc(p.branch || p.title)}">${inner}</a>` : `<span class="fix-row">${inner}</span>`}</li>`;
+}
+function renderFixes() {
+  const f = fixesShown(), note = $('#fixes-note');
+  $('#fixes-sub').textContent = !f ? 'Reading GitHub…' : f.repo ? `${f.repo} · pull requests by ${f.author}` : 'No repository yet';
+  note.textContent = !f ? '' : f.demo ? 'Made-up pull requests for the demo.' : !f.ok ? FIX_SAY[f.reason] || FIX_SAY.failed
+    : f.stale ? `${FIX_SAY[f.reason] || FIX_SAY.failed} This list is from ${hm(f.at)}.` : '';
+  note.hidden = !note.textContent; note.classList.toggle('bad', !!f && !f.demo && (!f.ok || f.stale) && f.reason !== 'off');
+  $('#fixes-setup').hidden = !LOCAL_PAGE || MODE !== 'live' || !!(f && f.env);
+  $('#fixes-setup').textContent = f && f.repo ? 'Change repository' : 'Choose a repository';
+  if (!f || !f.ok) { $('#fixes-body').innerHTML = ''; return; }
+  const open = f.open.map(p => fixRow(p, f.demo, p.checks, `#${p.number} · ${FIX_CHECKS[p.checks]}${p.draft ? ' · Draft' : ''} · updated ${fixWhen(p.updatedAt)}`)).join('');
+  const merged = f.merged.map(p => fixRow(p, f.demo, 'merged', `#${p.number} · merged ${fixWhen(p.mergedAt)}`)).join('');
+  const shown = (n, all) => n < all ? ` · newest ${n} of ${all}` : '';
+  $('#fixes-body').innerHTML = `<h3>Open · ${f.openCount}${shown(f.open.length, f.openCount)}</h3>${open ? `<ul class="fix-list">${open}</ul>` : `<p>No open pull requests from ${esc(f.author)}.</p>`}`
+    + `<h3>Merged in the last 7 days · ${f.mergedCount}${shown(f.merged.length, f.mergedCount)}</h3>${merged ? `<ul class="fix-list">${merged}</ul>` : '<p>None this week.</p>'}`;
+}
+function openFixes() { renderFixes(); if (!fixesEl.open) { fixesEl.showModal(); $('#fixes-done').focus(); } if (Date.now() - fixReadAt > 5000) loadFixes(); }
+$('#fixes-close').onclick = $('#fixes-done').onclick = () => fixesEl.close();
+$('#fixes-setup').onclick = () => {
+  fixesEl.close();
+  const tab = $('#panel .tabs [data-tab="custom"]'); if (tab.getAttribute('aria-selected') !== 'true') tab.click();
+  $('#fix-repo').scrollIntoView({ block: 'center' }); $('#fix-repo').focus();
+};
+
+/* Customize: which repository and author, on this computer only (a device through the tunnel can't move it) */
+$('#fix-title').hidden = fixForm.hidden = !LOCAL_PAGE;
+function fillFixForm() {
+  const f = fixState; if (!f || fixForm.contains(document.activeElement)) return;
+  $('#fix-repo').value = f.repo || ''; $('#fix-author').value = f.repo && f.author !== 'app/cursor' ? f.author : '';
+  $('#fix-repo').disabled = $('#fix-author').disabled = $('#fix-save').disabled = !!f.env;
+  $('#fix-off').hidden = !f.repo || !!f.env;
+  const n = $('#fix-note'); n.hidden = !f.env; n.textContent = f.env ? 'AGENT_OFFICE_FIX_REPO sets this repository when the office server starts. Change it there.' : '';
+}
+async function saveFixes(body) {
+  let r = null; try { r = await officeAuth.fetch('/api/fixes/config', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); } catch (_) {}
+  const err = $('#fix-error'); err.hidden = !!(r && r.ok);
+  if (r && r.ok) {
+    const saved = await r.json(); document.activeElement.blur();
+    toast(saved.repo ? `The Fix Bench now shows ${saved.repo}.` : 'The Fix Bench is off.');
+    fixState = null; fixReadAt = 0; await loadFixes(); return;
+  }
+  err.textContent = r && r.status === 400 ? 'Type the repository as owner/name, such as acme/shop. The author is a GitHub user, or app/ and the name of a GitHub app, such as app/cursor.'
+    : r && r.status === 409 ? 'AGENT_OFFICE_FIX_REPO sets this repository when the office server starts. Change it there.'
+    : 'Couldn’t save. Check that the office server is running, then try again.';
+}
+fixForm.onsubmit = e => { e.preventDefault(); saveFixes({ repo: $('#fix-repo').value, author: $('#fix-author').value }); };
+$('#fix-off').onclick = () => saveFixes({ repo: '' });
