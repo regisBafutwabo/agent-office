@@ -206,7 +206,7 @@ export function publicUrl(dir = dataDir(), local = () => false) {
   return mine ? null : url;
 }
 // Only a plain file of this user's: never through a link someone left in its place, and never another user's file.
-function readOwnFile(file) {
+export function readOwnFile(file) {
   const st = fs.lstatSync(file);
   if (!st.isFile() || !ownedByMe(st)) throw Object.assign(new Error(`${file} is not this user's plain file`), { code: 'EPERM' });
   const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
@@ -216,15 +216,18 @@ function readOwnFile(file) {
   } finally { fs.closeSync(fd); }
 }
 // Written to a new private file, then renamed into place: a link left at the name is replaced, never written through,
-// and a reader never sees half an address.
-export function savePublicUrl(text, dir = dataDir()) {
-  const url = parsePublicUrl(text), file = path.join(dir, PUBLIC_URL_FILE), temp = path.join(dir, `.${PUBLIC_URL_FILE}-${crypto.randomBytes(6).toString('hex')}`);
-  if (!url) return null;
+// and a reader never sees half a file.
+export function writeOwnFile(dir, name, text) {
+  const temp = path.join(dir, `.${name}-${crypto.randomBytes(6).toString('hex')}`);
   try {
     const fd = fs.openSync(temp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
-    try { fs.writeFileSync(fd, `${url.origin}\n`); } finally { fs.closeSync(fd); }
-    fs.renameSync(temp, file);
+    try { fs.writeFileSync(fd, text); } finally { fs.closeSync(fd); }
+    fs.renameSync(temp, path.join(dir, name));
   } catch (err) { fs.rmSync(temp, { force: true }); throw err; }
+}
+export function savePublicUrl(text, dir = dataDir()) {
+  const url = parsePublicUrl(text);
+  if (url) writeOwnFile(dir, PUBLIC_URL_FILE, `${url.origin}\n`);
   return url;
 }
 // A request through the tunnel names the public address in Host, and a browser's Origin is that address too.

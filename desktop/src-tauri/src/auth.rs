@@ -230,7 +230,7 @@ fn ignore(why: String) {
 }
 
 /// Only a plain file of this user's: never through a link someone left in its place, and never another user's file.
-fn read_own_file(file: &Path) -> std::io::Result<String> {
+pub fn read_own_file(file: &Path) -> std::io::Result<String> {
     let meta = std::fs::symlink_metadata(file)?;
     let not_plain = || std::io::Error::other(format!("{} is not this user's plain file", file.display()));
     if !meta.is_file() || !owned_by_me(&meta) { return Err(not_plain()); }
@@ -242,15 +242,19 @@ fn read_own_file(file: &Path) -> std::io::Result<String> {
 }
 
 /// Written to a new private file, then renamed into place: a link left at the name is replaced, never written
-/// through, and a reader never sees half an address.
-pub fn save_public_url(dir: &Path, text: &str) -> std::io::Result<Option<PublicUrl>> {
-    let Some(url) = parse_public_url(text) else { return Ok(None) };
-    let temp = dir.join(format!(".{PUBLIC_URL_FILE}-{}", &random_hex()[..12]));
-    let written = create_new(&temp).and_then(|mut f| f.write_all(format!("{}\n", url.origin).as_bytes())).and_then(|_| std::fs::rename(&temp, dir.join(PUBLIC_URL_FILE)));
+/// through, and a reader never sees half a file.
+pub fn write_own_file(dir: &Path, name: &str, text: &str) -> std::io::Result<()> {
+    let temp = dir.join(format!(".{name}-{}", &random_hex()[..12]));
+    let written = create_new(&temp).and_then(|mut f| f.write_all(text.as_bytes())).and_then(|_| std::fs::rename(&temp, dir.join(name)));
     if written.is_err() {
         let _ = std::fs::remove_file(&temp);
     }
-    written.map(|_| Some(url))
+    written
+}
+pub fn save_public_url(dir: &Path, text: &str) -> std::io::Result<Option<PublicUrl>> {
+    let Some(url) = parse_public_url(text) else { return Ok(None) };
+    write_own_file(dir, PUBLIC_URL_FILE, &format!("{}\n", url.origin))?;
+    Ok(Some(url))
 }
 
 /// A request through the tunnel names the public address in Host, and a browser's Origin is that address too.

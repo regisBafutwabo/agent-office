@@ -14,6 +14,7 @@ import WebSocket from 'ws';
 import { issueCode, codeFile } from './auth.js';
 
 const SERVER = fileURLToPath(new URL('./server.js', import.meta.url));
+const FAKE_GH = { PATH: `${fileURLToPath(new URL('../tests/fixtures', import.meta.url))}${path.delimiter}${process.env.PATH}` };
 let root, data, port, child, ui, hook, repo, outside, started;
 
 const freePort = () => new Promise(resolve => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); }); });
@@ -70,7 +71,8 @@ before(async () => {
   fs.symlinkSync(path.join(root, 'outside.png'), path.join(pack, 'escape.png'));
 
   const home = path.join(root, 'home'); fs.mkdirSync(home);
-  child = spawn(process.execPath, [SERVER], { env: { ...process.env, HOME: home, AGENT_OFFICE_DATA: data, AGENT_OFFICE_PACKS: path.join(root, 'packs'), AGENT_OFFICE_PORT: String(port), AGENT_OFFICE_HOST: '127.0.0.1' }, stdio: ['ignore', 'pipe', 'pipe'] });
+  // gh is the fake in tests/fixtures: your own would ask GitHub as you.
+  child = spawn(process.execPath, [SERVER], { env: { ...process.env, ...FAKE_GH, HOME: home, AGENT_OFFICE_DATA: data, AGENT_OFFICE_PACKS: path.join(root, 'packs'), AGENT_OFFICE_PORT: String(port), AGENT_OFFICE_HOST: '127.0.0.1' }, stdio: ['ignore', 'pipe', 'pipe'] });
   let out = ''; child.stdout.on('data', d => { out += d; }); child.stderr.on('data', d => { out += d; });
   for (let i = 0; i < 100 && !/Waiting for/.test(out); i++) await new Promise(r => setTimeout(r, 50));
   ui = fs.readFileSync(path.join(data, 'ui-token'), 'utf8').trim();
@@ -511,6 +513,50 @@ test('AGENT_OFFICE_PUBLIC_URL sets the public address, and the page cannot chang
     assert.equal(await call('PUT', '/api/public-url', { 'content-type': 'application/json' }, JSON.stringify({ url: 'https://elsewhere.example.com' })), 409);
     assert.equal(await call('GET', '/api/state', { ...TUNNEL, host: 'office.example.com' }), 200);
     assert.equal(await call('POST', '/api/pair'), 200);
+  } finally { office.kill(); }
+});
+
+test('this Mac points the Fix Bench at a repository; a device through the tunnel can read it but not move it', async () => {
+  const file = path.join(data, 'fix-bench.json'), pubFile = path.join(data, 'public-url'), pub = { ...TUNNEL, host: 'office.example.com', origin: 'https://office.example.com' };
+  const save = (body, h = page()) => request('PUT', '/api/fixes/config', { headers: { 'content-type': 'application/json', ...h }, body: JSON.stringify(body) });
+  try {
+    assert.equal((await request('GET', '/api/fixes')).status, 401, 'reading needs the page key');
+    assert.deepEqual((await request('GET', '/api/fixes', { headers: page() })).json(), { ok: false, reason: 'off', repo: null, author: 'app/cursor' });
+    assert.equal((await save({ repo: 'acme/shop' }, {})).status, 401);
+    for (const bad of [{ repo: 'acme' }, { repo: 'acme/shop', author: 'not a name' }, { repo: 'https://github.com/acme/shop' }])
+      assert.equal((await save(bad)).status, 400, JSON.stringify(bad));
+    for (const body of ['{', 'null', '[]'])
+      assert.equal((await request('PUT', '/api/fixes/config', { headers: page({ 'content-type': 'application/json' }), body })).status, 400, body);
+    assert.ok(!fs.existsSync(file));
+    const saved = await save({ repo: 'acme/shop', author: 'app/cursor' });
+    assert.equal(saved.status, 200); assert.deepEqual(saved.json(), { repo: 'acme/shop', author: 'app/cursor' });
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+    fs.writeFileSync(pubFile, 'https://office.example.com\n');
+    assert.equal((await save({ repo: 'evil/repo' }, page(pub))).status, 403, 'a device through the tunnel cannot point it elsewhere');
+    assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).repo, 'acme/shop');
+    const r = await request('GET', '/api/fixes', { headers: page(pub) });
+    assert.equal(r.status, 200); assert.equal(r.headers['cache-control'], 'no-store');
+    assert.deepEqual([r.json().ok, r.json().repo, r.json().open[0].number], [true, 'acme/shop', 412], 'gh read it');
+    assert.deepEqual((await save({ repo: '' })).json(), { repo: null, author: 'app/cursor' });
+    assert.ok(!fs.existsSync(file));
+  } finally { fs.rmSync(file, { force: true }); fs.rmSync(pubFile, { force: true }); }
+});
+
+test('AGENT_OFFICE_FIX_REPO points the Fix Bench, gh reads it, and the page cannot change it', async () => {
+  const p = await freePort();
+  const env = { ...process.env, ...FAKE_GH, HOME: path.join(root, 'home'), AGENT_OFFICE_DATA: data, AGENT_OFFICE_PORT: String(p), AGENT_OFFICE_HOST: '127.0.0.1', AGENT_OFFICE_FIX_REPO: 'acme/shop' };
+  const office = spawn(process.execPath, [SERVER], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  try {
+    let out = ''; office.stdout.on('data', d => { out += d; });
+    for (let i = 0; i < 100 && !/Waiting for/.test(out); i++) await new Promise(r => setTimeout(r, 50));
+    const call = (method, url, body) => new Promise((resolve, reject) => {
+      const req = http.request({ host: '127.0.0.1', port: p, method, path: url, headers: { host: `127.0.0.1:${p}`, authorization: `Bearer ${ui}`, 'content-type': 'application/json' } }, res => {
+        const chunks = []; res.on('data', c => chunks.push(c)); res.on('end', () => resolve({ status: res.statusCode, text: Buffer.concat(chunks).toString('utf8') })); });
+      req.on('error', reject); req.end(body);
+    });
+    assert.equal((await call('PUT', '/api/fixes/config', JSON.stringify({ repo: 'other/repo' }))).status, 409);
+    const r = JSON.parse((await call('GET', '/api/fixes')).text);
+    assert.deepEqual([r.ok, r.env, r.repo, r.openCount, r.open[1].checks, r.merged[0].number], [true, true, 'acme/shop', 5, 'fail', 404]);
   } finally { office.kill(); }
 });
 

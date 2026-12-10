@@ -5,6 +5,7 @@ use crate::adapters;
 use crate::auth::{self, Credentials};
 use crate::changes;
 use crate::discover;
+use crate::fixes;
 use crate::focus;
 use crate::music;
 use crate::ollama;
@@ -142,6 +143,8 @@ pub fn router(port: u16, creds: Credentials, on_change: OnChange) -> Router {
         .route("/api/public-url", put(set_public_url))
         .route("/api/changes", get(changes_json))
         .route("/api/changes/diff", get(changes_diff))
+        .route("/api/fixes", get(fixes_json))
+        .route("/api/fixes/config", put(set_fixes_config))
         .route("/api/log", post(client_log))
         .route("/api/app-icon/{file}", get(app_icon))
         .route("/api/setup", get(setup_status))
@@ -297,7 +300,8 @@ async fn rescan(st: &AppState) {
 enum Via { Local, Public(String) }
 
 /// Hook and LocalPage paths answer only on this computer, never through the tunnel: hooks run here, and new devices
-/// are let in from here, so a device that came in through the tunnel can't make pairing codes or move the address.
+/// are let in from here, so a device that came in through the tunnel can't make pairing codes, move the address, or
+/// point the Fix Bench, which reads GitHub as you, at another repository.
 /// TunnelPage paths need the page's key only through the tunnel: app icons and pack files are plain <img> tags and
 /// models on this computer, with nothing private in them, but through the tunnel each new icon asks macOS
 /// (focus::app_icon), and a pack's files are yours to share, not the internet's.
@@ -310,7 +314,7 @@ fn key_for(path: &str) -> Key {
         "/hook" | "/permission" => Key::Hook,
         "/ws" => Key::Page,
         "/api/login" => Key::None,
-        "/api/pair" | "/api/public-url" => Key::LocalPage,
+        "/api/pair" | "/api/public-url" | "/api/fixes/config" => Key::LocalPage,
         p if p.starts_with("/api/app-icon/") || p.starts_with("/packs/") => Key::TunnelPage,
         p if p.starts_with("/api/") => Key::Page,
         _ => Key::None,
@@ -463,6 +467,29 @@ async fn set_public_url(State(st): State<AppState>, body: Bytes) -> Response {
     match auth::save_public_url(&st.creds.dir, &text) {
         Ok(Some(url)) => Json(json!({ "address": url.origin })).into_response(),
         Ok(None) => StatusCode::BAD_REQUEST.into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/// The Fix Bench's repository and author (fixes.rs). 400: not names GitHub could have. 409: AGENT_OFFICE_FIX_REPO
+/// sets them instead. An empty repository turns the bench off. bridge/server.js answers the same.
+async fn set_fixes_config(State(st): State<AppState>, body: Bytes) -> Response {
+    if fixes::env_repo().is_some() {
+        return StatusCode::CONFLICT.into_response();
+    }
+    let Some(v) = serde_json::from_slice::<Value>(&body).ok().filter(Value::is_object) else { return StatusCode::BAD_REQUEST.into_response() };
+    match fixes::save_config(&st.creds.dir, &v) {
+        Ok(Some(saved)) => Json(saved).into_response(),
+        Ok(None) => StatusCode::BAD_REQUEST.into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/// The Fix Bench for the page. gh runs off the runtime.
+async fn fixes_json(State(st): State<AppState>) -> Response {
+    let dir = st.creds.dir.clone();
+    match tokio::task::spawn_blocking(move || fixes::fixes(&dir)).await {
+        Ok(bench) => ([(header::CACHE_CONTROL, "no-store")], Json(bench)).into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
@@ -1471,6 +1498,46 @@ mod tests {
             assert_eq!(pair(tunnel).0, 403, "a device that came through the tunnel cannot let in more");
             assert_eq!(save("https://elsewhere.example.com", &[with_key, tunnel].concat()), 403);
             assert_eq!(std::fs::read_to_string(dir.join("public-url")).unwrap(), "https://office.example.com\n");
+            let _ = std::fs::remove_dir_all(&dir);
+        }).await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn this_mac_points_the_fix_bench_at_a_repository_and_a_device_through_the_tunnel_can_read_it_but_not_move_it() {
+        // Not with AGENT_OFFICE_FIX_REPO (409): tests share this process's environment, and the bridge's test covers it.
+        if std::env::var_os("AGENT_OFFICE_FIX_REPO").is_some() { return; }
+        let dir = std::env::temp_dir().join(format!("office-fixes-route-{}-{}", std::process::id(), auth::random_hex()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let port = serve_with(dir.clone(), Box::new(|_, _| {})).await;
+        tokio::task::spawn_blocking(move || {
+            let (file, key) = (dir.join("fix-bench.json"), format!("Bearer {UI}"));
+            let with_key: &[(&str, &str)] = &[("Authorization", &key)];
+            let tunnel: &[(&str, &str)] = &[("Host", "office.example.com"), ("Origin", "https://office.example.com"), TUNNEL[0], TUNNEL[1]];
+            let save = |body: &str, extra: &[(&str, &str)]| {
+                let (status, _, body) = request(port, "PUT", "/api/fixes/config", &[&[("Content-Type", "application/json")], extra].concat(), body.as_bytes());
+                (status, serde_json::from_str::<Value>(&body).unwrap_or(Value::Null))
+            };
+            assert_eq!(request(port, "GET", "/api/fixes", &[], b"").0, 401, "reading needs the page key");
+            let (status, _, off) = request(port, "GET", "/api/fixes", with_key, b"");
+            assert_eq!((status, serde_json::from_str::<Value>(&off).unwrap()), (200, json!({ "ok": false, "reason": "off", "repo": null, "author": "app/cursor" })));
+            assert_eq!(save(r#"{"repo":"acme/shop"}"#, &[]).0, 401);
+            for bad in [r#"{"repo":"acme"}"#, r#"{"repo":"acme/shop","author":"not a name"}"#, r#"{"repo":"https://github.com/acme/shop"}"#, "{", "null", "[]"] {
+                assert_eq!(save(bad, with_key).0, 400, "{bad}");
+            }
+            assert!(!file.exists());
+            assert_eq!(save(r#"{"repo":"acme/shop","author":"app/cursor"}"#, with_key), (200, json!({ "repo": "acme/shop", "author": "app/cursor" })));
+            #[cfg(unix)]
+            assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&file).unwrap().permissions()) & 0o777, 0o600);
+
+            std::fs::write(dir.join("public-url"), "https://office.example.com\n").unwrap();
+            assert_eq!(save(r#"{"repo":"evil/repo"}"#, &[with_key, tunnel].concat()).0, 403, "a device through the tunnel cannot point it elsewhere");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\"repo\":\"acme/shop\",\"author\":\"app/cursor\"}\n");
+            let (status, head, bench) = request(port, "GET", "/api/fixes", &[with_key, tunnel].concat(), b"");
+            assert_eq!(status, 200);
+            assert_eq!(serde_json::from_str::<Value>(&bench).unwrap()["repo"], "acme/shop");
+            assert!(head.to_lowercase().contains("cache-control: no-store"), "{head}");
+            assert_eq!(save(r#"{"repo":""}"#, with_key), (200, json!({ "repo": null, "author": "app/cursor" })));
+            assert!(!file.exists());
             let _ = std::fs::remove_dir_all(&dir);
         }).await.unwrap();
     }

@@ -7,6 +7,7 @@ mod adapters;
 mod auth;
 mod changes;
 mod discover;
+mod fixes;
 mod focus;
 mod music;
 mod ollama;

@@ -1,0 +1,28 @@
+{
+  "open": [
+    { "number": 412, "title": "fix: keep the cart total when a coupon expires mid-checkout", "url": "https://github.com/acme/shop/pull/412",
+      "headRefName": "cursor/cart-coupon-expiry-7f3a", "isDraft": false, "updatedAt": "2026-12-09T08:12:40Z",
+      "statusCheckRollup": [
+        { "__typename": "CheckRun", "completedAt": "2026-12-09T08:14:02Z", "conclusion": "SUCCESS", "startedAt": "2026-12-09T08:12:51Z", "status": "COMPLETED" },
+        { "__typename": "CheckRun", "completedAt": "2026-12-09T08:12:55Z", "conclusion": "SKIPPED", "startedAt": "2026-12-09T08:12:55Z", "status": "COMPLETED" } ] },
+    { "number": 411, "title": "fix: stop the search box from losing focus on every keystroke", "url": "https://github.com/acme/shop/pull/411",
+      "headRefName": "cursor/bc-2d1c9e0a-search-focus", "isDraft": false, "updatedAt": "2026-12-09T07:40:11Z",
+      "statusCheckRollup": [
+        { "__typename": "CheckRun", "completedAt": "2026-12-09T07:44:30Z", "conclusion": "FAILURE", "startedAt": "2026-12-09T07:40:20Z", "status": "COMPLETED" },
+        { "__typename": "StatusContext", "context": "ci/lint", "state": "SUCCESS", "startedAt": "2026-12-09T07:40:22Z" } ] },
+    { "number": 409, "title": "fix: retry the image upload once when the signed URL has expired", "url": "https://github.com/acme/shop/pull/409",
+      "headRefName": "cursor/upload-signed-url-retry", "isDraft": false, "updatedAt": "2026-12-08T22:05:09Z",
+      "statusCheckRollup": [
+        { "__typename": "CheckRun", "completedAt": null, "conclusion": "", "startedAt": "2026-12-08T22:05:15Z", "status": "IN_PROGRESS" },
+        { "__typename": "CheckRun", "completedAt": "2026-12-08T22:05:20Z", "conclusion": "SUCCESS", "startedAt": "2026-12-08T22:05:16Z", "status": "COMPLETED" } ] },
+    { "number": 407, "title": "fix: show the right currency symbol for Swiss francs", "url": "https://github.com/acme/shop/pull/407",
+      "headRefName": "cursor/bc-81aa04f2-chf-symbol", "isDraft": true, "updatedAt": "2026-12-08T10:31:47Z", "statusCheckRollup": [] },
+    { "number": 405, "title": "fix: when a customer changes the delivery address after the order was packed, recalculate the shipping cost and the tax for the new region before the label is printed", "url": "https://github.com/acme/shop/pull/405",
+      "headRefName": "cursor/address-change-after-pack", "isDraft": false, "updatedAt": "2026-12-07T16:20:00Z",
+      "statusCheckRollup": [ { "__typename": "StatusContext", "context": "deploy/preview", "state": "PENDING", "startedAt": "2026-12-07T16:20:05Z" } ] }
+  ],
+  "merged": [
+    { "number": 403, "title": "fix: round the discount before tax, not after", "url": "https://github.com/acme/shop/pull/403", "mergedAt": "2026-12-06T09:12:00Z" },
+    { "number": 404, "title": "fix: keep the filter chips when you go back to the list", "url": "https://github.com/acme/shop/pull/404", "mergedAt": "2026-12-08T14:30:00Z" }
+  ]
+}

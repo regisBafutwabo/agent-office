@@ -14,6 +14,7 @@ import { scan, archivedChats } from './discover.js';
 import { pollOllama } from './ollama.js';
 import { listPacks, packFile, packsFolder, openPacksFolder, PACK_HEADERS } from './packs.js';
 import { changes, fileDiff, rootOf } from './changes.js';
+import { fixes, saveConfig } from './fixes.js';
 import { credentials, dataDir, same, hostOk, originOk, parsePublicUrl, publicUrl, savePublicUrl, publicOk, visitorHttps, bearer, hookToken, wsToken, CODES, codeKind, issueCode, redeemCode, wrongCodes, pairingClient, WS_PROTOCOL } from './auth.js';
 import { outdatedPlugin } from './upgrade.js';
 import { threadsGone } from './t3.js';
@@ -55,8 +56,9 @@ function reached(req) {
   return localHost(host) && originOk(origin, host) ? 'local' : null;
 }
 // Hooks run on this computer, so nothing reaches them from the internet. New devices are let in from this computer
-// too: a device that came in through the tunnel can't make pairing codes or move the public address.
-const LOCAL_ONLY = new Set(['/hook', '/permission', '/api/pair', '/api/public-url']);
+// too: a device that came in through the tunnel can't make pairing codes, move the public address, or point the Fix
+// Bench, which reads GitHub as you, at another repository.
+const LOCAL_ONLY = new Set(['/hook', '/permission', '/api/pair', '/api/public-url', '/api/fixes/config']);
 const PUBLIC_IS_LOCAL = 'That is an address of this computer, not of your tunnel. Type the address that Cloudflare gives the office, such as https://office.example.com.';
 const isPage = req => same(bearer(req), CREDS.ui);
 const isHook = req => same(hookToken(req), CREDS.hook);
@@ -236,6 +238,15 @@ async function handle(req, res) {
     if (!saved) { res.writeHead(400); res.end(); return; }
     res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ address: saved.origin })); return;
   }
+  // The Fix Bench's repository and author (fixes.js). 400: not names GitHub could have. 409: AGENT_OFFICE_FIX_REPO
+  // sets them instead. An empty repository turns the bench off.
+  if (req.method === 'PUT' && url.pathname === '/api/fixes/config') {
+    if (process.env.AGENT_OFFICE_FIX_REPO) return deny(req, res, 409);
+    let body; try { body = JSON.parse(await readBody(req)); } catch {}
+    const saved = body && typeof body === 'object' && !Array.isArray(body) ? saveConfig(body, DATA) : null;
+    if (!saved) { res.writeHead(400); res.end(); return; }
+    res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(saved)); return;
+  }
   if (req.method !== 'GET') return deny(req, res, 405);
   if (url.pathname === '/api/auth') { res.writeHead(204); res.end(); return; }   // the page asks whether its key still works
   if (url.pathname === '/api/state') { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(snapshot())); return; }
@@ -249,6 +260,7 @@ async function handle(req, res) {
     if (c.ok) { const others = [...store.sessions.values()].filter(o => o !== s); c.shared = (await Promise.all(others.map(async o => await rootOf(o.cwd) === c.root ? o.id : null))).filter(Boolean); }
     return json(c);
   }
+  if (url.pathname === '/api/fixes') { res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(await fixes(DATA))); return; }
   if (url.pathname === '/api/packs/folder') { res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(packsFolder())); return; }
   if (url.pathname === '/api/packs') { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(listPacks())); return; }
   if (url.pathname.startsWith('/packs/')) { const p = packFile(url.pathname); if (!p) { res.writeHead(403); res.end(); return; } return sendFile(res, p.file, { ...PACK_HEADERS, 'Content-Type': p.type }); }
