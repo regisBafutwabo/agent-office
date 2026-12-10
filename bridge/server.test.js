@@ -553,10 +553,14 @@ test('the page runs only its own scripts: inline ones by hash, files from this o
   const inline = [...r.text.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => `'sha256-${crypto.createHash('sha256').update(m[1]).digest('base64')}'`);
   assert.ok(inline.length >= 1);
   for (const h of inline) assert.ok(script.includes(h), h);
-  assert.ok(!/<script[^>]*\bsrc=["']?https?:/i.test(r.text.replace(/document\.write\([^)]*\)/g, '')), 'no external script tags');
+  const tags = r.text.replace(/document\.write\([^)]*\)/g, '');
+  assert.ok(!/<script[^>]*\bsrc=["']?https?:/i.test(tags), 'no external script tags');
   assert.ok(!/\son[a-z]+=["']/i.test(r.text), 'no inline event handlers, which the policy would block');
   for (const d of ["object-src 'none'", "base-uri 'none'", "frame-ancestors 'none'", `connect-src 'self' ws://127.0.0.1:${port}`]) assert.ok(csp.includes(d), d);
-  for (const [, src] of r.text.matchAll(/<script src="([^"]+)"><\/script>/g)) {   // and this office serves every one it names
+  // And this office serves every one it names, however its tag is written.
+  const files = [...tags.matchAll(/<script\b[^>]*?\bsrc=["']?([^"'\s>]+)/gi)].map(m => m[1]);
+  assert.ok(files.length >= 1);
+  for (const src of files) {
     const js = await request('GET', `/${src}`);
     assert.equal(js.status, 200, src); assert.match(js.headers['content-type'], /javascript/, src);
   }
