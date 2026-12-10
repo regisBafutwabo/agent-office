@@ -41,7 +41,7 @@ Building from source, other platforms and troubleshooting are in **[INSTALL.md](
 
 - **Heads-ups:** two agents editing one file, an agent going in circles, a filling context window. [More](docs/features.md#heads-ups)
 - **Review changes:** see each checkout's changed files and diffs without leaving the office. [More](docs/features.md#reviewing-what-changed)
-- **Fix Bench:** a board of the pull requests a bot such as Cursor's cloud agents opens on your GitHub repository, with their checks. [More](docs/features.md#fix-bench)
+- **Fix Bench:** a board of the pull requests a bot such as Cursor's cloud agents opens on your GitHub repository, or of the ones that need your review, with their checks. [More](docs/features.md#fix-bench)
 
 **Make it yours**
 
@@ -68,7 +68,7 @@ The app is signed and notarized by Apple. To build it yourself, see [INSTALL.md]
 ## Privacy and security
 
 - Everything stays on your computer: the office listens only on `127.0.0.1`. If you open it through a tunnel, the tunnel's provider can see the traffic ([Other devices](docs/remote-access.md#before-you-start-privacy)).
-- The office server asks GitHub for data only if you turn on the [Fix Bench](docs/features.md#fix-bench). It then reads the pull requests of one repository, with your GitHub CLI sign-in.
+- The office server asks GitHub for data only for the [Fix Bench](docs/features.md#fix-bench), with your GitHub CLI sign-in: the pull requests of the repository you set, and your list of repositories when you choose one.
 - Hooks never block or change what an agent does.
 - Two keys keep other accounts and web pages out.
 

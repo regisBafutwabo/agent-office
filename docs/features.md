@@ -139,11 +139,14 @@ The war room has two screens for the whole floor. The large one is a review boar
 
 ## Fix Bench
 
-The Fix Bench is a board outside the war room's glass. It shows the pull requests that a bot opens on one GitHub repository, such as the fixes that Cursor's cloud agents open.
+The Fix Bench is a board outside the war room's glass. It shows the open pull requests on one GitHub repository. You select which pull requests:
+
+- **Pull requests by an author.** For example, the fixes that Cursor's cloud agents open.
+- **Pull requests that need my review.** The pull requests that ask your GitHub account for a review.
 
 The board shows:
 
-- The number of open pull requests, and the number of pull requests merged in the last 7 days.
+- The number of open pull requests. For an author, it also shows the number of pull requests merged in the last 7 days. For your reviews, it does not: a merged pull request does not wait for your review.
 - The newest open pull requests. A dot shows their checks: green when they passed, red when one failed, orange while they run, gray when there are no checks.
 
 Click the board to see the full list. Each pull request is a link to GitHub.
@@ -153,17 +156,22 @@ To set up the Fix Bench:
 1. Install [GitHub CLI](https://cli.github.com) on the computer that runs the office.
 2. In a terminal, run `gh auth login`.
 3. Open **Customize → Fix Bench**.
-4. Type the repository as `owner/name`, such as `acme/shop`.
-5. Optional: type the author. The default is `app/cursor`, the GitHub app of Cursor's cloud agents. For a person, type their GitHub user name. For another GitHub app, type `app/` and its name.
-6. Click **Save**.
+4. Click **Repository**. A list opens. **In this office** shows the repositories of the checkouts that your agents work in. **On GitHub** shows your repositories, the ones you pushed to last first. To filter the list, type part of a name.
+5. Click a repository. The office saves it immediately.
+6. Under **Show**, select **Pull requests by an author** or **Pull requests that need my review**.
+7. For an author, click **Author**. A list of the people and bots that opened pull requests on the repository opens, with the most pull requests first. Click an author. The default is `app/cursor`, the GitHub app of Cursor's cloud agents.
+
+If a name is not in a list, type it and click **Save**. Type a repository as `owner/name`, such as `acme/shop`. For a person, type their GitHub user name. For a GitHub app, type `app/` and its name.
 
 Good to know:
 
 - The Fix Bench is off until you set a repository. To stop it, click **Turn off**.
 - The office reads GitHub as you, with your GitHub CLI sign-in. It does not keep a GitHub key of its own.
-- The office asks GitHub only while an office page is open. It asks at most once a minute, and again when you click **Save**. All pages share one answer.
+- The office asks GitHub for the board only while an office page is open. It asks at most once a minute, and again when you save. All pages share one answer.
+- The office asks GitHub for a list only when you click **Repository** or **Author**. It keeps your list of repositories for 5 minutes, and a list of authors for 1 minute.
+- If GitHub CLI is not signed in, the **Repository** list shows only the repositories in this office, and tells you why. You can always type a name.
 - If GitHub does not answer, the board shows the last list it got and tells you why.
-- Only the computer that runs the office can change the repository. A device that opens the office through a tunnel can see the board, but cannot change it.
+- Only the computer that runs the office can change the repository and see the lists. A device that opens the office through a tunnel can see the board, but cannot change it, and cannot see the names of your other repositories.
 - To set the repository when the office server starts, set `AGENT_OFFICE_FIX_REPO`. Then **Customize** cannot change it.
 - The demo shows made-up pull requests.
 

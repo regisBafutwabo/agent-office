@@ -19,7 +19,7 @@ web/              ── the 3D office (Three.js): index.html, office.css and th
 ## Privacy
 
 - The office listens only on `127.0.0.1`, so nothing leaves your machine.
-- The [Fix Bench](features.md#fix-bench) is off by default. When you turn it on, the office server asks GitHub for data. It uses GitHub CLI (`gh`) with your sign-in. GitHub gets the repository name and the author that you set. Nothing about your agents, prompts or code goes to GitHub.
+- The [Fix Bench](features.md#fix-bench) is off by default. When you turn it on, the office server asks GitHub for data. It uses GitHub CLI (`gh`) with your sign-in. GitHub gets the repository name and the author that you set. When you click **Repository** or **Author** in **Customize**, the office also asks GitHub for your list of repositories, or for the authors of the repository. The office finds the repositories of your agents' checkouts with `git` on this computer. Nothing about your agents, prompts or code goes to GitHub.
 - If you open the office through a tunnel, the tunnel's provider can see the traffic. See [Other devices](remote-access.md#before-you-start-privacy).
 - Prompts and file names are shown in the office, so treat it like your terminal.
 - To keep code out of the office, turn off **Customize → Show code in agent cards and reviews**.
@@ -44,6 +44,6 @@ Two keys guard the office. Each is a file only you can read, in the data folder:
 - **Page scripts:** the office page runs only its own scripts, and other sites can't frame it.
 - **Model packs:** a pack can serve only model and texture files (`.glb`, `.gltf`, `.bin`, `.png`, `.jpg`, `.webp`, `.ktx2`), never pages or scripts, and never a file a symlink points to outside the pack.
 - **Review window:** it shows only the files the agent's card lists.
-- **Fix Bench:** the office runs `gh` directly, never through a shell. It accepts only a repository name like `owner/name` and an author like `name` or `app/name`. A device through the tunnel can read the board, but cannot change the repository.
+- **Fix Bench:** the office runs `gh` directly, never through a shell. It accepts only a repository name like `owner/name` and an author like `name` or `app/name`. A device through the tunnel can read the board, but cannot change the repository or see the lists of repositories and authors.
 
 To report a security problem, see [SECURITY.md](../SECURITY.md). The [security review](security-review-2026-11-20.md) has the full analysis.
