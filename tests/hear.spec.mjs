@@ -366,47 +366,58 @@ test('the speaker button fits a phone’s top bar, and stays at hand in wall mod
   await expect(mute).toHaveAttribute('aria-pressed', 'false');
 });
 
-test('Customize plays each sound to try, one at a time, and none while the speaker button mutes them', async ({ page, office }) => {
+// What each button to try in Customize plays, as cue (and variant) → how many, in its few seconds.
+const TRIES = {
+  Typing: n => { expect(Object.keys(n)).toEqual(['keyStroke']); expect(n.keyStroke).toBeGreaterThanOrEqual(8); },
+  Walking: n => { expect(Object.keys(n)).toEqual(['footstep walk wood']); expect(n['footstep walk wood']).toBeGreaterThanOrEqual(6); },
+  'On a rug': n => expect(Object.keys(n)).toEqual(['footstep walk carpet']),
+  Running: n => { expect(n).toMatchObject({ skid: 1 }); expect(n['footstep run wood']).toBeGreaterThanOrEqual(6); },
+  'Page turn': n => expect(n).toEqual({ pageTurn: 2 }),
+  Cup: n => expect(n).toEqual({ cupSetDown: 1 }),
+  Door: n => expect(n).toEqual({ doorOpen: 1, doorClose: 1 }),
+  Coffee: n => expect(n).toEqual({ coffeeMachine: 1, cupPickUp: 1 }),
+  Sofa: n => expect(n).toEqual({ 'cushionSit sofa': 1, 'cushionRise sofa': 1 }),
+  Beanbag: n => expect(n).toEqual({ 'cushionSit beanbag': 1, 'cushionRise beanbag': 1 }),
+  Basketball: n => expect(n).toEqual({ ballRelease: 2, 'hoopShot swish': 1, scoreBleep: 1, 'hoopShot rim': 1, chuteBounce: 2 }),
+  Arcade: n => { expect(n).toMatchObject({ coinBlip: 1 }); expect(n.arcadeButton).toBeGreaterThanOrEqual(7); expect(n.chiptune).toBeGreaterThanOrEqual(9); },
+  Waiting: n => expect(n).toEqual({ throatClear: 1, knuckleTap: 1 }),
+  Stuck: n => expect(n).toEqual({ sigh: 1 }),
+  Cheer: n => expect(n).toEqual({ cheer: 2 }),
+  Sip: n => expect(n).toEqual({ sip: 1 }),
+  Chime: n => expect(n).toEqual({}),
+};
+const tally = list => list.reduce((n, k) => (n[k] = (n[k] || 0) + 1, n), {});
+// Opens Customize and plays the buttons in `names` one after the other. Each is heard on its own bus, as loud as a
+// selected agent, and the one before it fades out.
+async function tryEach(page, office, names) {
   await office.hook({ hook_event_name: 'SessionStart', session_id: 'h1', cwd });
   await open(page, office);
   await page.getByRole('tab', { name: 'Customize' }).click();
   const sounds = page.getByRole('group', { name: 'Try the sounds' });
-  const tally = list => list.reduce((n, k) => (n[k] = (n[k] || 0) + 1, n), {});
-  // What each button plays, as cue (and variant) → how many, in its few seconds.
-  const expected = {
-    Typing: n => { expect(Object.keys(n)).toEqual(['keyStroke']); expect(n.keyStroke).toBeGreaterThanOrEqual(8); },
-    Walking: n => { expect(Object.keys(n)).toEqual(['footstep walk wood']); expect(n['footstep walk wood']).toBeGreaterThanOrEqual(6); },
-    'On a rug': n => expect(Object.keys(n)).toEqual(['footstep walk carpet']),
-    Running: n => { expect(n).toMatchObject({ skid: 1 }); expect(n['footstep run wood']).toBeGreaterThanOrEqual(6); },
-    'Page turn': n => expect(n).toEqual({ pageTurn: 2 }),
-    Cup: n => expect(n).toEqual({ cupSetDown: 1 }),
-    Door: n => expect(n).toEqual({ doorOpen: 1, doorClose: 1 }),
-    Coffee: n => expect(n).toEqual({ coffeeMachine: 1, cupPickUp: 1 }),
-    Sofa: n => expect(n).toEqual({ 'cushionSit sofa': 1, 'cushionRise sofa': 1 }),
-    Beanbag: n => expect(n).toEqual({ 'cushionSit beanbag': 1, 'cushionRise beanbag': 1 }),
-    Basketball: n => expect(n).toEqual({ ballRelease: 2, 'hoopShot swish': 1, scoreBleep: 1, 'hoopShot rim': 1, chuteBounce: 2 }),
-    Arcade: n => { expect(n).toMatchObject({ coinBlip: 1 }); expect(n.arcadeButton).toBeGreaterThanOrEqual(7); expect(n.chiptune).toBeGreaterThanOrEqual(9); },
-    Waiting: n => expect(n).toEqual({ throatClear: 1, knuckleTap: 1 }),
-    Stuck: n => expect(n).toEqual({ sigh: 1 }),
-    Cheer: n => expect(n).toEqual({ cheer: 2 }),
-    Sip: n => expect(n).toEqual({ sip: 1 }),
-    Chime: n => expect(n).toEqual({}),
-  };
-  for (const [name, check] of Object.entries(expected)) {
+  for (const [i, name] of names.entries()) {
     await page.evaluate(() => { heard.length = 0; ramps.length = 0; window.before = { bus: soundTrial, started }; });
     await sounds.getByRole('button', { name, exact: true }).click();
     const got = await page.evaluate(() => ({
       cues: heard.map(h => [h.cue, h.pace, h.surface, h.result, h.seat].filter(Boolean).join(' ')), onItsBus: heard.every(h => h.dest === soundTrial),
       level: soundTrial.gain.value, focused: HEAR_GAIN, sources: started - before.started,
       fade: before.bus && ramps.filter(r => r.param === before.bus.gain && r.v === 0).map(r => r.t - r.at)[0] }));
-    check(tally(got.cues));
+    TRIES[name](tally(got.cues));
     expect(got.onItsBus, `${name}: on its own bus`).toBe(true);
     expect(got.level, `${name}: as loud as a selected agent, or a chime`).toBeCloseTo(name === 'Chime' ? 1 : got.focused, 5);
     expect(got.sources, `${name}: real Web Audio sources`).toBeGreaterThan(0);
     if (name === 'Chime') expect(got.sources, 'the two notes that knock, then the one that hums').toBe(3);
-    if (name !== 'Typing') { expect(got.fade, `${name}: the one before fades out`).toBeGreaterThan(.1); expect(got.fade).toBeLessThanOrEqual(.21); }
+    if (i > 0) { expect(got.fade, `${name}: the one before fades out`).toBeGreaterThan(.1); expect(got.fade).toBeLessThanOrEqual(.21); }
   }
+  return sounds;
+}
 
+// Two tests, not one: on CI a click takes 6 to 8 s, and all the buttons in one test ran past its 3 minutes.
+test('Customize plays each sound of the office to try, one at a time', async ({ page, office }) => {
+  await tryEach(page, office, ['Typing', 'Walking', 'On a rug', 'Running', 'Page turn', 'Cup', 'Door', 'Coffee', 'Sofa', 'Beanbag', 'Basketball', 'Arcade']);
+});
+
+test('Customize plays the waiting, stuck, cheering and sipping sounds and the chime to try, and none while the speaker button mutes them', async ({ page, office }) => {
+  const sounds = await tryEach(page, office, ['Waiting', 'Stuck', 'Cheer', 'Sip', 'Chime']);
   await expect(page.locator('#try-muted')).toBeHidden();
   await page.getByRole('button', { name: 'Mute sounds' }).click();
   await expect(page.getByText('Sounds are muted.')).toBeVisible();
