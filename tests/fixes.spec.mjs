@@ -19,7 +19,13 @@ const dot = (page, row) => page.evaluate(r => [...fixBoard.c.getContext('2d').ge
 // Click the board in the 3D office, as a person does: face it from the room, then click where it is on screen.
 async function clickBoard(page) {
   await expect.poll(() => page.evaluate(() => !flight && viewMode === 'floor')).toBe(true);
-  await page.evaluate(() => { goal.target.set(.6, 0, -3.4); goal.radius = 7; goal.theta = 0; goal.phi = 1.1; });
+  // Put the camera there at once, not with its glide: a slow test machine draws too few frames for the glide to end in time.
+  const drawn = await page.evaluate(() => {
+    goal.target.set(.6, 0, -3.4); goal.radius = 7; goal.theta = 0; goal.phi = 1.1;
+    cam.target.copy(goal.target); cam.radius = 7; cam.theta = 0; cam.phi = 1.1;
+    return window.agentOffice.frames;
+  });
+  await expect.poll(() => page.evaluate(() => window.agentOffice.frames)).toBeGreaterThan(drawn);   // a frame drawn from there, so the camera's matrices match
   await expect.poll(() => page.evaluate(() => Math.abs(cam.radius - 7) < .05 && Math.abs(cam.phi - 1.1) < .01 && Math.abs(cam.theta) < .01)).toBe(true);
   const at = await page.evaluate(() => {
     const v = fixBoard.mesh.getWorldPosition(new THREE.Vector3()).project(camera), r = canvas.getBoundingClientRect();
