@@ -145,6 +145,8 @@ pub fn router(port: u16, creds: Credentials, on_change: OnChange) -> Router {
         .route("/api/changes/diff", get(changes_diff))
         .route("/api/fixes", get(fixes_json))
         .route("/api/fixes/config", put(set_fixes_config))
+        .route("/api/fixes/repos", get(fixes_repos))
+        .route("/api/fixes/authors", get(fixes_authors))
         .route("/api/log", post(client_log))
         .route("/api/app-icon/{file}", get(app_icon))
         .route("/api/setup", get(setup_status))
@@ -300,8 +302,9 @@ async fn rescan(st: &AppState) {
 enum Via { Local, Public(String) }
 
 /// Hook and LocalPage paths answer only on this computer, never through the tunnel: hooks run here, and new devices
-/// are let in from here, so a device that came in through the tunnel can't make pairing codes, move the address, or
-/// point the Fix Bench, which reads GitHub as you, at another repository.
+/// are let in from here, so a device that came in through the tunnel can't make pairing codes, move the address,
+/// point the Fix Bench, which reads GitHub as you, at another repository, or list the repositories (private ones too)
+/// it could show.
 /// TunnelPage paths need the page's key only through the tunnel: app icons and pack files are plain <img> tags and
 /// models on this computer, with nothing private in them, but through the tunnel each new icon asks macOS
 /// (focus::app_icon), and a pack's files are yours to share, not the internet's.
@@ -314,7 +317,7 @@ fn key_for(path: &str) -> Key {
         "/hook" | "/permission" => Key::Hook,
         "/ws" => Key::Page,
         "/api/login" => Key::None,
-        "/api/pair" | "/api/public-url" | "/api/fixes/config" => Key::LocalPage,
+        "/api/pair" | "/api/public-url" | "/api/fixes/config" | "/api/fixes/repos" | "/api/fixes/authors" => Key::LocalPage,
         p if p.starts_with("/api/app-icon/") || p.starts_with("/packs/") => Key::TunnelPage,
         p if p.starts_with("/api/") => Key::Page,
         _ => Key::None,
@@ -490,6 +493,31 @@ async fn fixes_json(State(st): State<AppState>) -> Response {
     let dir = st.creds.dir.clone();
     match tokio::task::spawn_blocking(move || fixes::fixes(&dir)).await {
         Ok(bench) => ([(header::CACHE_CONTROL, "no-store")], Json(bench)).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/// What Customize offers for the Fix Bench (fixes.rs): the repositories of the office's checkouts, the latest first,
+/// and yours on GitHub. bridge/server.js answers the same.
+async fn fixes_repos(State(st): State<AppState>) -> Response {
+    let cwds: Vec<String> = {
+        let store = st.store.lock().unwrap();
+        let mut sessions: Vec<_> = store.sessions.iter().collect();
+        sessions.sort_by_key(|s| std::cmp::Reverse(s.last_event_at));
+        sessions.iter().map(|s| if s.home.is_empty() { s.cwd.clone() } else { s.home.clone() }).collect()
+    };
+    match tokio::task::spawn_blocking(move || fixes::repo_choices(&cwds)).await {
+        Ok(repos) => ([(header::CACHE_CONTROL, "no-store")], Json(repos)).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/// Who opens pull requests on one repository, for Customize. 400: not a repository name.
+async fn fixes_authors(Query(query): Query<HashMap<String, String>>) -> Response {
+    let repo = query.get("repo").cloned().unwrap_or_default();
+    match tokio::task::spawn_blocking(move || fixes::author_choices(&repo)).await {
+        Ok(Some(authors)) => ([(header::CACHE_CONTROL, "no-store")], Json(authors)).into_response(),
+        Ok(None) => StatusCode::BAD_REQUEST.into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
@@ -1541,8 +1569,39 @@ mod tests {
             assert_eq!(status, 200);
             assert_eq!(serde_json::from_str::<Value>(&bench).unwrap()["repo"], "acme/shop");
             assert!(head.to_lowercase().contains("cache-control: no-store"), "{head}");
+            for list in ["/api/fixes/repos", "/api/fixes/authors?repo=acme/shop"] {
+                assert_eq!(request(port, "GET", list, &[with_key, tunnel].concat(), b"").0, 403, "{list}: your private repositories' names stay on this computer");
+            }
             assert_eq!(save(r#"{"repo":""}"#, with_key), (200, json!({ "repo": null, "filter": cursor })));
             assert!(!file.exists());
+            let _ = std::fs::remove_dir_all(&dir);
+        }).await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn customize_gets_the_repositories_of_the_offices_checkouts_then_the_authors_of_one() {
+        let dir = std::env::temp_dir().join(format!("office-fix-lists-{}-{}", std::process::id(), auth::random_hex()));
+        let shop = dir.join("shop-checkout");
+        std::fs::create_dir_all(&shop).unwrap();
+        for args in [&["init", "-q"][..], &["remote", "add", "origin", "git@github.com:acme/shop.git"]] {
+            assert!(std::process::Command::new("git").args(args).current_dir(&shop).status().unwrap().success());
+        }
+        let port = serve_with(dir.clone(), Box::new(|_, _| {})).await;
+        tokio::task::spawn_blocking(move || {
+            let ev = json!({ "hook_event_name": "SessionStart", "session_id": "fix-picker", "cwd": shop.to_string_lossy() }).to_string();
+            assert_eq!(hook(port, "/hook", &ev).0, 204);
+            assert_eq!(request(port, "GET", "/api/fixes/repos", &[], b"").0, 401, "needs the page key");
+            assert_eq!(request(port, "GET", "/api/fixes/authors?repo=acme/shop", &[], b"").0, 401);
+            let (status, head, repos) = request(port, "GET", "/api/fixes/repos", &[("Authorization", &format!("Bearer {UI}"))], b"");
+            assert_eq!(status, 200);
+            assert!(head.to_lowercase().contains("cache-control: no-store"), "{head}");
+            // Tests never run your own gh, so GitHub's list is missing, and the page is told why.
+            assert_eq!(serde_json::from_str::<Value>(&repos).unwrap(), json!({ "repos": [{ "repo": "acme/shop", "from": "office" }], "reason": "no-gh" }));
+            for bad in ["", "?repo=acme", "?repo=acme/shop%3Brm", "?repo=--help"] {
+                assert_eq!(page(port, "GET", &format!("/api/fixes/authors{bad}"), "").0, 400, "{bad}");
+            }
+            let (status, authors) = page(port, "GET", "/api/fixes/authors?repo=acme/shop", "");
+            assert_eq!((status, serde_json::from_str::<Value>(&authors).unwrap()), (200, json!({ "repo": "acme/shop", "authors": [], "reason": "no-gh" })));
             let _ = std::fs::remove_dir_all(&dir);
         }).await.unwrap();
     }

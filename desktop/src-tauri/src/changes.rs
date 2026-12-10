@@ -98,6 +98,11 @@ fn git_upto(cwd: &Path, args: &[&str], limit: usize) -> Result<(String, bool), b
 fn quiet(cwd: &Path, args: &[&str]) -> String {
     git(cwd, args).map(|s| s.trim().to_string()).unwrap_or_default()
 }
+/// Where the checkout's origin remote points, for the Fix Bench's list of repositories (fixes.rs); "" when it has none.
+/// Blocking.
+pub fn origin_url(cwd: &str) -> String {
+    quiet(Path::new(cwd), &["remote", "get-url", "origin"])
+}
 
 /// (what to diff against, the branch it stands for). On the base branch itself that is only what isn't committed.
 fn base_of(root: &Path) -> (String, Option<String>) {

@@ -14,7 +14,7 @@ import { scan, archivedChats } from './discover.js';
 import { pollOllama } from './ollama.js';
 import { listPacks, packFile, packsFolder, openPacksFolder, PACK_HEADERS } from './packs.js';
 import { changes, fileDiff, rootOf } from './changes.js';
-import { fixes, saveConfig } from './fixes.js';
+import { fixes, saveConfig, repoChoices, authorChoices } from './fixes.js';
 import { credentials, dataDir, same, hostOk, originOk, parsePublicUrl, publicUrl, savePublicUrl, publicOk, visitorHttps, bearer, hookToken, wsToken, CODES, codeKind, issueCode, redeemCode, wrongCodes, pairingClient, WS_PROTOCOL } from './auth.js';
 import { outdatedPlugin } from './upgrade.js';
 import { threadsGone } from './t3.js';
@@ -56,9 +56,9 @@ function reached(req) {
   return localHost(host) && originOk(origin, host) ? 'local' : null;
 }
 // Hooks run on this computer, so nothing reaches them from the internet. New devices are let in from this computer
-// too: a device that came in through the tunnel can't make pairing codes, move the public address, or point the Fix
-// Bench, which reads GitHub as you, at another repository.
-const LOCAL_ONLY = new Set(['/hook', '/permission', '/api/pair', '/api/public-url', '/api/fixes/config']);
+// too: a device that came in through the tunnel can't make pairing codes, move the public address, point the Fix
+// Bench, which reads GitHub as you, at another repository, or list the repositories (private ones too) it could show.
+const LOCAL_ONLY = new Set(['/hook', '/permission', '/api/pair', '/api/public-url', '/api/fixes/config', '/api/fixes/repos', '/api/fixes/authors']);
 const PUBLIC_IS_LOCAL = 'That is an address of this computer, not of your tunnel. Type the address that Cloudflare gives the office, such as https://office.example.com.';
 const isPage = req => same(bearer(req), CREDS.ui);
 const isHook = req => same(hookToken(req), CREDS.hook);
@@ -261,6 +261,14 @@ async function handle(req, res) {
     return json(c);
   }
   if (url.pathname === '/api/fixes') { res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(await fixes(DATA))); return; }
+  // What Customize offers for the Fix Bench (fixes.js): the repositories of the office's checkouts, the latest first, and
+  // yours on GitHub; then who opens pull requests on one of them. 400: not a repository name.
+  if (url.pathname === '/api/fixes/repos' || url.pathname === '/api/fixes/authors') {
+    const got = url.pathname.endsWith('/repos') ? repoChoices([...store.sessions.values()].sort((a, b) => b.lastEventAt - a.lastEventAt).map(s => s.home || s.cwd))
+      : authorChoices(url.searchParams.get('repo'));
+    if (!got) { res.writeHead(400); res.end(); return; }
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(await got)); return;
+  }
   if (url.pathname === '/api/packs/folder') { res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(packsFolder())); return; }
   if (url.pathname === '/api/packs') { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(listPacks())); return; }
   if (url.pathname.startsWith('/packs/')) { const p = packFile(url.pathname); if (!p) { res.writeHead(403); res.end(); return; } return sendFile(res, p.file, { ...PACK_HEADERS, 'Content-Type': p.type }); }

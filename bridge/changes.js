@@ -58,6 +58,8 @@ function git(cwd, args, maxBuffer = 16 * 1024 * 1024) {
   });
 }
 const quiet = (cwd, args) => git(cwd, args).then(s => s.trim(), () => '');
+// Where the checkout's origin remote points, for the Fix Bench's list of repositories (fixes.js); '' when it has none.
+export const originUrl = cwd => quiet(cwd, ['remote', 'get-url', 'origin']);
 
 async function baseOf(root) {
   const head = await quiet(root, ['rev-parse', '--verify', '-q', 'HEAD']);

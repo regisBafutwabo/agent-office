@@ -542,9 +542,27 @@ test('this Mac points the Fix Bench at a repository; a device through the tunnel
     const r = await request('GET', '/api/fixes', { headers: page(pub) });
     assert.equal(r.status, 200); assert.equal(r.headers['cache-control'], 'no-store');
     assert.deepEqual([r.json().ok, r.json().repo, r.json().open[0].number], [true, 'acme/shop', 412], 'gh read it');
+    for (const list of ['/api/fixes/repos', '/api/fixes/authors?repo=acme/shop'])
+      assert.equal((await request('GET', list, { headers: page(pub) })).status, 403, `${list}: your private repositories' names stay on this computer`);
     assert.deepEqual((await save({ repo: '' })).json(), { repo: null, filter: cursor });
     assert.ok(!fs.existsSync(file));
   } finally { fs.rmSync(file, { force: true }); fs.rmSync(pubFile, { force: true }); }
+});
+
+test('Customize gets the repositories of the office\'s checkouts and yours on GitHub, then the authors of one', async () => {
+  const shop = path.join(root, 'shop-checkout'); fs.mkdirSync(shop);
+  execFileSync('git', ['init', '-q'], { cwd: shop }); execFileSync('git', ['remote', 'add', 'origin', 'git@github.com:acme/shop.git'], { cwd: shop });
+  assert.equal((await sendHook({ hook_event_name: 'SessionStart', session_id: 'fix-picker', cwd: shop })).status, 204);
+  assert.equal((await request('GET', '/api/fixes/repos')).status, 401, 'needs the page key');
+  assert.equal((await request('GET', '/api/fixes/authors?repo=acme/shop')).status, 401);
+  const repos = await request('GET', '/api/fixes/repos', { headers: page() });
+  assert.equal(repos.status, 200); assert.equal(repos.headers['cache-control'], 'no-store');
+  assert.deepEqual(repos.json(), { reason: null, repos: [{ repo: 'acme/shop', from: 'office' }, { repo: 'acme/api', from: 'github' }, { repo: 'octo-org/infra', from: 'github' }, { repo: 'acme/docs', from: 'github' }] });
+  for (const bad of ['', '?repo=acme', '?repo=acme/shop%3Brm', '?repo=--help'])
+    assert.equal((await request('GET', `/api/fixes/authors${bad}`, { headers: page() })).status, 400, bad);
+  const authors = await request('GET', '/api/fixes/authors?repo=acme/shop', { headers: page() });
+  assert.deepEqual(authors.json().authors.slice(0, 2), [{ author: 'app/cursor', bot: true, count: 4 }, { author: 'octocat', bot: false, count: 2 }]);
+  await sendHook({ hook_event_name: 'SessionEnd', session_id: 'fix-picker', cwd: shop });
 });
 
 test('AGENT_OFFICE_FIX_REPO points the Fix Bench, gh reads it, and the page cannot change it', async () => {

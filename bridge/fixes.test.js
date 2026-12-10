@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseConfig, fixConfig, saveConfig, checksOf, parseOpen, parseMerged, reasonOf, ghPath, fixes } from './fixes.js';
+import { execFileSync } from 'node:child_process';
+import { parseConfig, fixConfig, saveConfig, checksOf, parseOpen, parseMerged, reasonOf, ghPath, fixes, repoOfRemote, mergeRepos, repoChoices, parseAuthors, authorChoices } from './fixes.js';
 
 // A stand-in for gh that answers from tests/fixtures/gh-prs.json, the shape `gh pr list --json` gives, with made-up pull requests.
 const GH = fileURLToPath(new URL('../tests/fixtures/gh', import.meta.url));
@@ -138,6 +139,73 @@ test('each way gh fails has its reason; after a good reading the list stays, mar
     assert.deepEqual([stale.stale, stale.reason], [true, 'signed-out']);
     saveConfig({ repo: '' }, o.dir);
     assert.deepEqual(await fixes(o.dir, { gh: GH }), { ok: false, reason: 'off', repo: null, filter: by('app/cursor') });
+  } finally { o.done(); }
+});
+
+test('a GitHub remote gives its owner/name in any form git takes; other hosts give none', () => {
+  for (const url of ['https://github.com/acme/shop.git', 'https://github.com/acme/shop', 'https://github.com/acme/shop/', 'http://www.github.com/acme/shop.git/',
+    'https://x-access-token:s3cret@github.com/acme/shop.git', 'git@github.com:acme/shop.git', 'github.com:acme/shop', 'ssh://git@github.com/acme/shop',
+    'ssh://git@GitHub.com:22/acme/shop.git', 'git://github.com/acme/shop.git', ' git+ssh://git@github.com/acme/shop.git\n'])
+    assert.equal(repoOfRemote(url), 'acme/shop', url);
+  assert.equal(repoOfRemote('git@github.com:My-Org/web.app.git'), 'My-Org/web.app', 'the case GitHub gave, and dots in the name');
+  for (const url of ['git@gitlab.com:acme/shop.git', 'https://github.example.com/acme/shop.git', 'https://github.com.evil.test/acme/shop', 'https://notgithub.com/acme/shop',
+    'file:///srv/git/shop.git', '/srv/git/shop.git', '../shop', 'https://github.com/acme', 'https://github.com/acme/shop/pulls', 'https://github.com/acme/shop;rm', 'git@github.com:/acme/shop', '', null])
+    assert.equal(repoOfRemote(url), null, String(url));
+});
+
+test('the office\'s repositories come first, then GitHub\'s, each once whatever its case, at most 100', () => {
+  assert.deepEqual(mergeRepos(['acme/shop', 'acme/api', 'acme/shop'], ['acme/docs', 'ACME/Shop', 'acme/API', 'octo-org/infra']),
+    [{ repo: 'acme/shop', from: 'office' }, { repo: 'acme/api', from: 'office' }, { repo: 'acme/docs', from: 'github' }, { repo: 'octo-org/infra', from: 'github' }]);
+  const many = mergeRepos(['a/office'], Array.from({ length: 150 }, (_, i) => `a/r${i}`));
+  assert.deepEqual([many.length, many[0], many[99]], [100, { repo: 'a/office', from: 'office' }, { repo: 'a/r98', from: 'github' }]);
+});
+
+test('the repositories to pick from: the office\'s checkouts by their origin, then gh\'s, read again after five minutes', async () => {
+  const o = office(), T = NOW + 10 * DAY, git = (cwd, ...args) => execFileSync('git', args, { cwd, stdio: 'ignore' });
+  try {
+    const checkout = (name, remote) => { const d = path.join(o.dir, name); fs.mkdirSync(d); git(d, 'init', '-q'); if (remote) git(d, 'remote', 'add', 'origin', remote); return d; };
+    const cwds = [checkout('api', 'https://github.com/acme/api.git'), checkout('lab', 'git@gitlab.com:acme/lab.git'), checkout('none'), checkout('shop', 'git@github.com:acme/shop.git'),
+      path.join(o.dir, 'gone'), path.join(o.dir, 'api')];
+    o.gh('ok');
+    const r = await repoChoices(cwds, { gh: GH, now: T });
+    assert.deepEqual(r, { reason: null, repos: [{ repo: 'acme/api', from: 'office' }, { repo: 'acme/shop', from: 'office' },
+      { repo: 'octo-org/infra', from: 'github' }, { repo: 'acme/docs', from: 'github' }] }, 'ACME/Shop and acme/api are in the office already');
+    assert.deepEqual(o.calls(), ['api user/repos?affiliation=owner,collaborator,organization_member&sort=pushed&per_page=100 --jq=.[].full_name']);
+    await repoChoices(cwds, { gh: GH, now: T + 4 * 60_000 });
+    assert.equal(o.calls().length, 1, 'within five minutes: the same list from GitHub');
+    await repoChoices(cwds, { gh: GH, now: T + 6 * 60_000 });
+    assert.equal(o.calls().length, 2);
+
+    o.gh('signed-out');
+    const T2 = T + DAY;
+    assert.deepEqual(await repoChoices(cwds, { gh: GH, now: T2 }), { reason: 'signed-out', repos: [{ repo: 'acme/api', from: 'office' }, { repo: 'acme/shop', from: 'office' }] });
+    assert.equal((await repoChoices([], { gh: path.join(o.dir, 'no-such-gh'), now: T2 })).reason, 'no-gh');
+    o.gh('ok');
+    assert.equal((await repoChoices([], { gh: GH, now: T2 + 1000 })).repos.length, 4, 'a failure is not kept: signed in, the list comes at once');
+  } finally { o.done(); }
+});
+
+test('the authors to pick from: who opens pull requests on the repository, the most first, bots marked', async () => {
+  assert.deepEqual(parseAuthors(JSON.stringify(PRS.authors)), [{ author: 'app/cursor', bot: true, count: 4 }, { author: 'octocat', bot: false, count: 2 },
+    { author: 'app/dependabot', bot: true, count: 2 }, { author: 'hubot', bot: false, count: 1 }], 'octocat\'s newest is newer than dependabot\'s');
+  assert.deepEqual(parseAuthors(JSON.stringify([{ author: null }, { author: { login: '--help' } }, { author: { login: 'ok-name' } }, 7])), [{ author: 'ok-name', bot: false, count: 1 }]);
+  assert.throws(() => parseAuthors('not json'));
+
+  const o = office(), T = NOW + 20 * DAY;
+  try {
+    for (const bad of ['', 'acme', 'acme/shop;rm', '--repo=x/y', null]) assert.equal(authorChoices(bad, { gh: GH, now: T }), null, String(bad));
+    o.gh('ok');
+    const r = await authorChoices(' acme/shop ', { gh: GH, now: T });
+    assert.deepEqual([r.repo, r.reason, r.authors.map(a => a.author)], ['acme/shop', null, ['app/cursor', 'octocat', 'app/dependabot', 'hubot']]);
+    assert.deepEqual(o.calls(), ['pr list --repo=acme/shop --state=all --limit=100 --json=author']);
+    await authorChoices('acme/shop', { gh: GH, now: T + 59_000 });
+    assert.equal(o.calls().length, 1, 'within a minute: the same list');
+    await authorChoices('acme/api', { gh: GH, now: T + 59_000 });
+    assert.equal(o.calls().length, 2, 'another repository: its own list');
+    o.gh('no-repo');
+    assert.deepEqual(await authorChoices('acme/gone', { gh: GH, now: T }), { repo: 'acme/gone', authors: [], reason: 'no-repo' });
+    o.gh('garbage');
+    assert.equal((await authorChoices('acme/gone', { gh: GH, now: T })).reason, 'failed', 'a failure is not kept');
   } finally { o.done(); }
 });
 

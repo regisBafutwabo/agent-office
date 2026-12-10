@@ -1,7 +1,8 @@
 //! The Fix Bench: the pull requests on one GitHub repository that one author, such as Cursor's cloud agents
 //! (app/cursor), opens, or that wait for your review. GitHub CLI (gh) reads them with its own sign-in, so the office
-//! keeps no GitHub token. This is the one place the office asks the internet for something: only once you pick a
-//! repository, only while a page asks, and at most once a minute. bridge/fixes.js does the same.
+//! keeps no GitHub token. This is the one place the office asks the internet for something: the bench only once you
+//! pick a repository, only while a page asks, and at most once a minute; the repositories and authors to pick from
+//! only while you choose them in Customize. bridge/fixes.js does the same.
 use crate::auth;
 use serde_json::{json, Map, Value};
 use std::io::Read;
@@ -15,6 +16,9 @@ use std::time::{Duration, Instant};
 const GH_TIMEOUT: Duration = if cfg!(test) { Duration::from_secs(2) } else { Duration::from_secs(8) };
 /// Every page shares a reading this fresh.
 const CACHE_MS: u64 = 60_000;
+/// Your repositories on GitHub change seldom.
+const REPOS_MS: u64 = 5 * 60_000;
+const MAX_REPOS: usize = 100;
 /// Pull requests asked for, of each kind, to count them.
 const FETCH: usize = 100;
 const MAX_OPEN: usize = 20;
@@ -344,6 +348,124 @@ pub fn fixes(dir: &Path) -> Value {
     BENCH.read(config(env_repo(), dir), find_gh, crate::store::now_ms())
 }
 
+// What Customize offers to pick from, so no one has to type a name. Read only while you choose there.
+
+const GITHUB_HOSTS: [&str; 2] = ["github.com", "www.github.com"];
+const REMOTE_SCHEMES: [&str; 5] = ["https", "http", "ssh", "git", "git+ssh"];
+/// owner/name of a remote on github.com, in any form git takes it (https://, ssh://, git@github.com:owner/name), with
+/// or without .git; None for another host. bridge/fixes.js reads remotes the same way.
+fn repo_of_remote(url: &str) -> Option<String> {
+    let s = url.trim();
+    let (host, rest) = match s.split_once("://") {
+        Some((scheme, after)) => {
+            if !REMOTE_SCHEMES.contains(&scheme.to_lowercase().as_str()) { return None; }
+            after.split_once('/')?
+        }
+        None => s.split_once(':').filter(|(host, _)| !host.contains('/'))?,
+    };
+    // Without a user, a password or a port.
+    let host = host.rsplit_once('@').map_or(host, |(_, h)| h).split(':').next().unwrap_or_default().to_lowercase();
+    let name = rest.strip_suffix('/').unwrap_or(rest);
+    let name = name.strip_suffix(".git").unwrap_or(name);
+    (GITHUB_HOSTS.contains(&host.as_str()) && repo_ok(name)).then(|| name.to_string())
+}
+/// The office's checkouts first, then GitHub's, each name once whatever its case, at most MAX_REPOS.
+fn merge_repos(office: &[String], github: &[String]) -> Vec<Value> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for (from, names) in [("office", office), ("github", github)] {
+        for repo in names {
+            if out.len() < MAX_REPOS && seen.insert(repo.to_lowercase()) { out.push(json!({ "repo": repo, "from": from })); }
+        }
+    }
+    out
+}
+
+/// `gh pr list --state all --json author`, newest first: who opens pull requests there, the most first, each once. A bot
+/// comes as app/ and its name, which is what --author takes.
+fn parse_authors(out: &str) -> Option<Vec<Value>> {
+    let mut by: Vec<(String, bool, u64)> = Vec::new();
+    for p in list(out)? {
+        let login = text(&p["author"]["login"]);
+        if !author_ok(&login) { continue; }
+        match by.iter_mut().find(|(seen, _, _)| *seen == login) {
+            Some(seen) => seen.2 += 1,
+            None => by.push((login, p["author"]["is_bot"] == true, 1)),
+        }
+    }
+    // A stable sort: of two with as many, the latest first.
+    by.sort_by_key(|(_, _, count)| std::cmp::Reverse(*count));
+    Some(by.into_iter().map(|(author, bot, count)| json!({ "author": author, "bot": bot, "count": count })).collect())
+}
+
+/// Your repositories on GitHub with when they were read, and the authors of the last repository asked about. A failed
+/// reading isn't kept, so a list comes as soon as gh is signed in. One lock each across gh's run, as Bench does.
+struct Lists {
+    mine: Mutex<Option<(u64, Vec<String>)>>,
+    authors: Mutex<Option<(String, u64, Value)>>,
+}
+static LISTS: Lists = Lists::new();
+impl Lists {
+    const fn new() -> Lists {
+        Lists { mine: Mutex::new(None), authors: Mutex::new(None) }
+    }
+    /// Yours on GitHub, your organizations' and the ones you work on, the last pushed to first: one page of 100.
+    fn github_repos(&self, gh: impl FnOnce() -> Option<PathBuf>, now: u64) -> Result<Vec<String>, Reason> {
+        let mut mine = self.mine.lock().unwrap();
+        if let Some((_, repos)) = mine.as_ref().filter(|(at, _)| now.saturating_sub(*at) < REPOS_MS) {
+            return Ok(repos.clone());
+        }
+        let args = ["api".into(), "user/repos?affiliation=owner,collaborator,organization_member&sort=pushed&per_page=100".into(), "--jq=.[].full_name".into()];
+        let got = gh().ok_or(Reason::NoGh).and_then(|gh| run(&gh, &args))
+            .map(|out| out.lines().map(str::trim).filter(|s| repo_ok(s)).map(String::from).collect::<Vec<_>>());
+        *mine = got.as_ref().ok().map(|repos| (now, repos.clone()));
+        got
+    }
+    /// The repositories to pick from: those of the checkouts the office's agents work in (`cwds`, the latest first),
+    /// read from git alone, then yours on GitHub. When gh can't answer, the office's still come, with the reason.
+    fn repos(&self, cwds: &[String], gh: impl FnOnce() -> Option<PathBuf>, now: u64) -> Value {
+        let mut unique: Vec<&String> = Vec::new();
+        for cwd in cwds {
+            if !unique.contains(&cwd) { unique.push(cwd); }
+        }
+        let (remotes, github) = std::thread::scope(|s| {
+            let reads: Vec<_> = unique.iter().map(|cwd| s.spawn(move || crate::changes::origin_url(cwd))).collect();
+            let github = self.github_repos(gh, now);
+            (reads.into_iter().map(|r| r.join().unwrap_or_default()).collect::<Vec<_>>(), github)
+        });
+        let office: Vec<String> = remotes.iter().filter_map(|url| repo_of_remote(url)).collect();
+        let (repos, reason) = match github { Ok(repos) => (repos, None), Err(why) => (Vec::new(), Some(why.as_str())) };
+        json!({ "repos": merge_repos(&office, &repos), "reason": reason })
+    }
+    /// The authors to pick from on one repository, read again after a minute; None when `repo` isn't a name GitHub
+    /// could have.
+    fn authors(&self, repo: &str, gh: impl FnOnce() -> Option<PathBuf>, now: u64) -> Option<Value> {
+        let repo = repo.trim();
+        if !repo_ok(repo) { return None; }
+        let mut last = self.authors.lock().unwrap();
+        if let Some((_, _, answer)) = last.as_ref().filter(|(r, at, _)| r == repo && now.saturating_sub(*at) < CACHE_MS) {
+            return Some(answer.clone());
+        }
+        let args = ["pr".into(), "list".into(), format!("--repo={repo}"), "--state=all".into(), format!("--limit={FETCH}"), "--json=author".into()];
+        let got = gh().ok_or(Reason::NoGh).and_then(|gh| run(&gh, &args)).and_then(|out| parse_authors(&out).ok_or(Reason::Failed));
+        let answer = match &got {
+            Ok(authors) => json!({ "repo": repo, "authors": authors, "reason": null }),
+            Err(why) => json!({ "repo": repo, "authors": [], "reason": why.as_str() }),
+        };
+        *last = got.is_ok().then(|| (repo.to_string(), now, answer.clone()));
+        Some(answer)
+    }
+}
+
+/// Blocking, like fixes(): the repositories for Customize, given the office's checkouts, the latest first.
+pub fn repo_choices(cwds: &[String]) -> Value {
+    LISTS.repos(cwds, find_gh, crate::store::now_ms())
+}
+/// Blocking, like fixes(): who opens pull requests on `repo`. None when it isn't a repository name.
+pub fn author_choices(repo: &str) -> Option<Value> {
+    LISTS.authors(repo, find_gh, crate::store::now_ms())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -624,6 +746,91 @@ cat "$here/$kind.json"
         let started = Instant::now();
         assert_eq!(f.read(&bench, NOW)["reason"], "timeout");
         assert!(started.elapsed() < GH_TIMEOUT + Duration::from_secs(2), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_github_remote_gives_its_owner_and_name_in_any_form_git_takes_and_other_hosts_give_none() {
+        for url in ["https://github.com/acme/shop.git", "https://github.com/acme/shop", "https://github.com/acme/shop/", "http://www.github.com/acme/shop.git/",
+            "https://x-access-token:s3cret@github.com/acme/shop.git", "git@github.com:acme/shop.git", "github.com:acme/shop", "ssh://git@github.com/acme/shop",
+            "ssh://git@GitHub.com:22/acme/shop.git", "git://github.com/acme/shop.git", " git+ssh://git@github.com/acme/shop.git\n"] {
+            assert_eq!(repo_of_remote(url).as_deref(), Some("acme/shop"), "{url}");
+        }
+        assert_eq!(repo_of_remote("git@github.com:My-Org/web.app.git").as_deref(), Some("My-Org/web.app"), "the case GitHub gave, and dots in the name");
+        for url in ["git@gitlab.com:acme/shop.git", "https://github.example.com/acme/shop.git", "https://github.com.evil.test/acme/shop", "https://notgithub.com/acme/shop",
+            "file:///srv/git/shop.git", "/srv/git/shop.git", "../shop", "https://github.com/acme", "https://github.com/acme/shop/pulls", "https://github.com/acme/shop;rm",
+            "git@github.com:/acme/shop", ""] {
+            assert_eq!(repo_of_remote(url), None, "{url}");
+        }
+    }
+
+    #[test]
+    fn the_offices_repositories_come_first_then_githubs_each_once_whatever_its_case_at_most_100() {
+        let names = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(json!(merge_repos(&names(&["acme/shop", "acme/api", "acme/shop"]), &names(&["acme/docs", "ACME/Shop", "acme/API", "octo-org/infra"]))),
+            json!([{ "repo": "acme/shop", "from": "office" }, { "repo": "acme/api", "from": "office" }, { "repo": "acme/docs", "from": "github" }, { "repo": "octo-org/infra", "from": "github" }]));
+        let many = merge_repos(&names(&["a/office"]), &(0..150).map(|i| format!("a/r{i}")).collect::<Vec<_>>());
+        assert_eq!((many.len(), many[0].clone(), many[99].clone()), (100, json!({ "repo": "a/office", "from": "office" }), json!({ "repo": "a/r98", "from": "github" })));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_repositories_to_pick_from_are_the_offices_checkouts_by_their_origin_then_ghs_read_again_after_five_minutes() {
+        let (f, lists) = (FakeGh::new(), Lists::new());
+        let checkout = |name: &str, remote: Option<&str>| {
+            let d = f.dir.join(name);
+            std::fs::create_dir_all(&d).unwrap();
+            let git = |args: &[&str]| assert!(Command::new("git").args(args).current_dir(&d).stdout(Stdio::null()).status().unwrap().success());
+            git(&["init", "-q"]);
+            if let Some(r) = remote { git(&["remote", "add", "origin", r]); }
+            d.to_string_lossy().into_owned()
+        };
+        let cwds = [checkout("api", Some("https://github.com/acme/api.git")), checkout("lab", Some("git@gitlab.com:acme/lab.git")), checkout("none", None),
+            checkout("shop", Some("git@github.com:acme/shop.git")), f.dir.join("gone").to_string_lossy().into_owned(), f.dir.join("api").to_string_lossy().into_owned()];
+        let gh = || Some(f.gh.clone());
+        assert_eq!(lists.repos(&cwds, gh, NOW), json!({ "repos": [{ "repo": "acme/api", "from": "office" }, { "repo": "acme/shop", "from": "office" },
+            { "repo": "octo-org/infra", "from": "github" }, { "repo": "acme/docs", "from": "github" }], "reason": null }), "ACME/Shop and acme/api are in the office already");
+        assert_eq!(f.calls(), ["api user/repos?affiliation=owner,collaborator,organization_member&sort=pushed&per_page=100 --jq=.[].full_name"]);
+        lists.repos(&cwds, gh, NOW + 4 * 60_000);
+        assert_eq!(f.calls().len(), 1, "within five minutes: the same list from GitHub");
+        lists.repos(&cwds, gh, NOW + 6 * 60_000);
+        assert_eq!(f.calls().len(), 2);
+
+        f.mode("signed-out");
+        let later = NOW + DAY_MS;
+        assert_eq!(lists.repos(&cwds, gh, later), json!({ "repos": [{ "repo": "acme/api", "from": "office" }, { "repo": "acme/shop", "from": "office" }], "reason": "signed-out" }));
+        assert_eq!(lists.repos(&[], || None, later)["reason"], "no-gh");
+        f.mode("ok");
+        assert_eq!(lists.repos(&[], gh, later + 1000)["repos"].as_array().unwrap().len(), 4, "a failure is not kept: signed in, the list comes at once");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_authors_to_pick_from_are_who_opens_pull_requests_on_the_repository_the_most_first_bots_marked() {
+        let prs: Value = serde_json::from_str(PRS).unwrap();
+        assert_eq!(json!(parse_authors(&prs["authors"].to_string()).unwrap()), json!([{ "author": "app/cursor", "bot": true, "count": 4 },
+            { "author": "octocat", "bot": false, "count": 2 }, { "author": "app/dependabot", "bot": true, "count": 2 }, { "author": "hubot", "bot": false, "count": 1 }]),
+            "octocat's newest is newer than dependabot's");
+        assert_eq!(json!(parse_authors(r#"[{"author":null},{"author":{"login":"--help"}},{"author":{"login":"ok-name"}},7]"#).unwrap()),
+            json!([{ "author": "ok-name", "bot": false, "count": 1 }]));
+        assert_eq!(parse_authors("not json"), None);
+
+        let (f, lists) = (FakeGh::new(), Lists::new());
+        let gh = || Some(f.gh.clone());
+        for bad in ["", "acme", "acme/shop;rm", "--repo=x/y"] {
+            assert_eq!(lists.authors(bad, gh, NOW), None, "{bad}");
+        }
+        let r = lists.authors(" acme/shop ", gh, NOW).unwrap();
+        let names: Vec<Value> = r["authors"].as_array().unwrap().iter().map(|a| a["author"].clone()).collect();
+        assert_eq!(json!([r["repo"], r["reason"], names]), json!(["acme/shop", null, ["app/cursor", "octocat", "app/dependabot", "hubot"]]));
+        assert_eq!(f.calls(), ["pr list --repo=acme/shop --state=all --limit=100 --json=author"]);
+        lists.authors("acme/shop", gh, NOW + 59_000);
+        assert_eq!(f.calls().len(), 1, "within a minute: the same list");
+        lists.authors("acme/api", gh, NOW + 59_000);
+        assert_eq!(f.calls().len(), 2, "another repository: its own list");
+        f.mode("no-repo");
+        assert_eq!(lists.authors("acme/gone", gh, NOW), Some(json!({ "repo": "acme/gone", "authors": [], "reason": "no-repo" })));
+        f.mode("garbage");
+        assert_eq!(lists.authors("acme/gone", gh, NOW).unwrap()["reason"], "failed", "a failure is not kept");
     }
 
     #[cfg(unix)]
