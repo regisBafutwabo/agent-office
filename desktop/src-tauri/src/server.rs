@@ -335,10 +335,10 @@ async fn guard(State(st): State<AppState>, mut req: Request, next: Next) -> Resp
         host.is_some_and(|h| st.local_host(h)) && auth::origin_ok(origin, host)
     };
     if !reached {
-        return StatusCode::FORBIDDEN.into_response();
+        return refuse(req, StatusCode::FORBIDDEN).await;
     }
     if public && matches!(key_for(req.uri().path()), Key::Hook | Key::LocalPage) {
-        return StatusCode::FORBIDDEN.into_response();
+        return refuse(req, StatusCode::FORBIDDEN).await;
     }
     let allowed = match key_for(req.uri().path()) {
         Key::None => true,
@@ -352,12 +352,27 @@ async fn guard(State(st): State<AppState>, mut req: Request, next: Next) -> Resp
             refused_hook(&st, h, req.uri().query());
         }
         // No body: an old permission hook prints whatever comes back, and nothing means Claude Code asks as usual.
-        return StatusCode::UNAUTHORIZED.into_response();
+        return refuse(req, StatusCode::UNAUTHORIZED).await;
     }
     req.extensions_mut().insert(url.map_or(Via::Local, |u| Via::Public(u.host)));
     let mut res = next.run(req).await;
     res.headers_mut().entry(header::X_CONTENT_TYPE_OPTIONS).or_insert(HeaderValue::from_static("nosniff"));
     res
+}
+
+/// A refusal first reads what is left of the request, as bridge/server.js does: closing a connection with part of a
+/// request unread resets it, and the client gets no answer. It reads no more than the 2 MB a request may carry, and
+/// keeps none of it.
+async fn refuse(req: Request, status: StatusCode) -> Response {
+    use axum::body::HttpBody;
+    let (mut body, mut left) = (req.into_body(), 2 * 1024 * 1024usize);
+    while let Some(Ok(frame)) = std::future::poll_fn(|cx| std::pin::Pin::new(&mut body).poll_frame(cx)).await {
+        match left.checked_sub(frame.data_ref().map_or(0, |d| d.len())) {
+            Some(rest) => left = rest,
+            None => break,
+        }
+    }
+    status.into_response()
 }
 
 /// Hooks installed before the office had keys send none, so their events are refused. Say so once per kind of hook,
@@ -1122,6 +1137,34 @@ mod tests {
             std::fs::remove_file(&file).unwrap();
             assert_eq!(state(&[("Host", pub_host)]), 403, "removing the address closes it again");
             assert_eq!(state(&[]), 200);
+            let _ = std::fs::remove_dir_all(&dir);
+        }).await.unwrap();
+    }
+
+    /// A slow client, or a tunnel, can send a request's body a moment after its head. The office refuses from the head
+    /// alone, but must still read the body: closing with it unread resets the connection, and the answer is lost.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_refused_request_gets_its_answer_when_its_body_comes_late() {
+        let dir = std::env::temp_dir().join(format!("office-late-{}-{}", std::process::id(), auth::random_hex()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("public-url"), "https://office.example.com\n").unwrap();
+        let port = serve_with(dir.clone(), Box::new(|_, _| {})).await;
+        tokio::task::spawn_blocking(move || {
+            let ev = r#"{"hook_event_name":"SessionStart","session_id":"late","cwd":"/tmp"}"#;
+            let tunnel: String = TUNNEL.iter().map(|(k, v)| format!("{k}: {v}\r\n")).collect();
+            let refused = [(403, format!("Host: office.example.com\r\nX-Agent-Office-Token: {HOOK}\r\n{tunnel}")),   // hooks never come through the tunnel
+                           (401, format!("Host: 127.0.0.1:{port}\r\nX-Agent-Office-Token: {}\r\n", "0".repeat(64)))];
+            for (status, headers) in refused {
+                for _ in 0..100 {
+                    let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+                    write!(s, "POST /hook HTTP/1.1\r\nConnection: close\r\nContent-Length: {}\r\n{headers}\r\n", ev.len()).unwrap();
+                    std::thread::sleep(Duration::from_millis(2));
+                    let _ = s.write_all(ev.as_bytes());
+                    let mut out = String::new();
+                    s.read_to_string(&mut out).expect("the answer, not a reset");
+                    assert!(out.starts_with(&format!("HTTP/1.1 {status} ")), "{out}");
+                }
+            }
             let _ = std::fs::remove_dir_all(&dir);
         }).await.unwrap();
     }
