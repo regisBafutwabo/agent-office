@@ -241,6 +241,7 @@ const STRIDE = { walk: 9, run: 15 };                               // how fast t
 const LIMB_EASE = 12;                                              // how fast arms and legs catch up with their pose (hear.js allows for the lag)
 const ARCADE_TAP = 13;                                             // how fast the hand on the arcade buttons bobs: hear.js clicks in time
 const COFFEE_MS = 2 * 60 * 1000;                                   // how long a coffee from the bar lasts
+const BREW_MS = 5000;                                              // at the bar the machine runs (hear.js plays its 4.8 s), then the cup comes out
 const sipTip = new THREE.Quaternion(), X_AXIS = new THREE.Vector3(1, 0, 0);
 function animationPose(a, moving) {
   if (moving) return 'walk';
@@ -312,10 +313,12 @@ function updateAgent(a, dt, sdt) {
     l = T.x + j; r = T.x + k2; lz = T.z + .12; rz = -T.z - .12; ls = rs = T.s; le = re = T.e;
     if (!onLaptop) lean = LEAN;                             // at a desk: lean in over the keyboard
   }
-  // Coffee: picked up at the coffee bar and held for a while after, sipped while idling or thinking; put down to type or read.
-  const now = performance.now();
-  if (!moving && a.spot && a.spot.type === 'coffee' && !a.onRoof) a.coffeeUntil = now + COFFEE_MS;
-  const hasCoffee = !!a.coffee && !a.onRoof && now < (a.coffeeUntil || 0);
+  // Coffee: made at the coffee bar and held for a while after, sipped while idling or thinking; put down to type or read.
+  // The hands stay free while the machine runs, and the cup comes out at the end. Called away before that, no coffee.
+  const now = performance.now(), atBar = !moving && !!a.spot && a.spot.type === 'coffee' && !a.onRoof;
+  a.brewing = atBar && now - (a.arrivedAt || 0) < BREW_MS;
+  if (atBar && !a.brewing) a.coffeeUntil = now + COFFEE_MS;
+  const hasCoffee = !!a.coffee && !a.onRoof && !a.brewing && now < (a.coffeeUntil || 0);
   const holdsCup = hasCoffee && !['type', 'read', 'raise', 'frazzled', 'pace', 'shoot', 'cheer', 'dance', 'arcade', 'play'].includes(pose);
   // Hands busy: set the cup down on the table (or the seat) and pick it up again after.
   let cupDown = false;

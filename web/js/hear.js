@@ -66,6 +66,50 @@ const HEARD = {
   // A button each time the hand comes down on it. The machine's tune plays under it (hearTune).
   arcade: (a, t0, t1) => swingEnds(t0, t1, ARCADE_TAP, 2 * ARCADE_TAP).map(([t]) => [t, 'arcadeButton', {}]),
 };
+// What an agent does now and then, heard as it changes: what to watch (from the agent and its pose), and the sounds a
+// change from `was` to `is` makes, as [seconds from now, cue, options]. A bus starts from what its agent is doing when
+// you pick it, so it never replays something already done.
+const SOFT_SEATS = ['sofa', 'beanbag', 'pouf', 'armchair'];
+const HEAR_SETTLE = .1;                                            // the body sinks into a seat over about this long (pelvisY in motion.js)
+const MOMENTS = {
+  cup: { of: a => !!a.cupDown?.visible, cues: (was, is) => is ? [[0, 'cupSetDown', {}]] : [] },   // a takeaway coffee set down, to free the hands
+  seat: { of: (a, pose) => !a.path.length && pose !== 'pace' && SOFT_SEATS.includes(a.spot?.type) ? a.spot.type : null,
+    cues: (was, is) => [...was ? [[0, 'cushionRise', { seat: was }]] : [], ...is ? [[HEAR_SETTLE, 'cushionSit', { seat: is }]] : []] },
+};
+const momentsOf = (a, pose) => Object.fromEntries(Object.entries(MOMENTS).map(([k, M]) => [k, M.of(a, pose)]));
+// The coffee machine while the agent waits at the bar (motion.js keeps its hands free meanwhile), then the cup lifted
+// as it comes out. The machine plays on its own gain inside the agent's bus: an agent called away before the cup is out
+// leaves the machine fading behind it, and picks up no cup.
+function hearBrew(s, now, hear) {
+  const a = s.a, brewing = !!a.brewing;
+  if (brewing === s.brewing) return;
+  s.brewing = brewing;
+  if (brewing) {
+    if (!hear) return;
+    const v = s.brew = actx.createGain(); v.connect(s.gain);
+    FOLEY.coffeeMachine(actx, v, now + HEAR_LEAD, { gain: 1, rng: hearRand });
+    setTimeout(() => v.disconnect(), BREW_MS + 1000);
+    return;
+  }
+  const v = s.brew; s.brew = null;
+  if (!a.path.length && a.spot?.type === 'coffee') { if (hear) FOLEY.cupPickUp(actx, s.gain, now + HEAR_LEAD, { gain: 1, rng: hearRand }); }
+  else if (v) { holdParam(v.gain, now); v.gain.linearRampToValueAtTime(0, now + .3); }
+}
+// The lift doors slide open when someone comes close and shut once nobody is near (boot.js moves them), and they're
+// heard when an agent you're listening to is one of the people at them. An agent that leaves the office goes as the
+// doors shut behind it, and its bus fades out, so the doors play through a copy of that bus held where it was.
+let hearLift = { floor: null, by: [] };
+function hearDoors(atLift, now) {
+  const was = hearLift; hearLift = { floor: curFloor, by: atLift };
+  if (was.floor !== curFloor || !was.by.length === !atLift.length || !hearOn() || !audible()) return;
+  const open = atLift.length > 0, by = open ? atLift : was.by;
+  const s = listening.find(s => s.state === 'focused' && by.includes(s.a)) || listening.find(s => by.includes(s.a));
+  if (!s) return;
+  const { gain, hz } = hearLevel(s, now), v = actx.createGain(), lp = actx.createBiquadFilter();
+  v.gain.value = gain; lp.type = 'lowpass'; lp.Q.value = .5; lp.frequency.value = hz; v.connect(lp).connect(s.near);
+  FOLEY[open ? 'doorOpen' : 'doorClose'](actx, v, now + HEAR_LEAD, { gain: 1, rng: hearRand });
+  setTimeout(() => { v.disconnect(); lp.disconnect(); }, 1000);   // the bus it borrows stays up 1.5 s after it goes off
+}
 // The floors and the roof deck are planks, but the rugs muffle steps. Rugs never move, so their outlines are read off
 // the scene once.
 let hearRugs = null;
@@ -147,13 +191,15 @@ function listenTo(a) {
   lp.type = 'lowpass'; lp.Q.value = .5;
   gain.gain.setValueAtTime(HEAR_STATES.background.gain, now); lp.frequency.setValueAtTime(HEAR_STATES.background.hz, now);   // it comes into focus from across the room
   gain.connect(lp).connect(near).connect(pan || hearMaster); pan?.connect(hearMaster);
-  const s = { a, state: null, gain, lp, near, pan, pose: null, m: {}, mixIn: 0, cup: !!a.cupDown?.visible, tune: null,
-    move: { at: now, from: HEAR_STATES.background, to: 'background' } };
+  const s = { a, state: null, gain, lp, near, pan, pose: null, m: {}, mixIn: 0, seen: momentsOf(a, animationPose(a, a.path.length > 0)), tune: null,
+    brewing: !!a.brewing, brew: null, move: { at: now, from: HEAR_STATES.background, to: 'background' } };
   mixHearing(s, now, true); listening.push(s);
   return s;
 }
-function hearSelected(dt, sdt) {
-  if (!actx || actx.state !== 'running') return;
+// atLift: the agents at the lift doors this frame, on the floor on show.
+function hearSelected(dt, sdt, atLift) {
+  if (!actx || actx.state !== 'running') { hearLift = { floor: curFloor, by: atLift }; return; }
+  hearDoors(atLift, actx.currentTime);                          // first: an agent that just left is still listened to
   const want = hearOn() ? selected : null, focused = listening.find(s => s.state === 'focused');
   for (const s of listening.slice()) if (!hearOn() || !agents.includes(s.a) || s.a !== want && (s.a.gone || s.a.exiting)) steer(s, 'off');
   if ((focused?.a || null) !== want) {
@@ -164,13 +210,15 @@ function hearSelected(dt, sdt) {
   // With the tab away the voices still run, so nothing piles up to play all at once on the way back.
   const now = actx.currentTime, hear = audible();
   for (const s of listening) {
-    const a = s.a, pose = animationPose(a, a.path.length > 0), cup = !!a.cupDown?.visible;
+    const a = s.a, pose = animationPose(a, a.path.length > 0), seen = momentsOf(a, pose);
     if (hear && (s.mixIn -= dt) <= 0) { s.mixIn = .1; mixHearing(s, now); }
     if (pose !== s.pose) { s.pose = pose; s.m = {}; }
     const due = HEARD[pose] && sdt ? HEARD[pose](a, a.animT - sdt, a.animT, s.m) : [];
-    if (cup && !s.cup) due.push([a.animT, 'cupSetDown', {}]);       // a takeaway coffee set down, to free the hands
-    s.cup = cup;
+    const moments = Object.keys(MOMENTS).flatMap(k => seen[k] === s.seen[k] ? [] : MOMENTS[k].cues(s.seen[k], seen[k]));
+    s.seen = seen;
+    hearBrew(s, now, hear);
     if (!hear) continue;
+    for (const [d, cue, opts] of moments) FOLEY[cue](actx, s.gain, now + HEAR_LEAD + d, { gain: 1, rng: hearRand, ...opts });
     for (const [t, cue, opts] of due) FOLEY[cue](actx, s.gain, Math.max(now, now + HEAR_LEAD + (t - a.animT) / speed), { gain: 1, rng: hearRand, ...opts });
     hearTune(s, now, pose === 'arcade');
   }
@@ -208,6 +256,10 @@ const SOUND_TRIALS = {
   running: () => [...strides('run', 'wood', 1.8), [1.9, 'skid', {}]],
   page: () => [[.1, 'pageTurn', {}], [1.5, 'pageTurn', {}]],
   cup: () => [[.1, 'cupSetDown', {}]],
+  door: () => [[.1, 'doorOpen', {}], [1.6, 'doorClose', {}]],
+  coffee: () => [[.1, 'coffeeMachine', {}], [.1 + BREW_MS / 1000, 'cupPickUp', {}]],
+  sofa: () => [[.1, 'cushionSit', { seat: 'sofa' }], [1.6, 'cushionRise', { seat: 'sofa' }]],
+  beanbag: () => [[.1, 'cushionSit', { seat: 'beanbag' }], [1.6, 'cushionRise', { seat: 'beanbag' }]],
   basketball: () => ['swish', 'rim'].flatMap((result, i) => shotCues(result).map(([u, cue, o]) => [(i + u - .3) * HOOP_PERIOD, cue, o])),
   arcade: () => [...swingEnds(0, 2.5, ARCADE_TAP, 2 * ARCADE_TAP).map(([t]) => [t, 'arcadeButton', {}]),
     ...Array.from({ length: Math.ceil(2.5 / FOLEY.TUNE_STEP) }, (_, step) => [step * FOLEY.TUNE_STEP, 'chiptune', { step }]), [1.4, 'coinBlip', {}]],
