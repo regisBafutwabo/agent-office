@@ -5,7 +5,9 @@ import { tunnel } from './tunnel.mjs';
 
 // Another device opens the office through a stand-in for a Cloudflare Tunnel (tunnel.mjs): https, with the tunnel's
 // own address in Host and Origin. It has no key until it types the code this computer shows, or opens its link.
-// Each one is closed at the end of its test: a 3D office left drawing slows the next test's page.
+// Each one is closed at the end of its test: a 3D office left drawing slows the next test's page. For the same reason
+// this computer's page closes once the device no longer needs it: CI draws in software, and two offices at once
+// take about twice as long.
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 async function device(browser, size) {
   const errors = [], context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: size }), p = await context.newPage();
@@ -41,6 +43,7 @@ test('a phone types the code this computer shows and sees the office live throug
     });
     expect(qr).toEqual({ size: expect.any(Number), quiet: 4, paper: 'rgb(255, 255, 255)', ink: 'rgb(0, 0, 0)' });   // dark on light, in the dark theme too
     expect(qr.size).toBeGreaterThanOrEqual(120);
+    await page.close();
 
     const phone = await device(browser, { width: 390, height: 844 }); devices.push(phone);
     await phone.page.goto(t.url + '/');
@@ -88,6 +91,7 @@ test('the link from Connect a device opens the office on another device, once', 
     const link = await page.locator('#pair-link').textContent();
     await page.locator('#pair-done').click();
     await expect(page.locator('#pair')).toBeHidden();
+    await page.close();
 
     const tablet = await device(browser, { width: 1024, height: 768 }); devices.push(tablet);
     await tablet.page.goto(link);
@@ -151,6 +155,7 @@ test('a pack\'s model, buffer and picture load here and, with the key, through t
     await expect.poll(() => packShown(page)).toBe(true);
     expect(await page.evaluate(url => officeAuth.fetch('/api/public-url', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }) }).then(r => r.status), t.url)).toBe(200);
     const link = await page.evaluate(() => officeAuth.fetch('/api/pair', { method: 'POST' }).then(r => r.json()).then(r => r.link));
+    await page.close();
 
     const phone = await device(browser, { width: 390, height: 844 }); devices.push(phone);
     await phone.page.goto(t.url + '/');
