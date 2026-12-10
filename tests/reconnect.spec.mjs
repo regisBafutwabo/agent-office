@@ -16,3 +16,20 @@ test('a page closed for falling behind connects again, catches up from a fresh s
   await expect(page.locator('#mode-line')).toHaveText(/^Live/, { timeout: 10_000 });
   expect(Date.now() - closed).toBeGreaterThan(3500);                                                    // 4 s this time, not 2
 });
+
+// A slow phone, or a computer that draws in software, can be busy building the 3D office for longer than the page
+// waits for an answer. The office's answer then waits in line behind that work, and the page must not give up on it.
+test('a page too busy to listen for a few seconds as it connects still goes live', async ({ page, office }) => {
+  await page.addInitScript(() => {
+    const WS = WebSocket; let first = true;
+    window.WebSocket = class extends WS {
+      constructor(...a) {                                                       // as it starts to connect: 6 s of 2 s frames
+        super(...a); if (!first) return; first = false;
+        const end = performance.now() + 6000, frame = () => { const t = performance.now() + 2000; while (performance.now() < t); if (t < end) requestAnimationFrame(frame); };
+        requestAnimationFrame(frame);
+      }
+    };
+  });
+  await open(page, office);
+  await expect(page.locator('#mode-line')).toHaveText(/^Live · 0 sessions/);
+});
