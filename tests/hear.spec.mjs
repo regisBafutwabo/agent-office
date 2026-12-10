@@ -50,7 +50,8 @@ async function onABreak(page, office) {
   await office.hook({ hook_event_name: 'Stop', session_id: 'h1', cwd });
   await open(page, office);
   await expect.poll(() => page.evaluate(() => agents.some(x => x.kind === 'main'))).toBe(true);
-  await page.evaluate(() => { agentOffice.held = true; const a = agents.find(x => x.kind === 'main'); a.pref = 'desk'; goToFloor(a.floor.i); });
+  // Kept on its break: 45 s of real time after the Stop it would go for a walk, and on a slow machine a test runs that long.
+  await page.evaluate(() => { agentOffice.held = true; const a = agents.find(x => x.kind === 'main'); a.pref = 'desk'; a.nextRoam = Infinity; goToFloor(a.floor.i); });
   await settle(page);
 }
 
@@ -212,7 +213,7 @@ test('a tab in the background is quiet, and picks up again when you come back', 
   await expect.poll(async () => count((await listen(page, 1)).cues, 'keyStroke')).toBeGreaterThan(0);
   const away = hidden => page.evaluate(h => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => h }); document.dispatchEvent(new Event('visibilitychange')); }, hidden);
   await away(true);
-  expect((await listen(page, 2)).cues).toEqual([]);
+  expect(await listen(page, 2)).toMatchObject({ cues: [], sources: 0 });
   await away(false);
   expect(count((await listen(page, 3)).cues, 'keyStroke')).toBeGreaterThan(0);
 });
@@ -249,8 +250,9 @@ test('every sound is short, can be heard, and is quieter than the chime', async 
       chuteBounce: [{}], scoreBleep: [{}], arcadeButton: [{}], chiptune: [{ step: 0 }, { step: 1 }], coinBlip: [{}],
       doorOpen: [{}], doorClose: [{}], coffeeMachine: [{}], cupPickUp: [{}],
       cushionSit: [{ seat: 'sofa' }, { seat: 'beanbag' }, { seat: 'pouf' }, { seat: 'armchair' }],
-      cushionRise: [{ seat: 'sofa' }, { seat: 'beanbag' }, { seat: 'pouf' }, { seat: 'armchair' }] };
-    const lasts = { coffeeMachine: 4.8 };                          // the machine runs while the cup fills; the rest are short
+      cushionRise: [{ seat: 'sofa' }, { seat: 'beanbag' }, { seat: 'pouf' }, { seat: 'armchair' }],
+      throatClear: [{}], knuckleTap: [{}], sigh: [{}], cheer: [{}, { big: true }], sip: [{}] };
+    const lasts = { coffeeMachine: 4.8, sigh: 1.3, cheer: 1 };     // the machine runs while the cup fills, a sigh ends on a thump; the rest are short
     const loudest = (d, from = 0, to = d.length) => { let m = 0; for (let i = from; i + 2400 <= to; i += 600) { let e = 0; for (let j = i; j < i + 2400; j++) e += d[j] * d[j]; m = Math.max(m, Math.sqrt(e / 2400)); } return m; };
     const render = async play => { const ctx = new OfflineAudioContext(1, 6 * RATE, RATE); play(ctx); return (await ctx.startRendering()).getChannelData(0); };
     const chime = loudest(await render(ctx => { const o = ctx.createOscillator(), v = ctx.createGain(); o.frequency.value = 309;
@@ -266,6 +268,41 @@ test('every sound is short, can be heard, and is quieter than the chime', async 
     expect(l.under, `${l.cue}: dB under the chime`).toBeGreaterThan(6);
     expect(l.under, `${l.cue}: dB under the chime`).toBeLessThan(40);
     expect(l.after, `${l.cue}: still sounding ${l.lasts + .1} s after it began`).toBeLessThan(1e-4);
+  }
+});
+
+// The agent's own small sounds (a throat cleared, knocks, a sigh, a cheer, a sip), rendered offline as the office mixes
+// them with the camera close. Each must be heard, stay soft, and start and end at silence, so none clicks.
+test('the waiting, stuck, cheering and sipping sounds are soft, and start and end without a click', async ({ page, office }) => {
+  await open(page, office);
+  const renders = await page.evaluate(async () => {
+    const RATE = 48000, AT = .1, out = [];
+    const cues = [['throatClear', {}], ['knuckleTap', {}], ['sigh', {}], ['cheer', {}], ['cheer', { big: true }], ['sip', {}]];
+    for (const [cue, o] of cues) for (const seed of [1, 2, 3]) {
+      let s = seed; const rng = () => (s = (Math.imul(1664525, s) + 1013904223) >>> 0) / 4294967296;
+      const ctx = new OfflineAudioContext(1, 3 * RATE, RATE), bus = ctx.createGain();
+      bus.gain.value = HEAR_GAIN; bus.connect(ctx.destination);
+      FOLEY[cue](ctx, bus, AT, { gain: 1, rng, ...o });
+      const d = (await ctx.startRendering()).getChannelData(0), at = AT * RATE, ms = RATE / 1000;
+      let peak = 0, loud = 0, last = 0, sum = 0;
+      for (let i = 0; i < d.length; i++) { peak = Math.max(peak, Math.abs(d[i])); sum += d[i]; if (Math.abs(d[i]) > 1e-5) last = i; }
+      for (let i = 0; i + 50 * ms <= d.length; i += 10 * ms) { let e = 0; for (let j = i; j < i + 50 * ms; j++) e += d[j] * d[j]; loud = Math.max(loud, Math.sqrt(e / (50 * ms))); }
+      const edge = (from, to) => { let m = 0; for (let i = Math.max(0, from); i < to; i++) m = Math.max(m, Math.abs(d[i])); return m; };
+      out.push({ name: `${cue} ${JSON.stringify(o)} seed ${seed}`, peak, loud, before: edge(0, at), onset: edge(at, at + ms / 4) / peak,
+        tail: edge(last - 2 * ms, last + 1) / peak, mean: sum / (last - at), seconds: (last - at) / RATE });
+    }
+    return out;
+  });
+  const dB = v => 20 * Math.log10(v);
+  for (const r of renders) {
+    expect(dB(r.loud), `${r.name}: heard (loudest 50 ms at ${dB(r.loud).toFixed(1)} dBFS)`).toBeGreaterThan(-50);
+    expect(dB(r.loud), `${r.name}: soft, under the room (loudest 50 ms at ${dB(r.loud).toFixed(1)} dBFS)`).toBeLessThan(-30);
+    expect(r.peak, `${r.name}: far from clipping (peak ${r.peak.toFixed(3)})`).toBeLessThan(.5);
+    expect(r.before, `${r.name}: silent before it starts`).toBe(0);
+    expect(r.onset, `${r.name}: fades in, no click at the start (${(r.onset * 100).toFixed(1)}% of its peak in the first 0.25 ms)`).toBeLessThan(.1);
+    expect(r.tail, `${r.name}: fades out, no click at the end (${(r.tail * 100).toFixed(1)}% of its peak in the last 2 ms)`).toBeLessThan(.1);
+    expect(Math.abs(r.mean), `${r.name}: no DC offset`).toBeLessThan(r.peak * .01);
+    expect(r.seconds, `${r.name}: over in ${r.seconds.toFixed(2)} s`).toBeLessThan(1.4);
   }
 });
 
@@ -329,49 +366,114 @@ test('the speaker button fits a phone’s top bar, and stays at hand in wall mod
   await expect(mute).toHaveAttribute('aria-pressed', 'false');
 });
 
-test('Customize plays each sound to try, one at a time, and the speaker button mutes them too', async ({ page, office }) => {
+// What each button to try in Customize plays, as cue (and variant) → how many, in its few seconds.
+const TRIES = {
+  Typing: n => { expect(Object.keys(n)).toEqual(['keyStroke']); expect(n.keyStroke).toBeGreaterThanOrEqual(8); },
+  Walking: n => { expect(Object.keys(n)).toEqual(['footstep walk wood']); expect(n['footstep walk wood']).toBeGreaterThanOrEqual(6); },
+  'On a rug': n => expect(Object.keys(n)).toEqual(['footstep walk carpet']),
+  Running: n => { expect(n).toMatchObject({ skid: 1 }); expect(n['footstep run wood']).toBeGreaterThanOrEqual(6); },
+  'Page turn': n => expect(n).toEqual({ pageTurn: 2 }),
+  Cup: n => expect(n).toEqual({ cupSetDown: 1 }),
+  Door: n => expect(n).toEqual({ doorOpen: 1, doorClose: 1 }),
+  Coffee: n => expect(n).toEqual({ coffeeMachine: 1, cupPickUp: 1 }),
+  Sofa: n => expect(n).toEqual({ 'cushionSit sofa': 1, 'cushionRise sofa': 1 }),
+  Beanbag: n => expect(n).toEqual({ 'cushionSit beanbag': 1, 'cushionRise beanbag': 1 }),
+  Basketball: n => expect(n).toEqual({ ballRelease: 2, 'hoopShot swish': 1, scoreBleep: 1, 'hoopShot rim': 1, chuteBounce: 2 }),
+  Arcade: n => { expect(n).toMatchObject({ coinBlip: 1 }); expect(n.arcadeButton).toBeGreaterThanOrEqual(7); expect(n.chiptune).toBeGreaterThanOrEqual(9); },
+  Waiting: n => expect(n).toEqual({ throatClear: 1, knuckleTap: 1 }),
+  Stuck: n => expect(n).toEqual({ sigh: 1 }),
+  Cheer: n => expect(n).toEqual({ cheer: 2 }),
+  Sip: n => expect(n).toEqual({ sip: 1 }),
+  Chime: n => expect(n).toEqual({}),
+};
+const tally = list => list.reduce((n, k) => (n[k] = (n[k] || 0) + 1, n), {});
+// Opens Customize and plays the buttons in `names` one after the other. Each is heard on its own bus, as loud as a
+// selected agent, and the one before it fades out. `after` is played first, not checked, so the first one fades it out.
+async function tryEach(page, office, names, after) {
   await office.hook({ hook_event_name: 'SessionStart', session_id: 'h1', cwd });
   await open(page, office);
   await page.getByRole('tab', { name: 'Customize' }).click();
   const sounds = page.getByRole('group', { name: 'Try the sounds' });
-  const tally = list => list.reduce((n, k) => (n[k] = (n[k] || 0) + 1, n), {});
-  // What each button plays, as cue (and variant) → how many, in its few seconds.
-  const expected = {
-    Typing: n => { expect(Object.keys(n)).toEqual(['keyStroke']); expect(n.keyStroke).toBeGreaterThanOrEqual(8); },
-    Walking: n => { expect(Object.keys(n)).toEqual(['footstep walk wood']); expect(n['footstep walk wood']).toBeGreaterThanOrEqual(6); },
-    'On a rug': n => expect(Object.keys(n)).toEqual(['footstep walk carpet']),
-    Running: n => { expect(n).toMatchObject({ skid: 1 }); expect(n['footstep run wood']).toBeGreaterThanOrEqual(6); },
-    'Page turn': n => expect(n).toEqual({ pageTurn: 2 }),
-    Cup: n => expect(n).toEqual({ cupSetDown: 1 }),
-    Door: n => expect(n).toEqual({ doorOpen: 1, doorClose: 1 }),
-    Coffee: n => expect(n).toEqual({ coffeeMachine: 1, cupPickUp: 1 }),
-    Sofa: n => expect(n).toEqual({ 'cushionSit sofa': 1, 'cushionRise sofa': 1 }),
-    Beanbag: n => expect(n).toEqual({ 'cushionSit beanbag': 1, 'cushionRise beanbag': 1 }),
-    Basketball: n => expect(n).toEqual({ ballRelease: 2, 'hoopShot swish': 1, scoreBleep: 1, 'hoopShot rim': 1, chuteBounce: 2 }),
-    Arcade: n => { expect(n).toMatchObject({ coinBlip: 1 }); expect(n.arcadeButton).toBeGreaterThanOrEqual(7); expect(n.chiptune).toBeGreaterThanOrEqual(9); },
-    Chime: n => expect(n).toEqual({}),
-  };
-  for (const [name, check] of Object.entries(expected)) {
+  if (after) await sounds.getByRole('button', { name: after, exact: true }).click();
+  for (const [i, name] of names.entries()) {
     await page.evaluate(() => { heard.length = 0; ramps.length = 0; window.before = { bus: soundTrial, started }; });
     await sounds.getByRole('button', { name, exact: true }).click();
     const got = await page.evaluate(() => ({
       cues: heard.map(h => [h.cue, h.pace, h.surface, h.result, h.seat].filter(Boolean).join(' ')), onItsBus: heard.every(h => h.dest === soundTrial),
       level: soundTrial.gain.value, focused: HEAR_GAIN, sources: started - before.started,
       fade: before.bus && ramps.filter(r => r.param === before.bus.gain && r.v === 0).map(r => r.t - r.at)[0] }));
-    check(tally(got.cues));
+    TRIES[name](tally(got.cues));
     expect(got.onItsBus, `${name}: on its own bus`).toBe(true);
     expect(got.level, `${name}: as loud as a selected agent, or a chime`).toBeCloseTo(name === 'Chime' ? 1 : got.focused, 5);
     expect(got.sources, `${name}: real Web Audio sources`).toBeGreaterThan(0);
     if (name === 'Chime') expect(got.sources, 'the two notes that knock, then the one that hums').toBe(3);
-    if (name !== 'Typing') { expect(got.fade, `${name}: the one before fades out`).toBeGreaterThan(.1); expect(got.fade).toBeLessThanOrEqual(.21); }
+    if (i > 0 || after) { expect(got.fade, `${name}: the one before fades out`).toBeGreaterThan(.1); expect(got.fade).toBeLessThanOrEqual(.21); }
   }
+  return sounds;
+}
 
+// Two tests, not one: on CI a click takes 6 to 8 s, and all the buttons in one test ran past its 3 minutes.
+test('Customize plays each sound of the office to try, one at a time', async ({ page, office }) => {
+  await tryEach(page, office, ['Typing', 'Walking', 'On a rug', 'Running', 'Page turn', 'Cup', 'Door', 'Coffee', 'Sofa', 'Beanbag', 'Basketball', 'Arcade']);
+});
+
+test('Customize plays the waiting, stuck, cheering and sipping sounds and the chime to try, and none while the speaker button mutes them', async ({ page, office }) => {
+  const sounds = await tryEach(page, office, ['Waiting', 'Stuck', 'Cheer', 'Sip', 'Chime'], 'Arcade');
   await expect(page.locator('#try-muted')).toBeHidden();
   await page.getByRole('button', { name: 'Mute sounds' }).click();
   await expect(page.getByText('Sounds are muted.')).toBeVisible();
-  await sounds.getByRole('button', { name: 'Typing', exact: true }).click();
-  expect(await page.evaluate(() => wires.some(([from, to]) => from === soundTrial && to === hearMaster) && wires.some(([from, to]) => from === hearMaster && to === soundOut))).toBe(true);
   await expect.poll(() => speakers(page)).toEqual({ onlyThroughMute: true, level: 0 });
+  const tried = () => page.evaluate(() => ({ cues: heard.length, sources: started - before.started }));
+  await page.evaluate(() => { heard.length = 0; window.before = { started }; });
+  await sounds.getByRole('button', { name: 'Typing', exact: true }).click();
+  await sounds.getByRole('button', { name: 'Chime', exact: true }).click();
+  expect(await tried()).toEqual({ cues: 0, sources: 0 });
+  await page.getByRole('button', { name: 'Mute sounds' }).click();   // pressed again: sounds back on
+  await expect(page.locator('#try-muted')).toBeHidden();
+  await sounds.getByRole('button', { name: 'Typing', exact: true }).click();
+  expect((await tried()).sources).toBeGreaterThan(0);
+  await expect.poll(() => speakers(page)).toEqual({ onlyThroughMute: true, level: 1 });
+});
+
+// Muted, the office plays nothing at all rather than playing it silently: no agent's sounds, no chimes, and after a
+// few seconds the audio itself stops running. Turned back on, it picks up from now, each agent as near as it should be.
+test('muted, nothing is played and the audio stops; turned back on, it picks up from now, each agent where it was', async ({ page, office }) => {
+  for (const id of ['h1', 'h2']) {
+    await office.hook({ hook_event_name: 'SessionStart', session_id: id, cwd });
+    await office.hook({ hook_event_name: 'UserPromptSubmit', session_id: id, cwd, prompt: `Task ${id}` });
+    await edit(office, `${id}.js`, id);
+  }
+  await open(page, office);
+  await expect.poll(() => page.evaluate(() => agents.filter(x => x.kind === 'main').length)).toBe(2);
+  await page.evaluate(() => { agentOffice.held = true; goToFloor(agents[0].floor.i); });
+  await settle(page);
+  const a = await selectWithAClick(page, 0), b = await selectWithAClick(page, 1);
+  await expect.poll(async () => count((await listen(page, 1)).cues, 'keyStroke')).toBeGreaterThan(0);
+
+  await page.getByRole('button', { name: 'Mute sounds' }).click();
+  expect(await listen(page, 4)).toMatchObject({ cues: [], sources: 0 });
+  const chimed = await page.evaluate(() => { const n = started; chime('needs', agents.find(x => x.kind === 'main')); chime('done', agents.find(x => x.kind === 'main'), true); return started - n; });
+  expect(chimed, 'no chimes, a preview neither').toBe(0);
+  await expect.poll(() => page.evaluate(() => actx.state), { timeout: 12000 }).toBe('suspended');
+  // In real time too, with the office running on its own frames, nothing starts.
+  expect(await page.evaluate(async () => { const n = started; agentOffice.held = false; await new Promise(r => setTimeout(r, 2000)); agentOffice.held = true; return started - n; })).toBe(0);
+
+  // Picked while muted: the change is made, so it's in place when the sounds come back.
+  await page.locator('#roster .agent-row').nth(0).click();
+  await expect.poll(() => page.evaluate(() => selected?.id)).toBe(a);
+  expect(await listen(page, 6)).toMatchObject({ cues: [], sources: 0 });   // a long while typing, muted
+  expect(await page.evaluate(() => Object.fromEntries(listening.map(s => [s.a.id, s.state])))).toEqual({ [a]: 'focused', [b]: 'background' });
+
+  await page.getByRole('button', { name: 'Mute sounds' }).click();   // pressed again: sounds back on
+  await expect.poll(() => page.evaluate(() => actx.state)).toBe('running');
+  const first = await listen(page, .1);
+  expect(count(first.cues, 'keyStroke'), 'no keys saved up from while it was muted').toBeLessThanOrEqual(4);
+  const back = await listen(page, 3);
+  expect(count(back.cues, 'keyStroke')).toBeGreaterThan(6);
+  expect(back.sources).toBeGreaterThan(0);
+  await expect.poll(() => levels(page, a)).toMatchObject({ state: 'focused', gain: expect.closeTo(1, 2), hz: expect.closeTo(16000, -2) });
+  await expect.poll(() => levels(page, b)).toMatchObject({ state: 'background', gain: expect.closeTo(.15, 2), hz: expect.closeTo(700, -1) });
+  await expect.poll(() => speakers(page)).toEqual({ onlyThroughMute: true, level: 1 });
 });
 
 // The lift doors' cues as they're called: where the doors are (0 shut, 1 open), how loud and how open the filter of what
@@ -521,5 +623,141 @@ test('the sounds to try fit a phone’s panel, every button in full', async ({ p
   const fit = await sounds.evaluate(g => { const box = g.getBoundingClientRect(), r = [...g.querySelectorAll('button')].map(b => b.getBoundingClientRect());
     return { n: r.length, inside: r.every(b => b.left >= box.left && b.right <= box.right && b.right <= innerWidth),
       apart: r.every((b, i) => r.every((c, j) => i === j || b.right <= c.left || c.right <= b.left || b.bottom <= c.top || c.bottom <= b.top)) }; });
-  expect(fit).toEqual({ n: 13, inside: true, apart: true });
+  expect(fit).toEqual({ n: 17, inside: true, apart: true });
+});
+
+// The agent's own sounds, each as an [office seconds since the start, cue] list: what it played while the office ran
+// `seconds` (on the agent's clock, so the times show the gaps between them).
+const attention = (page, seconds) => page.evaluate(async seconds => { const a = agents.find(x => x.kind === 'main'), t0 = a.animT, out = [];
+  heard.length = 0;
+  for (let t = 0; t < seconds; t += .25) { await agentOffice.advance(.25); for (const h of heard.splice(0)) out.push([+(a.animT - t0).toFixed(2), h.cue, h]); }
+  return out.filter(([, cue]) => ['throatClear', 'knuckleTap', 'sigh', 'cheer', 'sip'].includes(cue)).map(([t, cue, h]) => ({ t, cue, big: h.big, in: h.in, onBus: h.dest === listening[0]?.gain })); }, seconds);
+const gaps = list => list.slice(1).map((x, i) => x.t - list[i].t);
+
+test('an agent asking for permission clears its throat, then knocks now and then; a stuck one sighs; a winner cheers', async ({ page, office }) => {
+  await onABreak(page, office);
+  await selectWithAClick(page);
+  await edit(office, 'cart.js');
+  await expect.poll(() => page.evaluate(() => { const a = agents.find(x => x.kind === 'main'); return animationPose(a, a.path.length > 0); })).toBe('type');
+
+  await office.hook({ hook_event_name: 'Notification', session_id: 'h1', cwd, notification_type: 'permission_prompt', message: 'Run tests' });
+  await expect.poll(() => page.evaluate(() => animationPose(agents.find(x => x.kind === 'main'), false))).toBe('raise');
+  const asking = await attention(page, 20);
+  expect(asking[0]).toMatchObject({ t: expect.closeTo(.25, 1), cue: 'throatClear', onBus: true });   // as the hand goes up
+  expect(asking.slice(1).every(x => x.cue === 'knuckleTap')).toBe(true);
+  expect(asking.length).toBeGreaterThanOrEqual(3);                  // then a knock every 6 to 9 seconds
+  expect(asking.length).toBeLessThanOrEqual(4);
+  for (const g of gaps(asking)) { expect(g).toBeGreaterThanOrEqual(5.9); expect(g).toBeLessThanOrEqual(9.1); }
+
+  await edit(office, 'cart.js');                                   // answered: back to work, and quiet
+  await expect.poll(() => page.evaluate(() => animationPose(agents.find(x => x.kind === 'main'), false))).toBe('type');
+  expect(await attention(page, 6)).toEqual([]);
+
+  await page.evaluate(() => setStuck(agents.find(x => x.kind === 'main'), { key: 'npm test', n: STUCK_AFTER, label: 'npm test' }));
+  expect(await page.evaluate(() => animationPose(agents.find(x => x.kind === 'main'), false))).toBe('frazzled');
+  const stuck = await attention(page, 20);
+  expect(stuck.every(x => x.cue === 'sigh')).toBe(true);
+  expect(stuck.length).toBeGreaterThanOrEqual(3);                  // at once, then every 5 to 8 seconds
+  expect(stuck.length).toBeLessThanOrEqual(4);
+  for (const g of gaps(stuck)) { expect(g).toBeGreaterThanOrEqual(4.9); expect(g).toBeLessThanOrEqual(8.1); }
+
+  // Unstuck: the cheer follows the sighs at once. A merge is a big cheer; a test that passes after a few tries is a small one. Each cheers once, however long it jumps.
+  await page.evaluate(() => { const a = agents.find(x => x.kind === 'main'); setStuck(a, null); celebrate(a); });
+  const merged = await attention(page, 3);
+  expect(merged).toEqual([expect.objectContaining({ cue: 'cheer', big: true })]);
+  await page.evaluate(() => { agents.find(x => x.kind === 'main').cheerUntil = 0; });
+  await attention(page, 6);
+  await page.evaluate(() => { agents.find(x => x.kind === 'main').cheerUntil = performance.now() + 2200; });
+  expect(await attention(page, 1)).toEqual([expect.objectContaining({ cue: 'cheer', big: false })]);
+});
+
+test('a sip from a cup is heard as it reaches the lips, an empty hand is not, and none of these sounds nags', async ({ page, office }) => {
+  await onABreak(page, office);
+  await selectWithAClick(page);
+  // Holding a takeaway coffee (or its own mug), it sips: heard when the cup reaches its face.
+  await page.evaluate(() => { const a = agents.find(x => x.kind === 'main'); a.coffeeUntil = performance.now() + 6e5; a.pose = 'idle'; a.fidgetIn = 99; });
+  await page.evaluate(() => agentOffice.advance(.3));
+  await page.evaluate(() => { const a = agents.find(x => x.kind === 'main'); a.fidget = 'sip'; a.fidgetT = 0; });
+  const sip = await attention(page, 1.5);
+  expect(sip).toEqual([expect.objectContaining({ cue: 'sip', onBus: true })]);
+  expect(sip[0].in).toBeCloseTo(.05 + .75, 1);                      // HEAR_LEAD, and the cup on its way up
+
+  // Sipping every 3 s, it is heard at most once in 5 s. On its own it picks a sip or a look at random, every 2.5 to 6 s,
+  // so 30 s of that now and then held only one sip far enough from the others to be heard.
+  const often = await page.evaluate(async () => { const a = agents.find(x => x.kind === 'main'), t0 = a.animT, out = [];
+    heard.length = 0;
+    for (let i = 0; i < 120; i++) {
+      if (i % 12 === 0) { a.fidget = 'sip'; a.fidgetT = 0; a.fidgetIn = 99; }
+      await agentOffice.advance(.25);
+      for (const h of heard.splice(0)) if (h.cue === 'sip') out.push({ t: +(a.animT - t0).toFixed(2), cue: h.cue });
+    }
+    return out; });
+  expect(often.length).toBeGreaterThanOrEqual(2);
+  expect(often.length).toBeLessThanOrEqual(6);
+  for (const g of gaps(often)) expect(g).toBeGreaterThanOrEqual(5);
+
+  // With nothing in its hand, the hand comes up empty, and there's nothing to hear.
+  await page.evaluate(() => { const a = agents.find(x => x.kind === 'main'); a.coffeeUntil = 0; a.hasMug = false; a.fidgetIn = 99; });
+  await attention(page, 6);
+  await page.evaluate(() => { const a = agents.find(x => x.kind === 'main'); a.fidget = 'sip'; a.fidgetT = 0; });
+  expect(await attention(page, 1.5)).toEqual([]);
+
+  // Asked, answered and asked again within a few seconds: the throat is cleared once. A sigh may still follow it.
+  const flip = async (p, s) => { await page.evaluate(p => { agents.find(x => x.kind === 'main').pose = p; }, p); return attention(page, s); };
+  const flips = [...await flip('raise', 1), ...await flip('idle', 1), ...await flip('raise', 1), ...await flip('frazzled', 1)];
+  expect(flips.map(x => x.cue)).toEqual(['throatClear', 'sigh']);
+});
+
+test('the waiting, stuck and cheering sounds are faint in the background, off with its sounds off, and muted with the speaker button', async ({ page, office }) => {
+  await onABreak(page, office);
+  const id = await selectWithAClick(page);
+  await page.getByRole('button', { name: 'Close agent details' }).click();
+  await page.evaluate(() => agentOffice.advance(.1));
+  await expect.poll(() => levels(page, id)).toMatchObject({ state: 'background', gain: expect.closeTo(.15, 2), hz: expect.closeTo(700, -1) });
+  const pose = p => page.evaluate(p => { const a = agents.find(x => x.kind === 'main'); a.pose = p; if (p === 'cheer') a.cheerUntil = performance.now() + 5000; else a.cheerUntil = 0; }, p);
+  const all = [];
+  for (const p of ['raise', 'frazzled', 'cheer']) { await pose(p); all.push(...await attention(page, 6)); }
+  // A sigh comes every 5–8 s, so the 6 s window may hold two: compare each kind once.
+  expect(all.every(x => x.onBus)).toBe(true);   // on its own bus, which is in the background
+  expect(all.map(x => x.cue).filter((c, i, cs) => c !== cs[i - 1])).toEqual(['throatClear', 'sigh', 'cheer']);
+
+  await page.getByRole('tab', { name: 'Customize' }).click();
+  await page.getByLabel('Hear the selected agent at work').uncheck();
+  for (const p of ['idle', 'raise', 'idle', 'frazzled', 'idle', 'cheer']) { await pose(p); expect(await attention(page, 6), `${p}, with its sounds off`).toEqual([]); }
+  await page.getByLabel('Hear the selected agent at work').check();
+
+  // The speaker button: the sounds still go through soundOut, which is silent. Its level is read at the end, after the
+  // audio rests (7 s muted) and its clock stops, so keep it live from now: its fade to silence is read as it happens.
+  await page.evaluate(() => keepLive(soundOut));
+  await page.getByRole('button', { name: 'Mute sounds' }).click();
+  await pose('idle'); await attention(page, 6);
+  await pose('raise');
+  await page.getByRole('tab', { name: 'Agents' }).click();
+  // Muted, the audio rests after 7 s and a click doesn't start it again, so wait for the agent to be picked, not for
+  // the audio: a slow machine gets this far after more than 7 s.
+  await page.evaluate(() => agentOffice.advance(.3));
+  await page.locator('#roster .agent-row').first().click();
+  await expect.poll(() => page.evaluate(() => selected?.kind)).toBe('main');
+  await page.evaluate(() => agentOffice.advance(.3));
+  await expect.poll(() => speakers(page)).toEqual({ onlyThroughMute: true, level: 0 });
+});
+
+// Safari lets audio start only from a tap or click that ends, and can leave it paused ('interrupted') after a call or
+// the lock screen. Any later tap or click must start it again, with a silent one-sample sound that opens WebKit's output.
+test('a click wakes paused audio, as Safari needs', async ({ page, office }) => {
+  await open(page, office);
+  await page.mouse.click(5, 5);
+  await expect.poll(() => page.evaluate(() => actx?.state)).toBe('running');
+  await page.evaluate(() => actx.suspend());
+  await expect.poll(() => page.evaluate(() => actx.state)).toBe('suspended');
+  const before = await page.evaluate(() => started);
+  await page.evaluate(() => document.body.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+  await expect.poll(() => page.evaluate(() => actx.state)).toBe('running');
+  expect(await page.evaluate(() => started)).toBeGreaterThan(before);   // the silent unlock sound
+  // Muted, a click leaves the audio at rest.
+  await page.keyboard.press('m');
+  await page.evaluate(() => actx.suspend());
+  await page.evaluate(() => document.body.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+  await page.waitForTimeout(300);
+  expect(await page.evaluate(() => actx.state)).toBe('suspended');
 });

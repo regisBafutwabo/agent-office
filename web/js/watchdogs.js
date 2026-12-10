@@ -165,25 +165,46 @@ function audio() {
   if (!actx) {
     const Ctx = window.AudioContext || window.webkitAudioContext; if (!Ctx) return null;
     actx = new Ctx(); soundOut = actx.createGain(); soundOut.gain.value = soundMuted() ? 0 : 1; soundOut.connect(actx.destination);
+    if (soundMuted()) restAudio();
   }
-  if (actx.state === 'suspended') actx.resume().catch(() => {});
+  wakeAudio();
   return actx;
+}
+// Safari pauses the audio as 'suspended', or as 'interrupted' after a call, a lock screen or another app's sound, and
+// lets it start again only from a tap or click that ends (not a press that starts). A one-sample silent sound played
+// inside that tap is what makes WebKit really open the output, so play one with each resume.
+function wakeAudio() {
+  if (!actx || soundMuted() || actx.state === 'running' || actx.state === 'closed') return;
+  actx.resume().catch(() => {});
+  const s = actx.createBufferSource(); s.buffer = actx.createBuffer(1, 1, actx.sampleRate); s.connect(soundOut); s.start();
 }
 // The speaker button silences everything the office plays, chimes and agents alike: every sound goes out through
 // soundOut. It fades rather than cuts, so a sound already playing never clicks off. The checkboxes in Customize choose
-// which sounds play; this only says whether you hear them right now.
+// which sounds play; this only says whether you hear them right now. Muted, nothing new is played at all, and soon the
+// audio stops running, so a muted office costs nothing. It first runs on, silent, until what was already set to play
+// has gone by: a stopped audio clock starts again where it stopped, and would play those then. The click or key that
+// turns sounds back on is what lets the browser start it again.
 const soundMuted = () => uiPrefs.mute === true;
+const MUTE_FADE = .15;
+const MUTE_REST = 7;                                               // longer than anything set to play ahead: the coffee sound to try, about 6 s
+let muteRest = 0;
+function restAudio() {
+  clearTimeout(muteRest);
+  muteRest = setTimeout(() => { if (soundMuted() && actx.state === 'running') actx.suspend().catch(() => {}); }, MUTE_REST * 1000);
+}
 function setMuted(on) {
   if (on !== soundMuted()) { uiPrefs.mute = on; saveUi(); }
   const b = $('#mute-btn'); b.setAttribute('aria-pressed', on); b.title = on ? 'Turn sounds back on  M' : 'Mute sounds  M';
   $('#try-muted').hidden = !on;
   if (!soundOut) return;
   const g = soundOut.gain, now = actx.currentTime;
-  holdParam(g, now); g.linearRampToValueAtTime(on ? 0 : 1, now + .15);
+  holdParam(g, now); g.linearRampToValueAtTime(on ? 0 : 1, now + MUTE_FADE);
+  if (on) restAudio();
+  else { clearTimeout(muteRest); wakeAudio(); }
 }
 setMuted(soundMuted());
 $('#mute-btn').onclick = () => setMuted(!soundMuted());
-['pointerdown', 'keydown'].forEach(ev => addEventListener(ev, () => { if (soundOn() || hearOn()) audio(); }, { passive: true }));
+['pointerdown', 'pointerup', 'touchend', 'click', 'keydown'].forEach(ev => addEventListener(ev, () => { if (soundOn() || hearOn()) audio(); }, { passive: true }));
 function tone(t, freq, vol, len, dest = soundOut) {
   const o = actx.createOscillator(), v = actx.createGain();
   o.type = 'sine'; o.frequency.value = freq;
@@ -193,7 +214,7 @@ function tone(t, freq, vol, len, dest = soundOut) {
 }
 const lastChime = new Map();
 function chime(kind, a, preview) {
-  if (!preview && !soundOn()) return;
+  if (!preview && !soundOn() || soundMuted()) return;               // muted: not played at all, and not saved up for later
   const k = `${a.id}:${kind}`, now = performance.now();
   if (!preview && now - (lastChime.get(k) || -1e9) < 4000) return;   // PermissionRequest and Notification both report one prompt
   lastChime.set(k, now);

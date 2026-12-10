@@ -40,6 +40,10 @@ const files = await page.evaluate(async gain => {
     hoops: [6.2, () => [...shot(0, 'swish'), ...shot(SHOT, 'rim'), ...shot(2 * SHOT, 'board')]],
     arcade: [7, () => [...Array.from({ length: 26 }, (_, i) => [.3 + i * TAP, 'arcadeButton', {}]),
       ...Array.from({ length: 28 }, (_, i) => [.3 + i * FOLEY.TUNE_STEP, 'chiptune', { step: i }]), [3.2, 'coinBlip', {}]]],
+    waiting: [8, () => [[.3, 'throatClear', {}], [3, 'knuckleTap', {}], [6, 'knuckleTap', {}]]],
+    stuck: [5, () => [[.3, 'sigh', {}], [2.8, 'sigh', {}]]],
+    cheer: [4, () => [[.3, 'cheer', {}], [2, 'cheer', { big: true }]]],
+    sip: [3, () => [[.3, 'sip', {}], [1.6, 'sip', {}]]],
     'arcade-tune': [7.6, () => [...Array.from({ length: 32 }, (_, i) => [.3 + i * FOLEY.TUNE_STEP, 'chiptune', { step: i }]), [3.2, 'coinBlip', {}]]],
   };
   const wav = data => {
