@@ -136,6 +136,11 @@
       <div class="toggles">
         <label title="Off: the office keeps and shows file names only, never the lines an agent changed."><input type="checkbox" id="opt-code" checked> Show code in agent cards and reviews</label>
       </div>
+      <h3 class="live-only" id="devices-title" hidden>Other devices</h3>
+      <div class="devices live-only" id="devices" hidden>
+        <p>See this office on your phone, tablet or TV, from anywhere.</p>
+        <button class="btn sm" id="pair-open">Connect a device</button>
+      </div>
       <h3 id="connect-title" hidden>Connect agents</h3>
       <div class="connect-list" id="connect-list" hidden></div>
       <h3>Getting started</h3>
@@ -252,6 +257,34 @@
     <div class="wn-body" id="wn-body"></div>
     <div class="guide-actions"><button class="btn ghost" id="wn-later">Later</button><button class="btn primary" id="wn-go">Restart to update</button></div>
   </dialog>
+  <dialog class="city-picker pair" id="pair" aria-labelledby="pair-title">
+    <h2 id="pair-title">Connect a device</h2>
+    <form id="pair-ask" hidden>
+      <p>A phone, tablet or TV reaches this office through its own address on the internet, such as a Cloudflare Tunnel to this computer. Type that address.</p>
+      <label class="field">Address <input id="pair-address" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://office.example.com" required></label>
+      <p class="pair-error" id="pair-address-error" role="alert" hidden></p>
+      <p><a href="https://github.com/regisBafutwabo/agent-office/blob/main/docs/remote-access.md" target="_blank" rel="noopener">How to set up an address ↗</a></p>
+      <div class="guide-actions"><button type="button" class="btn ghost" id="pair-cancel">Cancel</button><button class="btn primary" id="pair-save">Save</button></div>
+    </form>
+    <div id="pair-show" hidden>
+      <p>On the other device, go to <b id="pair-host"></b> and type this code.</p>
+      <output class="pair-code" id="pair-code" aria-live="polite"></output>
+      <p class="pair-timer" id="pair-timer"></p>
+      <div class="pair-scan" id="pair-scan"><svg class="pair-qr" id="pair-qr" role="img" aria-label="QR code that opens the office on the other device"></svg><p>Or scan this with the camera of a phone or tablet.</p></div>
+      <div class="pair-link"><code id="pair-link"></code><button type="button" class="btn sm" id="pair-copy">Copy link</button></div>
+      <p class="pair-note">Or send the link to the device. It opens the office there, once.</p>
+      <div class="guide-actions"><button type="button" class="btn ghost" id="pair-change">Change address</button><button type="button" class="btn" id="pair-new">New code</button><button type="button" class="btn primary" id="pair-done">Done</button></div>
+    </div>
+  </dialog>
+  <dialog class="city-picker signin" id="signin" aria-labelledby="signin-title" aria-describedby="signin-description">
+    <form id="signin-form">
+      <h2 id="signin-title">Connect this device</h2>
+      <p id="signin-description">On your computer, open Agent Office, go to Customize and click <b>Connect a device</b>. Type the code it shows.</p>
+      <input class="signin-code" id="signin-code" aria-label="Code from your computer" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" maxlength="12" placeholder="ABCD-EFGH" enterkeyhint="go" required>
+      <p class="pair-error" id="signin-error" role="alert" hidden>That code didn’t work. It can be mistyped, used already or more than 5 minutes old. Make a new one on your computer.</p>
+      <div class="guide-actions"><button type="button" class="btn ghost" id="signin-later">Not now</button><button class="btn primary" id="signin-go">Connect</button></div>
+    </form>
+  </dialog>
   <dialog class="city-picker" id="city-picker" aria-labelledby="city-title" aria-describedby="city-description">
     <h2 id="city-title">Pick your city</h2>
     <p id="city-description">Choose the view outside. You can change it in Customize.</p>
@@ -282,6 +315,8 @@
 <script src="js/events.js"></script>
 <script src="js/recap.js"></script>
 <script src="js/update.js"></script>
+<script src="vendor/qrcode.js"></script>
+<script src="js/devices.js"></script>
 <script src="js/tour.js"></script>
 <script src="js/connection.js"></script>
 <script src="js/boot.js"></script>

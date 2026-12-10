@@ -22,6 +22,8 @@
   --fs-body-lg:13px;  /* inputs, toasts, longer reading */
   --fs-title:16px;    /* card and dialog titles */
   --fs-display:20px;  /* the biggest headings and numbers */
+  --fs-hero:32px;     /* a code a person reads across a room or types with a TV remote */
+  --qr-ink:#000000; --qr-paper:#FFFFFF;  /* the same in dark mode: phone cameras read a QR code only dark on light */
   --panel-w:344px;
 }
 @media (prefers-color-scheme: dark){
@@ -245,6 +247,28 @@ details.cust-agent[open] summary::after{transform:rotate(180deg)}
 .city-picker .city-card{height:40px}
 .welcome{width:min(480px,calc(100% - 32px))}
 .whats-new{width:min(440px,calc(100% - 32px))}
+
+/* other devices: the row in Customize, the code on this computer, and the code prompt on a phone, tablet or TV */
+.devices{display:flex;align-items:center;gap:var(--sp-3);margin:0 var(--sp-2)}
+.devices p{flex:1;margin:0;font:400 var(--fs-body)/16px var(--font-b);color:var(--muted)}
+.pair,.signin{width:min(440px,calc(100% - 32px))}
+.pair .field{display:grid;gap:var(--sp-1);margin:0 0 var(--sp-3);font:500 var(--fs-body)/16px var(--font-b);color:var(--ink-2)}
+.pair .field input{width:100%}
+.pair a{color:var(--accent)}
+.pair-code{display:block;padding:var(--sp-3);border:1px solid var(--line);border-radius:var(--r-md);background:var(--panel-2);font:500 var(--fs-hero)/40px var(--font-m);letter-spacing:.08em;text-align:center;color:var(--ink)}
+.pair-code.gone{color:var(--muted);text-decoration:line-through}
+.city-picker .pair-timer{margin:var(--sp-2) 0 var(--sp-4);font-size:var(--fs-body);text-align:center}
+.pair-scan{display:flex;align-items:center;gap:var(--sp-4);margin:0 0 var(--sp-4)}
+.city-picker .pair-scan p{margin:0;font-size:var(--fs-body)}
+.pair-qr{flex:none;border-radius:var(--r-sm);background:var(--qr-paper)}
+.pair-qr path{fill:var(--qr-ink)}
+.pair-link{display:flex;align-items:center;gap:var(--sp-2);margin:0 0 var(--sp-2)}
+.pair-link code{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:400 var(--fs-caption)/16px var(--font-m);color:var(--ink-2)}
+.city-picker .pair-note{font-size:var(--fs-body)}
+.city-picker .pair-error{color:var(--s-err)}
+.signin-code{display:block;width:100%;height:64px;margin:0 0 var(--sp-4);padding:0 var(--sp-3);border:1px solid var(--line);border-radius:var(--r-md);background:var(--panel);color:var(--ink);font:500 var(--fs-hero)/40px var(--font-m);letter-spacing:.08em;text-align:center;text-transform:uppercase}
+.signin-code::placeholder{color:color-mix(in srgb,var(--muted) 45%,transparent)}
+.signin-code:focus{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 25%,transparent);outline:none}
 .wn-body{max-height:50vh;overflow:auto;margin:8px 0 16px;font:400 14px/21px var(--font-b);color:var(--ink-2)}
 .wn-body ul{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:10px}
 .wn-body p{margin:0 0 10px;color:var(--ink-2);font:inherit}
@@ -379,6 +403,7 @@ details.cust-agent[open] summary::after{transform:rotate(180deg)}
 .fl-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .fl-count{font:400 var(--fs-body)/1 var(--font-b);color:var(--muted);font-variant-numeric:tabular-nums}
 body.live .speed-top, body.live .demo-only{display:none}
+body:not(.live) .live-only{display:none}
 
 /* empty state */
 .empty{position:absolute;top:50%;left:calc((100% - var(--panel-w) - 16px) / 2);transform:translate(-50%,-50%);width:min(440px,calc(100% - var(--panel-w) - 64px));border-radius:var(--r-lg);padding:20px;z-index:3}
