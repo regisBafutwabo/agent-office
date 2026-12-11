@@ -2,10 +2,13 @@ import { test, expect, open, row } from './office.mjs';
 
 const cwd = '/tmp/e2e-stuck';
 const fail = office => office.hook({ hook_event_name: 'PostToolUseFailure', session_id: 's1', cwd, tool_name: 'Bash', tool_input: { command: 'npm test' }, error: 'exit 1' });
+// Watches the agent for 1.5 s. Sweat drops come one at a time, with a moment between two now and then, so look for one
+// over the whole time rather than at its end.
 const look = page => page.evaluate(async () => {
   const a = agents.find(x => x.kind === 'main');
-  await agentOffice.advance(1.5);
-  return { pose: a.pose, back: a.rig.position.z, standing: Math.abs(a.pelvisY - LEG) < .02, drops: fx.some(p => p.m.geometry === FX_GEO.drop), bubble: a.bubKind };
+  let drops = false;
+  for (let t = 0; t < 1.5; t += .05) { await agentOffice.advance(.05); drops ||= fx.some(p => p.m.geometry === FX_GEO.drop); }
+  return { pose: a.pose, back: a.rig.position.z, standing: Math.abs(a.pelvisY - LEG) < .02, drops, bubble: a.bubKind };
 });
 
 test('an agent going in circles grabs its head, then paces and sweats, and calms down once the call works', async ({ page, office }) => {
