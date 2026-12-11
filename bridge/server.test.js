@@ -290,6 +290,8 @@ test('a watched office holds a Codex request for an answer, and lets another age
   const state = (await request('GET', '/api/state', { headers: page() })).json();
   assert.equal(state.sessions.find(s => s.id === 'qwen:qwen-perm')?.status, 'waiting');
   assert.equal(state.approvals.length, 0);
+  // A hook that names itself like a built-in object property is just another agent the office doesn't answer.
+  for (const agent of ['__proto__', 'constructor', 'hasOwnProperty']) assert.equal((await ask(agent, 'odd')).status, 204, agent);
   watcher.ws.close();
 });
 

@@ -166,7 +166,8 @@ const claudeDecision = decision => ({ hookSpecificOutput: { hookEventName: 'Perm
 export const APPROVALS = new Map([['claude-code', claudeDecision], ['codex', claudeDecision]]);
 
 export function normalize(agent, payload, event) {
-  const out = (ADAPTERS[agent] || claudeLike)(payload || {}, event);
+  // Only the table's own entries: a hook may name itself "__proto__" or "constructor", which every object has.
+  const out = (Object.hasOwn(ADAPTERS, agent) ? ADAPTERS[agent] : claudeLike)(payload || {}, event);
   if (!out || !out.session_id) return null;
   if (agent !== 'claude-code') out.session_id = `${agent}:${out.session_id}`;   // no collisions between tools
   return out;

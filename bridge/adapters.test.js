@@ -63,6 +63,13 @@ test('Copilot CLI: event name comes from hook.sh, camelCase fields and JSON-stri
   assert.equal(normalize('copilot', { sessionId: 'p1' }, 'agentStop').hook_event_name, 'Stop');
 });
 
+test('a tool named like a built-in object property is read as an unknown, Claude-shaped tool', () => {
+  for (const agent of ['__proto__', 'constructor', 'toString', 'hasOwnProperty']) {
+    const e = normalize(agent, { hook_event_name: 'PreToolUse', session_id: 's1', tool_name: 'run_shell_command', tool_input: { command: 'ls' } });
+    assert.deepEqual([e.session_id, e.tool_name, e.tool_input.command], [`${agent}:s1`, 'Bash', 'ls'], agent);
+  }
+});
+
 test('a translated session lands in the store with its project and agent', () => {
   const st = new Store();
   const e = normalize('gemini', { hook_event_name: 'BeforeAgent', session_id: 'g9', cwd: '/Users/me/shop', prompt: 'fix it' });
