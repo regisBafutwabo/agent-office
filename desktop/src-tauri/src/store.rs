@@ -464,19 +464,20 @@ impl Store {
     /// A permission request answered from the office: the session (or subagent) stops waiting.
     pub fn resolve_waiting(&mut self, session_id: &str, agent_id: Option<&str>, activity: &str) -> Option<Value> {
         let s = self.sessions.iter_mut().find(|s| s.id == session_id)?;
-        s.last_event_at = now_ms(); // its silence starts now, not when it asked
+        let now = now_ms();
         match agent_id {
             Some(aid) => {
                 let a = s.subagents.iter_mut().find(|a| a.id == aid)?;
                 a.status = "thinking".into();
                 a.activity = activity.into();
-                a.last_event_at = s.last_event_at;
+                a.last_event_at = now;
             }
             None => {
                 s.status = "thinking".into();
                 s.activity = activity.into();
             }
         }
+        s.last_event_at = now; // its silence starts now, not when it asked
         let event = json!({
             "type": "PermissionResolved", "sessionId": session_id, "at": now_ms(), "agentId": agent_id, "agentType": null, "message": activity,
             "session": { "id": s.id, "agent": s.agent, "cwd": s.cwd, "home": s.home, "project": s.project, "title": s.title, "entrypoint": s.entrypoint,
