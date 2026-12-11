@@ -14,6 +14,7 @@ import { scan, archivedChats } from './discover.js';
 import { pollOllama } from './ollama.js';
 import { listPacks, packFile, packsFolder, openPacksFolder, PACK_HEADERS } from './packs.js';
 import { changes, fileDiff, rootOf } from './changes.js';
+import { PullRequests } from './prs.js';
 import { credentials, dataDir, same, hostOk, originOk, parsePublicUrl, publicUrl, savePublicUrl, publicOk, visitorHttps, bearer, hookToken, wsToken, CODES, codeKind, issueCode, redeemCode, wrongCodes, pairingClient, WS_PROTOCOL } from './auth.js';
 import { outdatedPlugin } from './upgrade.js';
 import { threadsGone } from './t3.js';
@@ -182,6 +183,7 @@ async function handle(req, res) {
       const payload = normalize(agent, raw, req.headers['x-agent-office-event']);
       const event = payload && store.ingest(payload, req.headers['x-agent-office-entrypoint'], req.headers['x-agent-office-project'], agent, originOf(req));
       if (event) broadcast({ type: 'event', event });
+      if (event?.type === 'PostToolUse') prs.noteCommand(event.session.cwd, payload.tool_name, payload.tool_input);
       res.writeHead(204); res.end();
     } catch { res.writeHead(400); res.end(); }
     return;
@@ -276,7 +278,8 @@ const wss = new WebSocketServer({ server, path: '/ws', maxPayload: MAX_WS_MESSAG
   verifyClient: ({ req }) => reached(req) && same(wsToken(req), CREDS.ui),
   handleProtocols: protocols => protocols.has(WS_PROTOCOL) ? WS_PROTOCOL : false });
 let music = null;                                               // what the rooftop DJ plays: your Spotify or Apple Music song
-const snapshot = () => ({ ...store.snapshot(), showCode: store.showCode, approvals: [...pending.values()].map(p => p.approval), music, musicSupported: process.platform === 'darwin', outdatedHooks: [...outdatedHooks.values()] });
+const snapshot = () => ({ ...store.snapshot(), showCode: store.showCode, approvals: [...pending.values()].map(p => p.approval), music, musicSupported: process.platform === 'darwin', outdatedHooks: [...outdatedHooks.values()],
+  prs: prs.payload() });
 // Office pages report whether they're visible; requests are only held while at least one is.
 const watchers = () => [...wss.clients].filter(c => c.readyState === 1 && c.visible).length;
 // A page that can't keep up (a slow phone through the tunnel) would make the office hold every message for it, without
@@ -298,7 +301,10 @@ wss.on('connection', (ws, req) => {
   ws.on('message', (raw, binary) => {
     let msg; try { msg = binary ? null : JSON.parse(raw); } catch { return; }
     if (!isObject(msg) || typeof msg.type !== 'string') return;
-    if (msg.type === 'presence') ws.visible = !!msg.visible;
+    if (msg.type === 'presence') { ws.visible = !!msg.visible; if (ws.visible) syncPrs(); }
+    // Customize's pull request switch. Only from this computer: a device that came through the tunnel can't make the
+    // office ask GitHub as you.
+    if (msg.type === 'prs' && ws.via === 'local') { prs.setOn(msg.on === true); sendPrs(); syncPrs(); }
     if (msg.type === 'code') {                                     // "Show code" in Customize: off drops what was kept, too
       store.showCode = !!msg.show; if (!store.showCode) for (const e of store.recent) delete e.edit;
       broadcast({ type: 'code', show: store.showCode });
@@ -341,6 +347,19 @@ function rescan() {
 }
 // AGENT_OFFICE_SCAN_MS only exists so browser tests can keep this timer out of their way.
 setInterval(rescan, Number(process.env.AGENT_OFFICE_SCAN_MS) || 10_000).unref();
+// Each agent's pull request (prs.js): looked at while an office page is on screen, and at once when one comes back.
+// The pages hear only when what they show changes. AGENT_OFFICE_PR_MS only exists so tests needn't wait 5 s.
+const prs = new PullRequests();
+let prsSent = '';
+function sendPrs() {
+  const p = prs.payload(), text = JSON.stringify(p);
+  if (text !== prsSent) { prsSent = text; broadcast({ type: 'prs', ...p }); }
+}
+function syncPrs() {
+  if (watchers() === 0) return;
+  prs.tick([...store.sessions.values()].map(s => ({ id: s.id, cwd: s.cwd, at: s.lastEventAt }))).then(sendPrs, err => console.error('[office] pull requests:', err.message));
+}
+setInterval(syncPrs, Number(process.env.AGENT_OFFICE_PR_MS) || 5000).unref();
 watchMusic(m => { music = m; broadcast({ type: 'music', music }); }, () => [...wss.clients].some(c => c.readyState === 1 && c.music));
 
 server.on('error', err => {

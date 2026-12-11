@@ -59,6 +59,15 @@ function git(cwd, args, maxBuffer = 16 * 1024 * 1024) {
 }
 const quiet = (cwd, args) => git(cwd, args).then(s => s.trim(), () => '');
 
+// The branch on origin that the checkout's branch tracks, for its pull request (prs.js): { head, pushed, branch,
+// origin }, the shas of HEAD and of what was pushed last, that branch's name and origin's URL. null when HEAD is
+// detached or tracks nothing on origin. changes.rs upstream_of does the same.
+export async function upstreamOf(cwd) {
+  const [shas, origin] = await Promise.all([quiet(cwd, ['rev-parse', 'HEAD', '@{u}', '--symbolic-full-name', '@{u}']), quiet(cwd, ['remote', 'get-url', 'origin'])]);
+  const [head, pushed, ref = ''] = shas.split('\n'), ON_ORIGIN = 'refs/remotes/origin/';
+  return head && pushed && ref.startsWith(ON_ORIGIN) && ref.length > ON_ORIGIN.length && origin ? { head, pushed, branch: ref.slice(ON_ORIGIN.length), origin } : null;
+}
+
 async function baseOf(root) {
   const head = await quiet(root, ['rev-parse', '--verify', '-q', 'HEAD']);
   if (!head) return { sha: EMPTY_TREE, ref: null };

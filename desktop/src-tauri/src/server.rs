@@ -9,6 +9,7 @@ use crate::focus;
 use crate::music;
 use crate::ollama;
 use crate::packs;
+use crate::prs;
 use crate::setup;
 use crate::store::{self, Origin, Store};
 use crate::t3;
@@ -40,6 +41,10 @@ static SKELETON_UTILS: &[u8] = include_bytes!("../../../node_modules/three/examp
 
 /// How often to look for chats in the agents' logs (see discover.rs).
 const LOG_SCAN: Duration = Duration::from_secs(10);
+
+/// How often to look at the agents' pull requests while a page is on screen (see prs.rs). Each branch has its own,
+/// slower pace; this only finds the ones that are due.
+const PR_TICK: Duration = Duration::from_secs(5);
 
 /// How long a watched office holds a permission request before the agent shows its own dialog.
 const APPROVAL_HOLD: Duration = Duration::from_secs(45);
@@ -87,6 +92,9 @@ struct Shared {
     outdated: Mutex<Vec<Value>>,
     /// Wrong pairing codes typed at /api/login, which make the client that typed them wait a minute (auth::WrongCodes).
     wrong_codes: Mutex<auth::WrongCodes>,
+    /// Each agent's pull request (prs.rs), and the last of it the pages heard, so they hear only of changes.
+    prs: prs::Prs,
+    prs_sent: Mutex<String>,
 }
 type AppState = Arc<Shared>;
 
@@ -127,11 +135,14 @@ pub fn router(port: u16, creds: Credentials, on_change: OnChange) -> Router {
         music_listeners: AtomicUsize::new(0),
         outdated: Mutex::new(Vec::new()),
         wrong_codes: Mutex::new(auth::WrongCodes::default()),
+        prs: prs::Prs::default(),
+        prs_sent: Mutex::new(String::new()),
     });
     // Chats that were already running move in from watch_logs' first scan, right after the office starts listening.
     // Reading project folders can wait on a macOS permission prompt (Documents, Desktop…); the office must open anyway.
     tokio::spawn(watch_music(state.clone()));
     tokio::spawn(watch_logs(state.clone()));
+    tokio::spawn(watch_prs(state.clone()));
     Router::new()
         .route("/hook", post(hook))
         .route("/permission", post(permission))
@@ -289,6 +300,35 @@ async fn rescan(st: &AppState) {
         for id in store.prune() {
             broadcast(st, json!({ "type": "event", "event": { "type": "SessionEnd", "sessionId": id, "at": store::now_ms(), "reason": "No news for a while" } }));
         }
+    }
+}
+
+/// Each agent's pull request (prs.rs): looked at while an office page is on screen, and at once when one comes back.
+async fn watch_prs(st: AppState) {
+    let mut tick = tokio::time::interval(PR_TICK);
+    loop {
+        tick.tick().await;
+        sync_prs(&st).await;
+    }
+}
+
+async fn sync_prs(st: &AppState) {
+    if st.watchers.load(Ordering::SeqCst) == 0 { return; }
+    let seats: Vec<prs::Seat> = st.store.lock().unwrap().sessions.iter().map(|s| prs::Seat { id: s.id.clone(), cwd: s.cwd.clone(), at: s.last_event_at }).collect();
+    let tick = st.clone();
+    let _ = tokio::task::spawn_blocking(move || tick.prs.tick(&seats, store::now_ms(), prs::find_gh)).await;
+    send_prs(st);
+}
+
+/// Tells the pages about pull requests when what they show has changed.
+fn send_prs(st: &Shared) {
+    let mut p = st.prs.payload();
+    let text = p.to_string();
+    let mut sent = st.prs_sent.lock().unwrap();
+    if *sent != text {
+        *sent = text;
+        p["type"] = "prs".into();
+        broadcast(st, p);
     }
 }
 
@@ -492,6 +532,9 @@ async fn ingest(st: &Shared, headers: &HeaderMap, query: &HashMap<String, String
     if let Some(e) = &event {
         (st.on_change)(&store, e);
         broadcast(st, json!({ "type": "event", "event": e }));
+        if e["type"] == "PostToolUse" {
+            st.prs.note_command(e["session"]["cwd"].as_str().unwrap_or(""), payload["tool_name"].as_str().unwrap_or(""), &payload["tool_input"], store::now_ms());
+        }
     }
     Ok(event)
 }
@@ -646,6 +689,7 @@ fn snapshot(st: &Shared) -> Value {
     v["music"] = st.music.lock().unwrap().clone();
     v["musicSupported"] = cfg!(target_os = "macos").into();
     v["outdatedHooks"] = Value::Array(st.outdated.lock().unwrap().clone());
+    v["prs"] = st.prs.payload();
     v
 }
 
@@ -690,7 +734,16 @@ async fn client(mut socket: WebSocket, st: AppState, via: Via) {
                             if now_visible != visible {
                                 if now_visible { st.watchers.fetch_add(1, Ordering::SeqCst); } else { st.watchers.fetch_sub(1, Ordering::SeqCst); }
                                 visible = now_visible;
+                                if visible { let st = st.clone(); tokio::spawn(async move { sync_prs(&st).await }); }
                             }
+                        }
+                        // Customize's pull request switch. Only from this computer: a device that came through the
+                        // tunnel can't make the office ask GitHub as you.
+                        Some("prs") if public.is_none() => {
+                            st.prs.set_on(msg["on"] == true);
+                            send_prs(&st);
+                            let st = st.clone();
+                            tokio::spawn(async move { sync_prs(&st).await });
                         }
                         Some("music") => {
                             // "Play my music" at the rooftop, turned on or off
@@ -1248,6 +1301,52 @@ mod tests {
             std::fs::remove_file(&file).unwrap();
             assert!(second.closes_within(Duration::from_secs(5)), "removing the address closes it");
             assert!(!here.closes_within(Duration::from_millis(500)), "a socket on this computer stays");
+            let _ = std::fs::remove_dir_all(&dir);
+        }).await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_a_page_on_this_computer_turns_pull_requests_on_and_they_are_read_only_while_a_page_is_on_screen() {
+        let dir = std::env::temp_dir().join(format!("office-prs-server-{}-{}", std::process::id(), auth::random_hex()));
+        let shop = dir.join("shop");
+        std::fs::create_dir_all(&shop).unwrap();
+        std::fs::write(dir.join("public-url"), "https://office.example.com\n").unwrap();
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(&shop)
+            .envs([("GIT_AUTHOR_NAME", "t"), ("GIT_AUTHOR_EMAIL", "t@t"), ("GIT_COMMITTER_NAME", "t"), ("GIT_COMMITTER_EMAIL", "t@t")]).output().unwrap().status.success());
+        git(&["init", "-q", "-b", "feat/coupon"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "base"]);
+        git(&["remote", "add", "origin", "git@github.com:acme/shop.git"]);
+        git(&["update-ref", "refs/remotes/origin/feat/coupon", "HEAD"]);
+        git(&["branch", "-q", "-u", "origin/feat/coupon"]);
+        let port = serve_with(dir.clone(), Box::new(|_, _| {})).await;
+        tokio::task::spawn_blocking(move || {
+            let cwd = shop.to_string_lossy().into_owned();
+            assert_eq!(hook(port, "/hook", &json!({ "hook_event_name": "SessionStart", "session_id": "pr-test", "cwd": cwd }).to_string()).0, 204);
+            let mut here = page_ws(port);
+            assert_eq!(here.next("snapshot").unwrap()["prs"], json!({ "on": false, "prs": {}, "sessions": {}, "reason": null }));
+            let state = || serde_json::from_str::<Value>(&page(port, "GET", "/api/state", "").1).unwrap()["prs"].clone();
+
+            let mut away = Ws::open(port, &format!("agent-office, agent-office.token.{UI}"), &[&[("Host", "office.example.com"), ("Origin", "https://office.example.com")], &TUNNEL[..]].concat()).unwrap();
+            away.next("snapshot").unwrap();
+            away.text(r#"{"type":"presence","visible":true}"#);
+            away.text(r#"{"type":"prs","on":true}"#);
+            std::thread::sleep(Duration::from_millis(500));
+            assert_eq!(state()["on"], false, "a device through the tunnel cannot turn them on");
+            assert_eq!(state()["sessions"]["pr-test"], "acme/shop#feat/coupon", "off, a card still knows its branch was pushed");
+            drop(away);
+
+            here.text(r#"{"type":"prs","on":true}"#);
+            let on = (0..5).find_map(|_| here.next("prs").filter(|m| m["on"] == true)).unwrap();
+            assert_eq!(on["reason"], Value::Null);
+            std::thread::sleep(Duration::from_millis(500));
+            assert_eq!(state()["reason"], Value::Null, "on, but no page on screen: nothing is asked");
+            here.text(r#"{"type":"presence","visible":true}"#);
+            // Tests never run your own gh, so asking ends in no-gh: proof that it asked.
+            let asked = (0..5).find_map(|_| here.next("prs").filter(|m| m["reason"] == "no-gh")).unwrap();
+            assert_eq!(asked["sessions"]["pr-test"], "acme/shop#feat/coupon");
+            here.text(r#"{"type":"prs","on":false}"#);
+            let off = (0..5).find_map(|_| here.next("prs").filter(|m| m["on"] == false)).unwrap();
+            assert_eq!((off["prs"].clone(), off["reason"].clone()), (json!({}), Value::Null));
             let _ = std::fs::remove_dir_all(&dir);
         }).await.unwrap();
     }

@@ -28,18 +28,17 @@ export function mainCheckout(cwd) {
 }
 // cwd comes from a hook payload, so only a plain absolute folder inside the home or temp folder is read.
 // A repo elsewhere (another disk, /opt) keeps its worktrees on floors of their own. Matches store.rs trusted_folder.
-function readCheckout(cwd) {
-  if (typeof cwd !== 'string' || !path.isAbsolute(cwd) || cwd.split(/[\\/]/).includes('..')) return cwd;
+export function trustedFolder(cwd) {
+  if (typeof cwd !== 'string' || !path.isAbsolute(cwd) || cwd.split(/[\\/]/).includes('..')) return false;
   const dir = path.resolve(cwd);
-  for (const root of [os.homedir(), os.tmpdir()]) {
-    if (root && dir.startsWith(root + path.sep)) {
-      try {
-        const m = /^gitdir:\s*(.+?)[\\/]\.git[\\/]worktrees[\\/][^\\/]+[\\/]?\s*$/.exec(fs.readFileSync(path.join(dir, '.git'), 'utf8'));
-        return m ? m[1] : cwd;
-      } catch (_) { return cwd; }
-    }
-  }
-  return cwd;
+  return [os.homedir(), os.tmpdir()].some(root => root && dir.startsWith(root + path.sep));
+}
+function readCheckout(cwd) {
+  if (!trustedFolder(cwd)) return cwd;
+  try {
+    const m = /^gitdir:\s*(.+?)[\\/]\.git[\\/]worktrees[\\/][^\\/]+[\\/]?\s*$/.exec(fs.readFileSync(path.join(path.resolve(cwd), '.git'), 'utf8'));
+    return m ? m[1] : cwd;
+  } catch (_) { return cwd; }
 }
 
 // T3 Code runs delegates in ~/.t3/worktrees/<project>/t3-<id>: name those after the project, not the id, even once the worktree is gone.
