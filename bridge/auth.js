@@ -247,3 +247,17 @@ export function wsToken(req) {
   const offered = String(req.headers['sec-websocket-protocol'] || '').split(',').map(s => s.trim());
   return offered.find(p => p.startsWith(WS_TOKEN))?.slice(WS_TOKEN.length);
 }
+
+// The page's own inline scripts, by hash, for its Content-Security-Policy: what sits between each bare <script> and
+// the next </script>. A tag with attributes, such as <script src=…>, loads a file and has nothing to hash.
+// desktop/src-tauri/src/server.rs reads the page the same way.
+export function inlineScriptHashes(html) {
+  const hashes = [];
+  for (let at = html.indexOf('<script>'); at !== -1; at = html.indexOf('<script>', at)) {
+    const end = html.indexOf('</script>', at + 8);
+    if (end === -1) break;
+    hashes.push(`'sha256-${crypto.createHash('sha256').update(html.slice(at + 8, end)).digest('base64')}'`);
+    at = end;
+  }
+  return hashes;
+}

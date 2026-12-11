@@ -656,7 +656,7 @@ test('the page runs only its own scripts: inline ones by hash, files from this o
   const csp = r.headers['content-security-policy'];
   const script = csp.split(';').map(s => s.trim()).find(s => s.startsWith('script-src '));
   assert.ok(!/unsafe-inline|unsafe-eval|\*|https?:/.test(script), script);
-  const inline = [...r.text.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => `'sha256-${crypto.createHash('sha256').update(m[1]).digest('base64')}'`);
+  const inline = r.text.split('<script>').slice(1).map(s => `'sha256-${crypto.createHash('sha256').update(s.split('</script>')[0]).digest('base64')}'`);
   assert.ok(inline.length >= 1);
   for (const h of inline) assert.ok(script.includes(h), h);
   const tags = r.text.replace(/document\.write\([^)]*\)/g, '');
