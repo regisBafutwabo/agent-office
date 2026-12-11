@@ -11,6 +11,9 @@ const HOOKS_JSON: &str = include_str!("../../../plugin/hooks/hooks.json");
 const SEND_SH: &str = include_str!("../../../plugin/hooks/send.sh");
 const PERMISSION_SH: &str = include_str!("../../../plugin/hooks/permission.sh");
 const HOOK_SH: &str = include_str!("../../../adapters/hook.sh");
+const PERMISSION_ADAPTER_SH: &str = include_str!("../../../adapters/permission.sh");
+/// The scripts the app installs for Codex, Cursor and Antigravity, side by side in its support folder.
+const SCRIPTS: [(&str, &str); 2] = [("hook.sh", HOOK_SH), ("permission.sh", PERMISSION_ADAPTER_SH)];
 
 const PLUGIN_ID: &str = "agent-office@agent-office";
 const CODEX_EVENTS: &[&str] = &["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PermissionRequest", "SubagentStart", "SubagentStop", "Stop", "SessionEnd"];
@@ -95,13 +98,16 @@ fn plugin_state(installed_plugins: &str) -> PluginState {
     if working { PluginState::Working } else { PluginState::Broken }
 }
 
-/// Office hooks whose script exists: connected. Office hooks that all point at a missing script: needs repair.
+/// Office hooks whose script exists: connected. Office hooks that all point at a missing script: needs repair. So does
+/// a Codex connection from before the office could answer Codex: its permission requests only go to hook.sh.
 fn hooks_state(text: &str, agent: &str, exists: impl Fn(&Path) -> bool) -> Status {
     let Ok(v) = serde_json::from_str::<Value>(text) else { return Status::NotConnected };
     let scripts: Vec<PathBuf> = commands(&v).iter().filter(|c| is_office_command(c, agent)).filter_map(|c| script_of(c)).collect();
+    let reports_only = |c: &String| is_office_command(c, agent) && script_of(c).is_some_and(|p| p.ends_with("hook.sh"));
     if scripts.is_empty() { Status::NotConnected }
-    else if scripts.iter().any(|p| exists(p)) { Status::Connected }
-    else { Status::NeedsRepair }
+    else if !scripts.iter().any(|p| exists(p)) { Status::NeedsRepair }
+    else if agent == "codex" && commands(&v["hooks"]["PermissionRequest"]).iter().any(reports_only) { Status::NeedsRepair }
+    else { Status::Connected }
 }
 
 /// The script a hook command runs: `"/path with spaces/hook.sh" codex` or `/path/hook.sh codex`.
@@ -164,14 +170,17 @@ fn outdated_plugin(installed: &str) -> Option<String> {
         .find(|ver| version(ver) < version(FIRST_KEYED_PLUGIN)).map(String::from)
 }
 
-/// Codex and Cursor run the app's copy of hook.sh; keep it the one this app carries (it sends the hook key now),
-/// but only where it was installed already. Returns what it did, if anything.
+/// Codex, Cursor and Antigravity run the app's copies of hook.sh and permission.sh; keep them the ones this app
+/// carries, but only where the app installed hook.sh already. Returns what it did, if anything.
 pub fn refresh_hook_script() -> Option<String> {
-    let path = hook_script();
-    let current = std::fs::read_to_string(&path).ok()?;
-    if current == HOOK_SH { return None; }
-    write_file(&path, HOOK_SH, true).ok()?;
-    Some("Updated the Codex and Cursor hook script.".into())
+    std::fs::metadata(hook_script()).ok()?;
+    if SCRIPTS.iter().all(|(name, text)| std::fs::read_to_string(support_dir().join(name)).ok().as_deref() == Some(*text)) { return None; }
+    install_scripts().ok()?;
+    Some("Updated the hook scripts for Codex, Cursor and Antigravity.".into())
+}
+
+fn install_scripts() -> Result<(), String> {
+    SCRIPTS.iter().try_for_each(|(name, text)| write_file(&support_dir().join(name), text, true))
 }
 
 fn write_file(path: &Path, text: &str, executable: bool) -> Result<(), String> {
@@ -248,7 +257,7 @@ fn connect_claude() -> Result<String, String> {
 }
 
 fn connect_hooks_file(file: &Path, tool: Tool) -> Result<String, String> {
-    write_file(&hook_script(), HOOK_SH, true)?;
+    install_scripts()?;
     let existing = std::fs::read_to_string(file).ok();
     let merged = merge_hooks(existing.as_deref(), tool, &hook_script())?;
     if let Some(original) = &existing {
@@ -256,16 +265,17 @@ fn connect_hooks_file(file: &Path, tool: Tool) -> Result<String, String> {
     }
     write_file(file, &merged, false)?;
     Ok(match tool {
-        Tool::Codex => "Codex is connected. Codex asks you to trust the new hooks once; new sessions then show up in the office.".into(),
+        Tool::Codex => "Codex is connected. In Codex, type /hooks and trust the Agent Office hooks. Then new sessions show up in the office, and you can answer Codex's permission requests there.".into(),
         _ => format!("{} is connected. New sessions show up in the office.", tool.name()),
     })
 }
 
-/// Is this an Agent Office hook command for `agent`? Matches the app's own script and a clone of the repo, with the
+/// Is this an Agent Office hook command for `agent`? Matches the app's own scripts and a clone of the repo's, with the
 /// agent as the script's first argument (Antigravity's hooks add the event after it).
 fn is_office_command(cmd: &str, agent: &str) -> bool {
     let after = match cmd.trim().strip_prefix('"') { Some(rest) => rest.split_once('"').map(|(_, a)| a), None => cmd.trim().split_once(' ').map(|(_, a)| a) };
-    cmd.contains("hook.sh") && (cmd.contains("Agent Office") || cmd.contains("adapters/hook.sh")) && after.is_some_and(|a| a.split_whitespace().next() == Some(agent))
+    let ours = SCRIPTS.iter().any(|(name, _)| cmd.contains(&format!("adapters/{name}")) || (cmd.contains("Agent Office") && cmd.contains(name)));
+    ours && after.is_some_and(|a| a.split_whitespace().next() == Some(agent))
 }
 
 /// Antigravity's hooks, under the name "agent-office". Only events the office can answer with "no opinion": a
@@ -297,7 +307,7 @@ pub fn merge_antigravity(existing: Option<&str>, script: &Path) -> Result<String
 }
 
 fn connect_antigravity() -> Result<String, String> {
-    write_file(&hook_script(), HOOK_SH, true)?;
+    install_scripts()?;
     for file in antigravity_hooks() {
         let existing = std::fs::read_to_string(&file).ok();
         let merged = merge_antigravity(existing.as_deref(), &hook_script())?;
@@ -325,7 +335,8 @@ pub fn has_office_hooks(text: &str, agent: &str) -> bool {
 }
 
 /// Adds an Agent Office hook for every event the office understands, replacing older Agent Office hooks for
-/// this tool and keeping everything else in the file as it was.
+/// this tool and keeping everything else in the file as it was. Codex's permission requests go to permission.sh, beside
+/// `script`, so the office can answer them: it may hold one for 45 seconds, longer than the other hooks may take.
 pub fn merge_hooks(existing: Option<&str>, tool: Tool, script: &Path) -> Result<String, String> {
     let mut root: Value = match existing.map(str::trim).filter(|t| !t.is_empty()) {
         Some(t) => serde_json::from_str(t).map_err(|_| format!("Your {} hooks file isn't valid JSON, so it was left alone. Fix it or add the hooks by hand (see docs/adapters.md).", tool.name()))?,
@@ -335,12 +346,14 @@ pub fn merge_hooks(existing: Option<&str>, tool: Tool, script: &Path) -> Result<
     if tool == Tool::Cursor { obj.entry("version").or_insert(json!(1)); }
     let hooks = obj.entry("hooks").or_insert_with(|| Value::Object(Map::new())).as_object_mut().ok_or("\"hooks\" isn't an object, so the file was left alone.")?;
     let cmd = format!("\"{}\" {}", script.display(), tool.id());
+    let ask = format!("\"{}\" {}", script.with_file_name("permission.sh").display(), tool.id());
     let events = if tool == Tool::Codex { CODEX_EVENTS } else { CURSOR_EVENTS };
     for &event in events {
         let list = hooks.entry(event).or_insert_with(|| json!([]));
         let Some(arr) = list.as_array_mut() else { continue };
         arr.retain(|entry| !commands(entry).iter().any(|c| is_office_command(c, tool.id())));
         arr.push(match tool {
+            Tool::Codex if event == "PermissionRequest" => json!({ "hooks": [{ "type": "command", "command": ask, "timeout": 70 }] }),
             Tool::Codex if event.ends_with("ToolUse") => json!({ "matcher": "*", "hooks": [{ "type": "command", "command": cmd }] }),
             Tool::Codex => json!({ "hooks": [{ "type": "command", "command": cmd }] }),
             _ => json!({ "command": cmd }),
@@ -363,6 +376,29 @@ mod tests {
         assert_eq!(v["hooks"]["Stop"][0]["hooks"][0]["command"], format!("\"{SCRIPT}\" codex"));
         assert!(has_office_hooks(&out, "codex"));
         assert!(!has_office_hooks(&out, "cursor"));
+    }
+
+    #[test]
+    fn codex_permission_requests_go_to_the_permission_script_which_replaces_the_reporting_one() {
+        let before = format!(r#"{{ "hooks": {{
+            "PermissionRequest": [{{ "hooks": [{{ "type": "command", "command": "./audit.sh" }}] }}, {{ "hooks": [{{ "type": "command", "command": "\"{SCRIPT}\" codex" }}] }}],
+            "Stop": [{{ "hooks": [{{ "type": "command", "command": "\"{SCRIPT}\" codex" }}] }}] }} }}"#);
+        // Events still arrive, but the office can't answer Codex's requests until Connect runs again.
+        assert_eq!(hooks_state(&before, "codex", |_| true), Status::NeedsRepair);
+        let after = merge_hooks(Some(&before), Tool::Codex, Path::new(SCRIPT)).unwrap();
+        let v: Value = serde_json::from_str(&after).unwrap();
+        let ask = v["hooks"]["PermissionRequest"].as_array().unwrap();
+        assert_eq!(ask.len(), 2, "{after}");
+        assert_eq!(ask[0]["hooks"][0]["command"], "./audit.sh");
+        assert_eq!(ask[1]["hooks"][0]["command"], "\"/Users/me/Library/Application Support/Agent Office/permission.sh\" codex");
+        assert_eq!(ask[1]["hooks"][0]["timeout"], 70);   // over the office's 45 s hold and the script's 65 s limit
+        assert_eq!(v["hooks"]["Stop"].as_array().unwrap().len(), 1);
+        assert_eq!(hooks_state(&after, "codex", |_| true), Status::Connected);
+        // Connecting again finds its own permission hook and doesn't add a second one.
+        let again: Value = serde_json::from_str(&merge_hooks(Some(&after), Tool::Codex, Path::new(SCRIPT)).unwrap()).unwrap();
+        assert_eq!(again["hooks"]["PermissionRequest"], v["hooks"]["PermissionRequest"]);
+        // Cursor has no permission event the office can answer, so it keeps reporting through hook.sh only.
+        assert!(!merge_hooks(None, Tool::Cursor, Path::new(SCRIPT)).unwrap().contains("permission.sh"));
     }
 
     #[test]
@@ -433,7 +469,7 @@ mod tests {
         assert_eq!(outdated_plugin(&installed("0.10.0")), None);
         assert_eq!(outdated_plugin("{}"), None);
         assert!(version(FIRST_KEYED_PLUGIN) <= version(serde_json::from_str::<Value>(PLUGIN_JSON).unwrap()["version"].as_str().unwrap()), "the bundled plugin sends the key");
-        assert!(SEND_SH.contains("hook-token") && PERMISSION_SH.contains("hook-token") && HOOK_SH.contains("hook-token"));
+        assert!(SEND_SH.contains("hook-token") && PERMISSION_SH.contains("hook-token") && HOOK_SH.contains("hook-token") && PERMISSION_ADAPTER_SH.contains("hook-token"));
     }
 
     #[test]
@@ -441,6 +477,9 @@ mod tests {
         let v: Value = serde_json::from_str(PLUGIN_JSON).unwrap();
         assert_eq!(v["name"], "agent-office");
         assert!(HOOKS_JSON.contains("send.sh") && HOOKS_JSON.contains("permission.sh"));
+        // The Codex permission script names its agent and has no Codex guard, unlike the plugin's copy.
+        assert!(PERMISSION_ADAPTER_SH.contains("X-Agent-Office-Agent: $AGENT") && !PERMISSION_ADAPTER_SH.contains("CODEX_THREAD_ID"));
+        assert!(PERMISSION_SH.contains("CODEX_THREAD_ID"));
         assert_eq!(Tool::from_id("codex"), Some(Tool::Codex));
         assert!(version("0.10.0") > version("0.4.0"));
     }
