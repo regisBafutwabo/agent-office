@@ -182,8 +182,8 @@ button{font:inherit;color:inherit}
 .feed .what{font:400 var(--fs-body)/16px var(--font-b);color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 
 /* customize */
-.cust h3{font:600 var(--fs-caption)/16px var(--font-b);letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin:24px 8px 8px}
-.cust h3:first-child{margin-top:8px}
+.cust h3{font:600 var(--fs-caption)/16px var(--font-b);letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin:var(--sp-5) var(--sp-2) var(--sp-1)}
+.cust h3:first-child{margin-top:var(--sp-2)}
 .cust h3 code{text-transform:none;letter-spacing:0;font:500 var(--fs-caption)/16px var(--font-m)}
 .themes{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;padding:0}
 .theme-card{border:1px solid var(--line);background:var(--panel);border-radius:var(--r-md);padding:6px;cursor:pointer;text-align:left;font:500 var(--fs-body)/16px var(--font-b);color:var(--ink)}
@@ -191,30 +191,34 @@ button{font:inherit;color:inherit}
 .theme-card[aria-pressed="true"]{background:color-mix(in srgb,var(--accent) 12%,var(--panel));box-shadow:inset 0 0 0 2px var(--accent);border-color:transparent}
 .theme-card .sw{display:flex;height:32px;border-radius:var(--r-sm);overflow:hidden;margin-bottom:6px}
 .theme-card .sw i{flex:1}
-#cities{grid-template-columns:1fr}
+/* in Customize: one row of swatches without words; the selected theme's name is in the row above */
+.cust .themes{grid-template-columns:repeat(5,1fr);gap:var(--sp-1);padding:0 var(--sp-2)}
+.cust .theme-card{padding:2px}
+.cust .theme-card .sw{height:24px;margin:0}
+/* a city still downloading pulses instead of saying so: the segment has no room for words */
+#cities [aria-busy="true"]{cursor:progress;animation:pulse 1.2s ease-in-out infinite}
 .city-card{display:flex;align-items:center;height:36px;padding:0 12px}
 /* the city in use has a check; one that's still downloading says so */
 .city-card[aria-pressed="true"]::after{content:"";width:16px;height:16px;margin-left:auto;background:var(--accent);-webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12.5l4.5 4.5L19 7.5'/%3E%3C/svg%3E") center/16px no-repeat;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12.5l4.5 4.5L19 7.5'/%3E%3C/svg%3E") center/16px no-repeat}
 .city-card[aria-busy="true"]::after{content:"Loading…";margin-left:auto;font:400 var(--fs-body)/16px var(--font-b);color:var(--muted)}
 .city-card:focus:not(:focus-visible){outline:none}
-.city-views{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.city-views{display:flex;flex-wrap:wrap;gap:var(--sp-1);margin:var(--sp-1) var(--sp-2) 0}
 .pack-field{display:grid;grid-template-columns:88px minmax(0,1fr);gap:12px;align-items:center;margin:0 8px;font:500 var(--fs-body)/16px var(--font-b);color:var(--ink-2)}
 .pack-field select{width:100%;min-width:0}
-.pack-intro,.pack-where{margin:0 8px 8px;font:400 var(--fs-body)/18px var(--font-b);color:var(--muted)}
-.pack-where{margin:8px 8px 0}
+.pack-where{margin:var(--sp-2) var(--sp-2) 0;font:400 var(--fs-body)/18px var(--font-b);color:var(--muted)}
 .pack-where code{display:block;margin:2px 0;font:500 var(--fs-caption)/16px var(--font-m);overflow-wrap:anywhere;color:var(--ink-2)}
 .pack-actions{display:flex;flex-wrap:wrap;gap:8px;margin:8px 8px 0}
 details.cust-agent{border:0;padding:0;border-radius:var(--r-md)}
 /* details slots its content through a UA shadow root, so it would inherit content-box and the inputs overflow */
-details.cust-agent>*{box-sizing:border-box}
+details.cust-agent>*,details.cust-more>*{box-sizing:border-box}
 details.cust-agent[open]{background:var(--panel-2)}
 details.cust-agent summary{display:flex;align-items:center;gap:10px;min-height:48px;padding:8px;cursor:pointer;list-style:none;border-radius:var(--r-md)}
-details.cust-agent summary::-webkit-details-marker{display:none}
-details.cust-agent summary:hover{background:var(--panel-2)}
-details.cust-agent summary::after{content:"";flex:none;width:16px;height:16px;margin-left:auto;background:var(--muted);transition:transform .15s;
+details.cust-agent summary::-webkit-details-marker,details.cust-more>summary::-webkit-details-marker{display:none}
+details.cust-agent summary:hover,details.cust-more>summary:hover{background:var(--panel-2)}
+details.cust-agent summary::after,details.cust-more>summary::after{content:"";flex:none;width:16px;height:16px;margin-left:auto;background:var(--muted);transition:transform .15s;
   -webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E") center/16px no-repeat;
   mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E") center/16px no-repeat}
-details.cust-agent[open] summary::after{transform:rotate(180deg)}
+details.cust-agent[open] summary::after,details.cust-more[open]>summary::after{transform:rotate(180deg)}
 .cust-name{display:flex;flex-direction:column;min-width:0}
 .cust-name b{font-weight:600}
 .cust-name .proj{margin:0}
@@ -232,14 +236,30 @@ details.cust-agent[open] summary::after{transform:rotate(180deg)}
 .acc-chips button{height:26px;padding:0 10px;border:1px solid var(--line);border-radius:var(--r-sm);background:transparent;font:500 var(--fs-body)/1 var(--font-b);color:var(--ink);cursor:pointer}
 .acc-chips button:hover{background:var(--panel)}
 .acc-chips button[aria-pressed="true"]{background:color-mix(in srgb,var(--accent) 14%,transparent);border-color:color-mix(in srgb,var(--accent) 45%,transparent)}
-.toggles{display:flex;flex-direction:column;gap:2px}
-.toggles label{display:flex;align-items:center;gap:10px;min-height:36px;padding:0 8px;border-radius:var(--r-md);cursor:pointer}
+/* one row per setting: words on the left, the control on the right */
+.set-row{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-3);min-height:36px;padding:0 var(--sp-2);font:400 var(--fs-body-lg)/16px var(--font-b);color:var(--ink)}
+.set-val{color:var(--muted)}
+.set-hint{display:block;font:400 var(--fs-body)/16px var(--font-b);color:var(--muted)}
+.set-hint code{font:400 var(--fs-caption)/16px var(--font-m);color:var(--ink)}
+.toggles{display:flex;flex-direction:column}
+.toggles label{display:flex;flex-direction:row-reverse;justify-content:space-between;align-items:center;gap:var(--sp-3);min-height:36px;padding:var(--sp-1) var(--sp-2);border-radius:var(--r-md);cursor:pointer;font:400 var(--fs-body-lg)/16px var(--font-b)}
 .toggles label:hover{background:var(--panel-2)}
-.toggles input{accent-color:var(--accent);width:16px;height:16px;margin:0;flex:none}
-.try-sounds{display:flex;flex-wrap:wrap;gap:var(--sp-1);margin:var(--sp-2) var(--sp-2) 0}
-.try-sounds span{flex-basis:100%;font:500 var(--fs-body)/16px var(--font-b);color:var(--muted)}
-.cust .seg{margin:0 8px}
-.cust-row{display:flex;padding:0 8px}
+/* every on/off setting is a switch; the knob is --muted when off, so it shows on the dark panel too */
+.toggles input{appearance:none;-webkit-appearance:none;flex:none;position:relative;width:28px;height:16px;margin:0;border-radius:var(--r-md);background:var(--panel-3);box-shadow:inset 0 0 0 1px var(--line);cursor:pointer;transition:background .15s}
+.toggles input::after{content:"";position:absolute;top:2px;left:2px;width:12px;height:12px;border-radius:50%;background:var(--muted);transition:transform .15s}
+.toggles input:checked{background:var(--accent);box-shadow:none}
+.toggles input:checked::after{transform:translateX(12px);background:var(--accent-ink)}
+.try-sounds{display:flex;flex-wrap:wrap;gap:var(--sp-1);margin:var(--sp-1) var(--sp-2) var(--sp-2)}
+.cust .seg{margin:0 var(--sp-2)}
+.cust .set-row .seg{margin:0}
+.cust .connect-list{margin:0 var(--sp-2) var(--sp-1);gap:0}
+.cust .connect-row{height:36px;padding:0;border:0;font:400 var(--fs-body-lg)/16px var(--font-b)}
+/* things a person opens now and then: the sounds to try, and More at the bottom, under a hairline */
+details.cust-more{border:0;padding:0}
+details.cust-more>summary{display:flex;align-items:center;min-height:36px;padding:0 var(--sp-2);border-radius:var(--r-md);cursor:pointer;list-style:none;font:400 var(--fs-body-lg)/16px var(--font-b);color:var(--ink)}
+.cust>details.cust-more:last-child{margin-top:var(--sp-4);padding-top:var(--sp-2);border-top:1px solid var(--line)}
+.cust-more-body{padding:var(--sp-1) 0 var(--sp-2)}
+.cust-more-body #pack-setting{margin-bottom:var(--sp-3)}
 .note{margin:8px 8px 0;font:400 var(--fs-body)/16px var(--font-b);color:var(--muted)}
 @media (min-width:761px){ .cust .demo-only{display:none} }
 
@@ -253,9 +273,7 @@ details.cust-agent[open] summary::after{transform:rotate(180deg)}
 .welcome{width:min(480px,calc(100% - 32px))}
 .whats-new{width:min(440px,calc(100% - 32px))}
 
-/* other devices: the row in Customize, the code on this computer, and the code prompt on a phone, tablet or TV */
-.devices{display:flex;align-items:center;gap:var(--sp-3);margin:0 var(--sp-2)}
-.devices p{flex:1;margin:0;font:400 var(--fs-body)/16px var(--font-b);color:var(--muted)}
+/* other devices: the code on this computer, and the code prompt on a phone, tablet or TV */
 .pair,.signin{width:min(440px,calc(100% - 32px))}
 .pair .field{display:grid;gap:var(--sp-1);margin:0 0 var(--sp-3);font:500 var(--fs-body)/16px var(--font-b);color:var(--ink-2)}
 .pair .field input{width:100%}

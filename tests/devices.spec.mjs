@@ -178,6 +178,7 @@ test('a pack\'s model, buffer and picture load here and, with the key, through t
   try {
     await open(page, office);
     await page.locator('[data-tab="custom"]').click();
+    await page.locator('#tab-custom summary', { hasText: 'More' }).click();
     await page.locator('#pack-select').selectOption('kit');
     await expect.poll(() => packShown(page)).toBe(true);
     expect(await page.evaluate(url => officeAuth.fetch('/api/public-url', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }) }).then(r => r.status), t.url)).toBe(200);
@@ -191,6 +192,7 @@ test('a pack\'s model, buffer and picture load here and, with the key, through t
     await phone.page.goto(link);
     await expect(phone.page.locator('#mode-line')).toHaveText(/^Live/);
     await phone.page.locator('[data-tab="custom"]').click();
+    await phone.page.locator('#tab-custom summary', { hasText: 'More' }).click();
     await phone.page.locator('#pack-select').selectOption('kit');
     await expect.poll(() => packShown(phone.page)).toBe(true);
     await expect(phone.page.locator('#toasts')).not.toContainText('could not be used');

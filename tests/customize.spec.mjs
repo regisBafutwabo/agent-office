@@ -19,12 +19,12 @@ test('renaming an agent in Customize keeps its face in the list', async ({ page,
 test('name tags and the floor grid stay as you left them after a reload', async ({ page, office }) => {
   await open(page, office);
   await page.getByRole('tab', { name: 'Customize' }).click();
-  await page.getByLabel('Show name tags').uncheck();
-  await page.getByLabel('Show floor grid').check();
+  await page.getByLabel('Name tags').uncheck();
+  await page.getByLabel('Floor grid').check();
   await page.reload();
   await page.getByRole('tab', { name: 'Customize' }).click();
-  await expect(page.getByLabel('Show name tags')).not.toBeChecked();
-  await expect(page.getByLabel('Show floor grid')).toBeChecked();
+  await expect(page.getByLabel('Name tags')).not.toBeChecked();
+  await expect(page.getByLabel('Floor grid')).toBeChecked();
   expect(await page.evaluate(() => [showLabels, grid.visible])).toEqual([false, true]);
 });
 
@@ -52,7 +52,8 @@ test('your own models: the panel says where packs go, and Look again finds one a
   const fs = await import('node:fs'), path = await import('node:path');
   await open(page, office);
   await page.getByRole('tab', { name: 'Customize' }).click();
-  await expect(page.getByRole('heading', { name: 'Your own models' })).toBeVisible();
+  await page.locator('#tab-custom summary', { hasText: 'More' }).click();
+  await expect(page.getByLabel('Model pack')).toBeVisible();
   await expect(page.locator('#pack-dir')).toHaveText(path.join(office.root, 'packs'));   // the folder the office really reads
   await expect(page.getByRole('button', { name: 'Open packs folder' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Copy path' })).toBeVisible();
@@ -66,6 +67,36 @@ test('your own models: the panel says where packs go, and Look again finds one a
   await expect(page.locator('.toast', { hasText: 'No new packs' })).toBeVisible();
 });
 
+test('Customize keeps the rarely used settings closed, and every on/off setting is a switch', async ({ page, office }) => {
+  await open(page, office);
+  await page.getByRole('tab', { name: 'Customize' }).click();
+  const pane = page.locator('#tab-custom');
+  await expect(pane.locator('h3')).toHaveText(['Agents', 'Office', 'Sounds and alerts', 'Connections and privacy']);
+  await expect(page.getByRole('group', { name: 'Try the sounds' })).toBeHidden();
+  await expect(page.getByLabel('Model pack')).toBeHidden();
+  await expect(page.getByRole('button', { name: 'Replay the office tour' })).toBeHidden();
+  const boxes = pane.locator('input[type="checkbox"]');
+  expect(await boxes.count()).toBeGreaterThan(0);
+  await expect(boxes).toHaveCount(await pane.getByRole('switch').count());
+  await page.getByText('Floor grid', { exact: true }).click();          // the whole row turns it on, not only the knob
+  await expect(page.getByRole('switch', { name: 'Floor grid' })).toBeChecked();
+  // The swatches have no words; the selected theme's name shows above them, and each swatch says its name.
+  await expect(page.locator('#theme-name')).toHaveText('Auto (your time)');
+  await page.getByRole('group', { name: 'Theme' }).getByRole('button', { name: 'Night shift' }).click();
+  await expect(page.locator('#theme-name')).toHaveText('Night shift');
+  await pane.locator('summary', { hasText: 'More' }).click();
+  await expect(page.getByRole('button', { name: 'Replay the office tour' })).toBeVisible();
+  await expect(page.getByLabel('Model pack')).toBeVisible();
+});
+
+test('Customize fits a phone without scrolling sideways, with everything open', async ({ page, office }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await open(page, office);
+  await page.getByRole('tab', { name: 'Customize' }).click();
+  await page.evaluate(() => document.querySelectorAll('#tab-custom details').forEach(d => d.open = true));
+  expect(await page.evaluate(() => { const p = document.querySelector('#tab-custom'); return [document.documentElement.scrollWidth, p.scrollWidth - p.clientWidth]; })).toEqual([390, 0]);
+});
+
 // Another office tab saves its settings to the same storage. These tests write that save directly instead of opening a
 // second office: on CI two WebGL pages share a slow software renderer, and the second one misses its connect deadline.
 const saveFromOtherTab = (page, prefs) => page.evaluate(p => {
@@ -76,13 +107,13 @@ test('a city picked in one tab stays picked when an older tab changes another se
   await open(page, office);                                           // the older tab, on Generic city
   await saveFromOtherTab(page, { city: 'gangnam' });                  // Seoul, picked in another tab
   await page.getByRole('tab', { name: 'Customize' }).click();
-  await page.getByLabel('Show name tags').uncheck();                 // this used to save the older tab's city too
+  await page.getByLabel('Name tags').uncheck();                 // this used to save the older tab's city too
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('agent-office:ui')))).toMatchObject({ city: 'gangnam', labels: false });
   await page.reload();
   await expect.poll(() => page.evaluate(() => cityKey), { timeout: 20_000 }).toBe('gangnam');
   await expect(page.locator('#city-picker')).not.toBeVisible();
   await page.getByRole('tab', { name: 'Customize' }).click();
-  await expect(page.getByLabel('Show name tags')).not.toBeChecked();  // and its own change is kept
+  await expect(page.getByLabel('Name tags')).not.toBeChecked();  // and its own change is kept
 });
 
 test('picking the city a tab started with again saves it over another tab’s pick', async ({ page, office }) => {

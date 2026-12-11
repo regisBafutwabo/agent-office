@@ -432,8 +432,9 @@ function toast(msg, action, fn, who, mood, approvalId) {
 function buildCityChoices() {
   $('#gangnam-skyline').hidden = cityKey !== 'gangnam';
   $('#sf-skyline').hidden = $('#sf-bridge').hidden = cityKey !== 'sf';
-  for (const selector of ['#cities', '#city-choices']) {
-    if (!$(selector).children.length) $(selector).innerHTML = Object.entries(CITIES).map(([id, label]) => `<button class="theme-card city-card" data-city="${id}">${label}</button>`).join('');
+  // Customize shows the cities as a segmented control; the first-visit dialog shows them as cards.
+  for (const [selector, cls] of [['#cities', ''], ['#city-choices', ' class="theme-card city-card"']]) {
+    if (!$(selector).children.length) $(selector).innerHTML = Object.entries(CITIES).map(([id, label]) => `<button${cls} data-city="${id}">${label}</button>`).join('');
     $(selector).querySelectorAll('[data-city]').forEach(b => { b.setAttribute('aria-pressed', b.dataset.city === cityKey); b.removeAttribute('aria-busy'); b.onclick = () => setCity(b.dataset.city); });
   }
 }
@@ -449,8 +450,9 @@ $('#sf-skyline').onclick = () => {
 };
 const TYPED_NAME_MAX = 18, TYPED_NAME_FULL = `Names can be up to ${TYPED_NAME_MAX} characters.`;
 function buildCustomize() {
-  const autoCard = `<button class="theme-card" data-key="auto" aria-pressed="${sceneKey === 'auto'}" title="Follows your clock: daylight from 8 to 17, golden hour at dawn and dusk, night from 20"><span class="sw">${['loft', 'golden', 'night'].map(k => `<i style="background:${SCENES[k].skyTop}"></i>`).join('')}</span>Auto (your time)</button>`;
-  $('#themes').innerHTML = autoCard + Object.entries(SCENES).map(([k, T]) => `<button class="theme-card" data-key="${k}" aria-pressed="${k === sceneKey}"><span class="sw"><i style="background:${T.floor}"></i><i style="background:${T.fabric}"></i><i style="background:${T.fabric2}"></i><i style="background:${T.felt1}"></i></span>${T.label}</button>`).join('');
+  // The swatches carry no words: the selected theme's name shows above them (#theme-name), the others' on hover.
+  const autoCard = `<button class="theme-card" data-key="auto" aria-pressed="${sceneKey === 'auto'}" aria-label="${AUTO_THEME}" title="${AUTO_THEME}. Follows your clock: daylight from 8 to 17, golden hour at dawn and dusk, night from 20"><span class="sw">${['loft', 'golden', 'night'].map(k => `<i style="background:${SCENES[k].skyTop}"></i>`).join('')}</span></button>`;
+  $('#themes').innerHTML = autoCard + Object.entries(SCENES).map(([k, T]) => `<button class="theme-card" data-key="${k}" aria-pressed="${k === sceneKey}" aria-label="${T.label}" title="${T.label}"><span class="sw"><i style="background:${T.floor}"></i><i style="background:${T.fabric}"></i><i style="background:${T.fabric2}"></i><i style="background:${T.felt1}"></i></span></button>`).join('');
   $('#themes').querySelectorAll('.theme-card').forEach(b => b.onclick = () => { applyScene(b.dataset.key); uiPrefs.theme = b.dataset.key; saveUi(); });
   buildCityChoices();
   const mains = agents.filter(a => a.kind === 'main'), box$ = $('#cust-agents');

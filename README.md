@@ -13,7 +13,7 @@ https://github.com/user-attachments/assets/488c4249-6a20-4ce7-8950-1dba122aab9e
 ## Quick start
 
 1. Download the DMG from the [latest release](https://github.com/regisBafutwabo/agent-office/releases/latest) and drag **Agent Office** to **Applications**.
-2. Open it and click **Connect Claude Code**. To add Codex, Cursor or Antigravity, use **Customize → Connect agents**.
+2. Open it and click **Connect Claude Code**. To add Codex, Cursor or Antigravity, use **Customize → Connections and privacy**.
 3. Start a **new** agent session and send a prompt. Its agent walks into the office.
 
 To look around first without installing anything, open the **[live web demo](https://agentofficeapp.vercel.app/demo/)**, or click **Try demo** in the app (<http://localhost:4747/?demo>).

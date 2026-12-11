@@ -160,7 +160,7 @@ You can also set the address with the setting `AGENT_OFFICE_PUBLIC_URL` before y
 
 If you use Cloudflare Access, first go to the public address on the other device, and sign in to Access. Then do the steps that follow. The sign-in can take more time than the code lasts, and the sign-in page can lose the code that is in the link.
 
-1. On your computer, open **Customize → Other devices → Connect a device**.
+1. On your computer, open **Customize → Connections and privacy → Connect a device**.
 2. The office shows a code, such as `ABCD-EFGH`, and a QR code.
 3. On the other device, do one of these:
    - Point the camera of a phone or tablet at the QR code. Open the link that the camera shows.

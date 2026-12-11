@@ -9,7 +9,7 @@ const pairEl = $('#pair');
 // comes after the dialog closed, is dropped. pairBusy: one request at a time, so a double click makes one code.
 let pairTimer = 0, pairAsk = 0, pairBusy = false;
 const stopPairTimer = () => { clearInterval(pairTimer); pairTimer = 0; };
-$('#devices-title').hidden = $('#devices').hidden = !LOCAL_PAGE;
+$('#devices').hidden = !LOCAL_PAGE;
 
 // The link as a QR code, so a phone's camera opens it. Whole pixels per module and the standard quiet zone of 4
 // modules keep it sharp and readable; office.css keeps it dark on light in both themes.

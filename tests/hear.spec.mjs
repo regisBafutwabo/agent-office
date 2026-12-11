@@ -393,6 +393,7 @@ async function tryEach(page, office, names, after) {
   await office.hook({ hook_event_name: 'SessionStart', session_id: 'h1', cwd });
   await open(page, office);
   await page.getByRole('tab', { name: 'Customize' }).click();
+  await page.locator('#tab-custom summary', { hasText: 'Try the sounds' }).click();
   const sounds = page.getByRole('group', { name: 'Try the sounds' });
   if (after) await sounds.getByRole('button', { name: after, exact: true }).click();
   for (const [i, name] of names.entries()) {
@@ -618,6 +619,7 @@ test('the sounds to try fit a phone’s panel, every button in full', async ({ p
   await office.hook({ hook_event_name: 'SessionStart', session_id: 'h1', cwd });
   await open(page, office);
   await page.getByRole('tab', { name: 'Customize' }).click();
+  await page.locator('#tab-custom summary', { hasText: 'Try the sounds' }).click();
   const sounds = page.getByRole('group', { name: 'Try the sounds' });
   await sounds.scrollIntoViewIfNeeded();
   const fit = await sounds.evaluate(g => { const box = g.getBoundingClientRect(), r = [...g.querySelectorAll('button')].map(b => b.getBoundingClientRect());
