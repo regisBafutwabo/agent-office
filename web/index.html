@@ -224,7 +224,10 @@
         <button role="tab" id="d-tab-chat" data-tab="chat" aria-controls="d-chat">Chat</button>
         <button role="tab" id="d-tab-activity" data-tab="activity" aria-controls="d-log">Activity</button>
       </div>
-      <ol class="chat" id="d-chat" role="tabpanel" aria-labelledby="d-tab-chat"></ol>
+      <div class="chat-box" id="d-chat-box">
+        <ol class="chat" id="d-chat" role="tabpanel" aria-labelledby="d-tab-chat"></ol>
+        <button class="chat-jump" id="d-jump" type="button" aria-label="Jump to latest message" title="Jump to latest message" hidden><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6"/></svg></button>
+      </div>
       <ol class="log" id="d-log" role="tabpanel" aria-labelledby="d-tab-activity"></ol>
       <form class="d-form" id="d-form">
         <input type="text" id="d-prompt" autocomplete="off" placeholder="Give this agent a task">

@@ -346,17 +346,26 @@ let detailTab = 'chat';
 function showDetailTab(tab) {
   detailTab = tab;
   for (const b of document.querySelectorAll('.d-tabs button')) { const on = b.dataset.tab === tab; b.setAttribute('aria-selected', on); b.setAttribute('aria-pressed', on); }
-  $('#d-chat').hidden = tab !== 'chat'; $('#d-log').hidden = tab !== 'activity';
-  if (tab === 'chat') { const c = $('#d-chat'); c.scrollTop = c.scrollHeight; }
+  $('#d-chat-box').hidden = tab !== 'chat'; $('#d-log').hidden = tab !== 'activity';
+  if (tab === 'chat') { const c = $('#d-chat'); c.scrollTop = c.scrollHeight; showJump(); }
 }
 document.querySelectorAll('.d-tabs button').forEach(b => b.onclick = () => { showDetailTab(b.dataset.tab); uiPrefs.detailTab = b.dataset.tab; saveUi(); });
+// Within about one message of the bottom, the reader is following the chat; further up, they are reading back.
+const chatAtEnd = el => el.scrollHeight - el.scrollTop - el.clientHeight < 60;
+function showJump() { const j = $('#d-jump'); j.hidden = chatAtEnd($('#d-chat')); if (j.hidden) j.classList.remove('new'); }
+$('#d-chat').addEventListener('scroll', showJump, { passive: true });
+$('#d-jump').onclick = () => { const el = $('#d-chat'); el.scrollTo({ top: el.scrollHeight, behavior: reduced ? 'auto' : 'smooth' }); };
 function renderChat(a) {
   const el = $('#d-chat'), m = a.messages || [], sig = a.id + ':' + m.length + ':' + (m.length ? m[m.length - 1].text.length : 0);
   if (el.dataset.sig === sig) return;                       // unchanged: keep the reader's scroll position
-  el.dataset.sig = sig;
+  // A new agent's chat opens at its latest message; new messages only pull the view down if the reader was already there.
+  const follow = el.dataset.who !== String(a.id) || chatAtEnd(el);
+  el.dataset.sig = sig; el.dataset.who = a.id;
   el.innerHTML = m.length ? m.map(x => `<li class="${x.role === 'user' ? 'user' : 'assistant'}">${esc(x.text)}</li>`).join('')
     : `<li class="empty">${a.kind === 'sub' ? `Subagents work out of sight and report back to ${esc(a.parent.name)}. See Activity for what they did.` : 'The chat shows up here after the next message.'}</li>`;
-  el.scrollTop = el.scrollHeight;
+  if (!follow) { $('#d-jump').classList.add('new'); showJump(); return; }
+  // select() fills the card while it is still hidden, so scroll once it is on screen and has a height.
+  requestAnimationFrame(() => { el.scrollTop = el.scrollHeight; showJump(); });
 }
 // Demo agents keep a short chat of their own so the card looks the same as a live one.
 function chatPush(a, role, text) { (a.messages || (a.messages = [])).push({ role, text }); if (a.messages.length > 12) a.messages.shift(); if (a === selected) detailDirty = true; }

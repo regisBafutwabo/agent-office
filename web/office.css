@@ -319,6 +319,10 @@ details.cust-more>summary{display:flex;align-items:center;min-height:36px;paddin
 .d-head{flex:none;display:grid;grid-template-columns:32px minmax(0,1fr) auto auto;gap:10px;align-items:center;padding:var(--sp-4) var(--sp-4) var(--sp-3)}
 .d-body{min-height:0;overflow:auto;overscroll-behavior:contain;display:flex;flex-direction:column;gap:var(--sp-3);padding:0 var(--sp-4) var(--sp-4)}
 .d-body>*{flex-shrink:0}
+/* The chat or the activity log is the one part that scrolls: it takes the height left over, so the note, the tabs and the buttons stay in view.
+   It keeps room for about one message; only a card crowded with alerts then scrolls as a whole. */
+.d-body>.chat-box,.d-body>.log{flex:1 1 auto;min-height:48px}
+.chat-box{position:relative;display:flex;flex-direction:column}
 .d-head .av{width:32px;height:32px;border-radius:var(--r-md);font-size:14px}
 .d-head h2{margin:0;font:700 var(--fs-title)/20px var(--font-d);letter-spacing:-.01em}
 .d-head p{margin:0;font:400 var(--fs-body)/16px var(--font-b);color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -394,12 +398,15 @@ details.cust-more>summary{display:flex;align-items:center;min-height:36px;paddin
 .perm-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .perm-actions small{color:var(--muted);font-size:var(--fs-body);margin-left:auto;font-variant-numeric:tabular-nums}
 .d-tabs{margin:0}
-.chat{list-style:none;margin:0;padding:0 2px 0 0;display:flex;flex-direction:column;gap:8px;max-height:320px;overflow-y:auto;overscroll-behavior:contain}
+.chat{list-style:none;margin:0;padding:0 2px 0 0;display:flex;flex-direction:column;gap:8px;flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain}
+.chat-jump{position:absolute;left:50%;bottom:var(--sp-2);transform:translateX(-50%);width:32px;height:32px;display:grid;place-items:center;padding:0;border:1px solid var(--line);border-radius:50%;background:var(--panel);color:var(--ink);box-shadow:var(--e-1);cursor:pointer}
+.chat-jump:hover{background:var(--panel-2)}
+.chat-jump.new::after{content:"";position:absolute;top:-2px;right:-2px;width:8px;height:8px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 2px var(--panel)}   /* new messages came in below */
 .chat li{max-width:88%;padding:8px 12px;border-radius:var(--r-md);font:400 var(--fs-body-lg)/18px var(--font-b);white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ink)}
 .chat .user{align-self:flex-end;background:color-mix(in srgb,var(--accent) 16%,transparent)}
 .chat .assistant{align-self:flex-start;background:var(--panel-2);border:1px solid var(--line)}
 .chat .empty{position:static;transform:none;width:auto;z-index:auto;border-radius:0;align-self:stretch;max-width:none;padding:2px 0;color:var(--muted)}   /* not the floating .empty card */
-.log{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px}
+.log{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px;overflow-y:auto;overscroll-behavior:contain}
 .log li{display:grid;grid-template-columns:auto auto minmax(0,1fr);gap:8px;align-items:center;font-size:var(--fs-body)}
 .log time{font:400 var(--fs-caption)/16px var(--font-m);color:var(--muted);font-variant-numeric:tabular-nums}
 .log .what{font:400 var(--fs-body)/16px var(--font-b);color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
