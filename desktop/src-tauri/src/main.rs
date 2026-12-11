@@ -11,6 +11,7 @@ mod focus;
 mod music;
 mod ollama;
 mod packs;
+mod prs;
 mod server;
 mod setup;
 mod store;
@@ -80,7 +81,16 @@ fn open_office(app: &AppHandle) {
     #[cfg(target_os = "macos")]
     let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
     let url = window_url().parse().expect("office URL is valid");
+    let opener = app.clone();
     match WebviewWindowBuilder::new(app, WINDOW_ID, WebviewUrl::External(url))
+        // A github.com link the page opens in a new tab, such as an agent's pull request, opens in your browser.
+        // Nothing else opens a window.
+        .on_new_window(move |url, _| {
+            if prs::github_page(url.as_str()) {
+                let _ = opener.opener().open_url(url.as_str(), None::<&str>);
+            }
+            tauri::webview::NewWindowResponse::Deny
+        })
         .title("Agent Office")
         .inner_size(1440.0, 900.0)
         .min_inner_size(900.0, 600.0)
