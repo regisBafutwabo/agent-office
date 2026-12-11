@@ -99,6 +99,30 @@ fn quiet(cwd: &Path, args: &[&str]) -> String {
     git(cwd, args).map(|s| s.trim().to_string()).unwrap_or_default()
 }
 
+/// The branch on origin that a checkout's branch tracks, for its pull request (prs.rs).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Upstream {
+    /// The sha of HEAD.
+    pub head: String,
+    /// The sha last pushed to that branch.
+    pub pushed: String,
+    /// Its name on origin.
+    pub branch: String,
+    /// Origin's URL.
+    pub origin: String,
+}
+/// None when HEAD is detached or tracks nothing on origin. Blocking. bridge/changes.js upstreamOf does the same.
+pub fn upstream_of(cwd: &str) -> Option<Upstream> {
+    let cwd = Path::new(cwd);
+    let shas = quiet(cwd, &["rev-parse", "HEAD", "@{u}", "--symbolic-full-name", "@{u}"]);
+    let origin = quiet(cwd, &["remote", "get-url", "origin"]);
+    let mut lines = shas.split('\n');
+    let (head, pushed, r#ref) = (lines.next()?, lines.next()?, lines.next()?);
+    let branch = r#ref.strip_prefix("refs/remotes/origin/").filter(|b| !b.is_empty())?;
+    (!head.is_empty() && !pushed.is_empty() && !origin.is_empty())
+        .then(|| Upstream { head: head.into(), pushed: pushed.into(), branch: branch.into(), origin })
+}
+
 /// (what to diff against, the branch it stands for). On the base branch itself that is only what isn't committed.
 fn base_of(root: &Path) -> (String, Option<String>) {
     let head = quiet(root, &["rev-parse", "--verify", "-q", "HEAD"]);

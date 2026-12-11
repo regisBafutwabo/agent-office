@@ -10,6 +10,7 @@ Everything the office does, in detail. For setup, see the [README](../README.md#
 - [Heads-ups](#heads-ups)
 - [Reactions and desk memories](#reactions-and-desk-memories)
 - [Reviewing what changed](#reviewing-what-changed)
+- [Pull requests and checks](#pull-requests-and-checks)
 - [Jumping to an agent's chat](#jumping-to-an-agents-chat)
 - [Day, night and cities](#day-night-and-cities)
 - [Rooftop DJ](#rooftop-dj)
@@ -138,6 +139,31 @@ Good to know:
 - To keep code out of the office, turn off **Customize → Show code in agent cards and reviews**. The office then keeps and shows file names only.
 
 The war room has two screens for the whole floor. The large one is a review board: one row per session with its files to review, last command, active subagents and edited files. The small one shows the floor's latest edit. Click a screen to zoom in, click a row to open that session's review, and press Esc to go back. The screens are in the 3D view only.
+
+## Pull requests and checks
+
+An agent's card can show the pull request of the branch that the agent pushed. You see when the checks on that branch fail, and you do not have to open GitHub.
+
+This feature is off by default. To turn it on, select **Customize → Show each agent's pull request and checks**. You can also click **Turn on** in the card of an agent that pushed its branch.
+
+The card shows:
+
+- The number and the title of the pull request. Click the arrow to open the pull request on GitHub.
+- The checks: **Checks passing**, **Checks failing**, **Checks running** or **No checks yet**.
+- The review: **Approved**, **Changes requested** or **Waiting for review**.
+- **Draft**, **Merged** or **Closed**, if that applies.
+
+When the checks change to failing, a message tells you, and a red dot shows next to the agent's name in the list. Click **Find** in the message to go to the agent. When GitHub merges the pull request, the agent cheers and its desk remembers the merge.
+
+Good to know:
+
+- The office uses the GitHub CLI (`gh`) on your computer. Install it, then run `gh auth login` one time. If `gh` is missing or not signed in, **Customize** tells you what to do.
+- The office finds the branch in the agent's git checkout. The branch must track a branch on `origin`, and `origin` must be on github.com. The office shows no pull request for `main`, `master`, `develop` or `trunk`, or for a fork.
+- The office asks GitHub only about the branches of agents in the office, at most 12, and only while an office window is on your screen.
+- It asks again each minute while the checks run, and for 10 minutes after a push. After that, it asks every 5 minutes. When the pull request is merged or closed, it stops.
+- About 5 seconds after an agent runs `git push`, `gh pr create` or `gh pr merge`, the office asks again.
+- If GitHub does not answer, the card shows the last reading and the time of that reading.
+- Only the office on this computer can turn this feature on or off. A phone or tablet that you connect shows the pull requests, but not the switch.
 
 ## Jumping to an agent's chat
 

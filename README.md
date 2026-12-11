@@ -41,6 +41,7 @@ Building from source, other platforms and troubleshooting are in **[INSTALL.md](
 
 - **Heads-ups:** two agents editing one file, an agent going in circles, a filling context window. [More](docs/features.md#heads-ups)
 - **Review changes:** see each checkout's changed files and diffs without leaving the office. [More](docs/features.md#reviewing-what-changed)
+- **Pull requests:** see the pull request of each agent's branch, with its checks and review, and know when the checks fail. Off by default. [More](docs/features.md#pull-requests-and-checks)
 
 **Make it yours**
 
@@ -66,7 +67,7 @@ The app is signed and notarized by Apple. To build it yourself, see [INSTALL.md]
 
 ## Privacy and security
 
-- Everything stays on your computer: the office listens only on `127.0.0.1`. If you open it through a tunnel, the tunnel's provider can see the traffic ([Other devices](docs/remote-access.md#before-you-start-privacy)).
+- Everything stays on your computer: the office listens only on `127.0.0.1`. If you open it through a tunnel, the tunnel's provider can see the traffic ([Other devices](docs/remote-access.md#before-you-start-privacy)). If you turn on pull requests, the office asks GitHub about your agents' branches through `gh` ([Pull requests and checks](docs/features.md#pull-requests-and-checks)).
 - Hooks never block or change what an agent does.
 - Two keys keep other accounts and web pages out.
 

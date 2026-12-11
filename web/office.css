@@ -327,6 +327,15 @@ details.cust-agent[open] summary::after{transform:rotate(180deg)}
 .code .del{background:color-mix(in srgb,var(--s-err) 15%,transparent);color:var(--ink-2)}
 .code .hunk{color:var(--muted);background:color-mix(in srgb,var(--line) 45%,transparent)}
 .chg-warn{color:color-mix(in srgb,var(--s-wait) 70%,var(--ink))}
+.d-pr{display:flex;align-items:center;gap:var(--sp-2);min-width:0;font:400 var(--fs-body)/16px var(--font-b);color:var(--muted)}
+.pr-dot{flex:none;width:8px;height:8px;border-radius:50%;background:var(--c)}
+.pr-text{display:grid;flex:1;min-width:0}
+.pr-text span{color:var(--ink);font-size:var(--fs-body-lg);line-height:17px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pr-text small{font-size:var(--fs-body);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pr-link{flex:none;display:grid;place-items:center;width:28px;height:28px;border-radius:var(--r-sm);color:var(--muted)}
+.pr-link:hover{color:var(--ink);background:var(--panel-2)}
+.pr-fail{flex:none;align-self:center;width:8px;height:8px;border-radius:50%;background:var(--s-err)}
+.note code{font:400 var(--fs-caption)/16px var(--font-m);color:var(--ink)}
 .review{width:min(980px,calc(100% - 32px));height:min(720px,calc(100% - 32px));padding:0;border:1px solid var(--line);border-radius:var(--r-lg);color:var(--ink);background:var(--panel);box-shadow:var(--e-2);font:400 var(--fs-body-lg)/18px var(--font-b);overflow:hidden}
 .review[open]{display:flex;flex-direction:column}
 .review::backdrop{background:rgba(11,17,20,.4);-webkit-backdrop-filter:blur(2px);backdrop-filter:blur(2px)}

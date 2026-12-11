@@ -46,6 +46,13 @@ function readCheckout(cwd) {
   }
   return cwd;
 }
+// The same rule, for the folders prs.js runs git in. readCheckout keeps its own copy of the check right before the
+// read, where code scanning can see it.
+export function trustedFolder(cwd) {
+  if (typeof cwd !== 'string' || !path.isAbsolute(cwd) || cwd.split(/[\\/]/).includes('..')) return false;
+  const dir = path.resolve(cwd);
+  return [os.homedir(), os.tmpdir()].some(root => root && dir.startsWith(root + path.sep));
+}
 
 // T3 Code runs delegates in ~/.t3/worktrees/<project>/t3-<id>: name those after the project, not the id, even once the worktree is gone.
 export function projectName(cwd) {

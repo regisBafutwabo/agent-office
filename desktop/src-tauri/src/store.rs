@@ -125,7 +125,7 @@ pub fn main_checkout(cwd: &str) -> String {
 
 /// cwd comes from a hook payload, so only a plain absolute folder inside the home or temp folder is read.
 /// A repo elsewhere (another disk, /opt) keeps its worktrees on floors of their own. Matches bridge/store.js readCheckout.
-fn trusted_folder(cwd: &Path) -> bool {
+pub fn trusted_folder(cwd: &Path) -> bool {
     let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from);
     cwd.is_absolute() && !cwd.components().any(|c| c == Component::ParentDir)
         && home.into_iter().chain([std::env::temp_dir()]).any(|root| cwd.starts_with(&root) && cwd != root)

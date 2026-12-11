@@ -13,11 +13,13 @@ function connectLive() {
   live.ws = ws;
   ws.onopen = () => { live.connected = live.everConnected = true; live.openedAt = Date.now(); clearTimeout(fallback); setModeLine(); sendPresence(); loadSetup();
     if (musicOn) ws.send(JSON.stringify({ type: 'music', on: true }));
-    if (uiPrefs.code === false) ws.send(JSON.stringify({ type: 'code', show: false })); };
+    if (uiPrefs.code === false) ws.send(JSON.stringify({ type: 'code', show: false }));
+    if (readUi().prs === true) ws.send(JSON.stringify({ type: 'prs', on: true })); };   // read now: another tab may have turned it off
   ws.onmessage = m => { let msg; try { msg = JSON.parse(m.data); } catch (_) { return; }
     if (msg.type === 'snapshot') onSnapshot(msg); else if (msg.type === 'event') onLiveEvent(msg.event, false);
     else if (msg.type === 'focus-result') toast(msg.message);
     else if (msg.type === 'code') setCodeOn(!!msg.show);
+    else if (msg.type === 'prs') onPrs(msg, false);
     else if (msg.type === 'music') music = musicOn && msg.music || null;
     else if (msg.type === 'setup') loadSetup();
     else if (msg.type === 'rescanned') rescanned();

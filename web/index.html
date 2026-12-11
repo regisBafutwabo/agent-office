@@ -171,7 +171,9 @@
       <h3>Privacy</h3>
       <div class="toggles">
         <label title="Off: the office keeps and shows file names only, never the lines an agent changed."><input type="checkbox" id="opt-code" checked> Show code in agent cards and reviews</label>
+        <label class="live-only" id="prs-opt" title="On: the office asks GitHub, through the GitHub CLI (gh) on this computer, about the branches your agents pushed. Off: it asks GitHub nothing."><input type="checkbox" id="opt-prs"> Show each agent's pull request and checks (asks GitHub through gh)</label>
       </div>
+      <p class="note live-only" id="prs-problem" hidden></p>
       <h3 class="live-only" id="devices-title" hidden>Other devices</h3>
       <div class="devices live-only" id="devices" hidden>
         <p>See this office on your phone, tablet or TV, from anywhere.</p>
@@ -208,6 +210,7 @@
         <div class="chg-edit" id="chg-edit" hidden><header id="chg-edit-head"></header><div class="code" id="chg-edit-code" hidden></div></div>
         <div class="chg-warn" id="chg-warn" hidden></div>
       </div>
+      <div class="d-pr" id="d-pr" hidden></div>
       <details class="d-mem" id="d-mem" hidden><summary id="d-mem-sum"></summary><ol id="d-mem-list"></ol></details>
       <div class="perm" id="d-perm" hidden>
         <div class="perm-head">Wants to run <b id="d-perm-tool"></b></div>
@@ -355,6 +358,7 @@
 <script src="js/update.js"></script>
 <script src="vendor/qrcode.js"></script>
 <script src="js/devices.js"></script>
+<script src="js/prs.js"></script>
 <script src="js/tour.js"></script>
 <script src="js/connection.js"></script>
 <script src="js/boot.js"></script>

@@ -184,6 +184,7 @@ function onSnapshot(msg) {
   if (!live.gotSnapshot) { live.gotSnapshot = true; rosterEl._html = null; uiDirty = true; setTimeout(setModeLine); }
   onOutdatedHooks(msg.outdatedHooks);
   setCodeOn(msg.showCode !== false);
+  onPrs(msg.prs, true);
   musicSupported = !!msg.musicSupported; music = musicOn && msg.music || null; updateMusicBtn();
   const ids = new Set(msg.sessions.map(s => s.id));
   for (const [id, a] of live.byId) if (!ids.has(id)) leaveOffice(a);
