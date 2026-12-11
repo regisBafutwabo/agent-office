@@ -83,6 +83,7 @@ Agents from other tools show that they need permission, but you answer them in t
 Open the office after a break, come back to its tab, or get your connection back after two minutes or more, and a card lists what happened meanwhile:
 
 - who finished, merged work, had commands fail, or had subagents report back
+- agents that went quiet and sent no news after that
 - sessions that ended
 - agents that started editing the same file
 
@@ -90,13 +91,14 @@ Click a line to go to that agent, or **Dismiss** the card. The recap reaches bac
 
 ## Heads-ups
 
-The office points out three things before they bite:
+The office points out four things before they bite:
 
 - **Same file:** two agents edited the same file within 5 minutes. A red bar joins them, and both cards say who else is editing it, since one may overwrite the other's work. The warning survives a reload until it is 5 minutes old.
 - **Going in circles:** the same tool call (say, `npm test`) failed 3 times without once working. The agent raises its hand with a red marker and a "?" on its face. A new prompt, a passing run or finishing clears it. Reloading the page forgets it.
+- **Gone quiet:** an agent shows as working, but sends no news for 5 minutes. For a command, the limit is 10 minutes, or the command's own time limit plus 1 minute. The command may wait for an answer in the agent's own window, or the agent stopped. The agent sits still with its hands over the keys and a "…" bubble. Its card tells you to open it and check. Its next news clears the heads-up. A main agent that waits for its subagents doesn't go quiet, because each subagent has its own clock. Agents from tools that report only whole turns never go quiet. To stop the alert, clear **Tell me when a working agent goes quiet** in **Customize**. The heads-up stays.
 - **Memory:** a cup on each Claude Code agent's name tag drains as its chat fills the context window, and the card shows the token count. At 80% you get a heads-up that Claude Code will compact it soon. Transcripts don't say how big the window is, so the office assumes 200k until a chat holds more, then 1M.
 
-The first two don't count toward the menu-bar badge.
+The first three don't count toward the menu-bar badge.
 
 ## Reactions and desk memories
 

@@ -62,6 +62,22 @@ function setStuck(a, v, replay) {
 // How worked up a stuck agent looks: 0 calm, 1 hands on its head, 2 pacing. Only the scene shows this; the panels keep saying it plainly.
 const panicOf = a => !a.stuck || !a.busy || a.state === 'waiting' ? 0 : a.stuck.n >= PACE_AFTER ? 2 : 1;
 function unstick(a) { if (a.fails) a.fails.clear(); if (a.stuck) setStuck(a, null); }
+// An agent that says it works but sent no news for a while: a command that hangs, or an agent that died. The office's
+// server decides (store.js quiet) and sends a Quiet event; the agent's next event ends it. Customize can mute the alert.
+const quietOn = () => uiPrefs.quiet !== false;
+// What it last started, in words: the command itself, or the tool and what it was given.
+const quietCall = q => q.tool === 'Bash' && q.summary || [q.tool, q.summary].filter(Boolean).join(' ');
+const quietMin = (q, now = serverNow()) => Math.max(1, Math.round((now - q.since) / 60000));
+const quietNews = (q, now) => `No news for ${quietMin(q, now)} min${quietCall(q) ? ` · last started ${quietCall(q)}` : ''}`;
+function setQuiet(a, q, replay, at) {
+  if (!q && !a.quiet) return;
+  const was = a.quiet; a.quiet = q; a.pose = poseFor(a); a.labelDirty = true; uiDirty = true; detailDirty = true;
+  if (!q || was || replay) return;
+  emit(a, 'Quiet', quietNews(q, at), at);
+  if (!quietOn()) return;
+  toast({ title: `${a.name} has gone quiet`, detail: quietNews(q, at) }, openOrFind(a), null, a, 'waiting');
+  chime('needs', a.parent || a); nudgeTitle(`◌ ${a.name} has gone quiet`);
+}
 const ctxShare = c => c && c.max ? clamp(c.used / c.max, 0, 1) : 0;
 const ctxColor = c => { const k = ctxShare(c); return k >= CTX_WARN ? LOST : k >= .5 ? STATUS.waiting.hex : STATUS.done.hex; };
 const kTok = n => n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : `${Math.round(n / 1000)}k`;
@@ -232,6 +248,8 @@ function nudgeTitle(text) { if (!document.hidden) return; unseen.unshift(text); 
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { unseen.length = 0; document.title = baseTitle; } });
 $('#opt-sound').checked = soundOn();
 $('#opt-sound').onchange = e => { uiPrefs.sound = e.target.checked; saveUi(); if (e.target.checked) { const a = agents.find(x => x.kind === 'main'); if (a) chime('done', a, true); } };
+$('#opt-quiet').checked = quietOn();
+$('#opt-quiet').onchange = e => { uiPrefs.quiet = e.target.checked; saveUi(); };
 
 // A finished subagent stays at its seat until its main agent has come over and looked at the work, like a senior dev
 // reading over a junior's shoulder. The main agent lets it go once it moves on (its next tool call, reply or stop).
