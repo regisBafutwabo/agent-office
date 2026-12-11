@@ -138,3 +138,23 @@ test('a rough stretch gets a line of office gossip under the plain facts', async
   await page.locator('#recap-bell').evaluate(() => { missedSince = 1; missedUntil = serverNow(); refreshMissed(); showRecap(); });
   await expect(r.locator('.need-quip')).toHaveText(quip);   // drawn again, the same quip
 });
+
+test.describe('with agents that go quiet in 1.5 s', () => {
+  test.use({ scanMs: 200, quietMs: 1500 });
+  test('an agent that went quiet while you were away is in the recap, unless news came after', async ({ page, office }) => {
+    await page.addInitScript(t => localStorage.setItem('agent-office:seen', String(t)), Date.now() - 30 * 60 * 1000);
+    const recent = async () => (await (await fetch(`${office.url}/api/state`, { headers: { Authorization: `Bearer ${office.key}` } })).json()).recent;
+    const npmTest = { tool_name: 'Bash', tool_input: { command: 'npm test' } };
+    for (const id of ['w1', 'w2']) {
+      await start(office, id, id === 'w1' ? 'Run the e2e suite' : 'Fix the build');
+      await office.hook({ hook_event_name: 'PreToolUse', session_id: id, cwd, ...npmTest });
+    }
+    await expect.poll(async () => (await recent()).filter(e => e.type === 'Quiet').length).toBe(2);
+    await office.hook({ hook_event_name: 'PostToolUse', session_id: 'w2', cwd, ...npmTest, tool_response: {} });
+    await office.hook({ hook_event_name: 'Stop', session_id: 'w2', cwd });
+    await open(page, office);
+    await page.locator('#recap-bell').click();
+    await expect(page.locator('#recap .recap-row', { hasText: 'Run the e2e suite' }).locator('.need-what')).toHaveText('went quiet during npm test');
+    await expect(page.locator('#recap .recap-row', { hasText: 'Fix the build' }).locator('.need-what')).toHaveText('finished');
+  });
+});

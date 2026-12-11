@@ -15,10 +15,11 @@ const freePort = () => new Promise(r => { const s = net.createServer().listen(0,
 export const test = base.extend({
   scanMs: [undefined, { option: true }],   // how often the bridge looks for running chats (default 10 s)
   prMs: [undefined, { option: true }],     // how often the bridge reads branches and pull requests (default 5 s)
-  office: async ({ scanMs, prMs }, use) => {
+  quietMs: [undefined, { option: true }],  // how long an agent at work may send no news before it goes quiet (default minutes)
+  office: async ({ scanMs, prMs, quietMs }, use) => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-office-e2e-')), data = path.join(root, 'data'), port = await freePort();
     const ghDir = path.join(root, 'gh'); fs.mkdirSync(ghDir);
-    const child = spawn(process.execPath, [SERVER], { env: { ...process.env, HOME: path.join(root, 'home'), AGENT_OFFICE_DATA: data, AGENT_OFFICE_PACKS: path.join(root, 'packs'), AGENT_OFFICE_PORT: String(port), AGENT_OFFICE_HOST: '127.0.0.1', PATH: FAKE_GH + path.delimiter + process.env.PATH, FAKE_GH_DIR: ghDir, ...(scanMs ? { AGENT_OFFICE_SCAN_MS: String(scanMs) } : {}), ...(prMs ? { AGENT_OFFICE_PR_MS: String(prMs) } : {}) }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, [SERVER], { env: { ...process.env, HOME: path.join(root, 'home'), AGENT_OFFICE_DATA: data, AGENT_OFFICE_PACKS: path.join(root, 'packs'), AGENT_OFFICE_PORT: String(port), AGENT_OFFICE_HOST: '127.0.0.1', PATH: FAKE_GH + path.delimiter + process.env.PATH, FAKE_GH_DIR: ghDir, ...(scanMs ? { AGENT_OFFICE_SCAN_MS: String(scanMs) } : {}), ...(prMs ? { AGENT_OFFICE_PR_MS: String(prMs) } : {}), ...(quietMs ? { AGENT_OFFICE_QUIET_MS: String(quietMs) } : {}) }, stdio: ['ignore', 'pipe', 'pipe'] });
     let log = ''; child.stdout.on('data', d => { log += d; }); child.stderr.on('data', d => { log += d; });
     await expect.poll(() => log, { timeout: 15_000 }).toContain('Waiting for');
     const key = fs.readFileSync(path.join(data, 'ui-token'), 'utf8').trim(), url = `http://127.0.0.1:${port}`;

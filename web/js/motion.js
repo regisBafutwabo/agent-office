@@ -292,6 +292,7 @@ function updateAgent(a, dt, sdt) {
       else { bob = Math.abs(Math.sin(t * STRIDE.walk)) * .06; l = Math.sin(t * STRIDE.walk) * .6; r = carrying ? -l * .3 : -l; }   // the laptop arm swings less
       break;
     case 'type': l = -1.15 + Math.sin(t * 17) * .13; r = -1.15 + Math.sin(t * 17 + 1.7) * .13; tilt = .12; break;
+    case 'frozen': l = r = -1.15; tilt = .12; break;         // gone quiet: hands held still where it types
     case 'think': tilt = Math.sin(t * 1.4) * .12 - .05; r = -2.1; l = -.15; bob = Math.sin(t * 2) * .015; break;
     case 'read': l = r = -.95; tilt = .28; bob = Math.sin(t * 1.5) * .01; break;
     case 'raise': r = -2.95; rz = Math.sin(t * 8) * .35; bob = Math.abs(Math.sin(t * 4)) * .05; tilt = -.1; break;
@@ -315,10 +316,11 @@ function updateAgent(a, dt, sdt) {
     default: bob = Math.sin(t * 2) * .015; l = r = -.06;
   }
   if (onLaptop && a.lapSpot !== a.spot) { a.lapSpot = a.spot; a.lap = laptopAt(a, a.spot); a.laptop.position.y = a.lap.y; a.laptop.position.z = a.lap.z; }
-  if (pose === 'type' && !moving && a.spot && a.spot.keys && !onLaptop && a.keysSpot !== a.spot) { a.keysSpot = a.spot; a.keys = keysAt(a, a.spot); }
-  const typeOn = pose !== 'type' || moving ? null : onLaptop ? a.lap.type : a.spot && a.spot.keys ? a.keys : null;
+  const keyed = pose === 'type' || pose === 'frozen';
+  if (keyed && !moving && a.spot && a.spot.keys && !onLaptop && a.keysSpot !== a.spot) { a.keysSpot = a.spot; a.keys = keysAt(a, a.spot); }
+  const typeOn = !keyed || moving ? null : onLaptop ? a.lap.type : a.spot && a.spot.keys ? a.keys : null;
   if (typeOn) {                                            // hands on the keys, not the air in front of them
-    const T = typeOn, j = Math.sin(t * 17) * .07, k2 = Math.sin(t * 17 + 1.7) * .07;
+    const T = typeOn, still = pose === 'frozen', j = still ? 0 : Math.sin(t * 17) * .07, k2 = still ? 0 : Math.sin(t * 17 + 1.7) * .07;
     l = T.x + j; r = T.x + k2; lz = T.z + .12; rz = -T.z - .12; ls = rs = T.s; le = re = T.e;
     if (!onLaptop) lean = LEAN;                             // at a desk: lean in over the keyboard
   }
@@ -328,7 +330,7 @@ function updateAgent(a, dt, sdt) {
   a.brewing = atBar && now - (a.arrivedAt || 0) < BREW_MS;
   if (atBar && !a.brewing) a.coffeeUntil = now + COFFEE_MS;
   const hasCoffee = !!a.coffee && !a.onRoof && !a.brewing && now < (a.coffeeUntil || 0);
-  const holdsCup = hasCoffee && !['type', 'read', 'raise', 'frazzled', 'pace', 'shoot', 'cheer', 'dance', 'arcade', 'play'].includes(pose);
+  const holdsCup = hasCoffee && !['type', 'frozen', 'read', 'raise', 'frazzled', 'pace', 'shoot', 'cheer', 'dance', 'arcade', 'play'].includes(pose);
   // Hands busy: set the cup down on the table (or the seat) and pick it up again after.
   let cupDown = false;
   if (hasCoffee && !holdsCup && !moving && a.spot) {
@@ -437,7 +439,8 @@ function updateAgent(a, dt, sdt) {
     if (a.spot && a.spot.screen && !a.gone && a.floor === curFloor) a.spot.screen.color.set(flash); }
   a.lightMat.color.set(waiting && Math.sin(performance.now() / 140) < 0 ? '#5A4420' : STATUS[a.state].hex);
   if (a.antennaMat) a.antennaMat.color.set(STATUS[a.state].hex);
-  a.blinkIn -= dt; if (a.blinkIn <= 0) { a.blink = .13; a.blinkIn = rand(2.2, 5); } a.blink = Math.max(0, a.blink - dt);
+  if (pose !== 'frozen') a.blinkIn -= dt;   // staring: no blinking
+  if (a.blinkIn <= 0) { a.blink = .13; a.blinkIn = rand(2.2, 5); } a.blink = Math.max(0, a.blink - dt);
   a.faceT += dt; if (g.visible && a.faceT > 1 / 12) { a.faceT = 0; drawFace(a); }   // 12 fps is plenty for a face and light on phones/VR
   a.selRing.visible = a === selected;
   if (a === selected) a.selRing.material.color.set(sceneT.dark ? '#FFFFFF' : '#15212A');

@@ -35,6 +35,7 @@ function delegatedSub(boss, s, instant) {
 function onDelegatedEvent(e, s, boss, replay) {
   const sub = delegatedSub(boss, s, replay);
   const who = e.agentId ? liveSub(boss, `${sub.agentId}/${e.agentId}`, e.agentType, replay, e.agentTask) : sub;   // its own subagents
+  setQuiet(who, null);                                       // news from it: not quiet any more (store.js ingest)
   const label = `${e.tool || ''}${e.summary ? ' ' + e.summary : ''}`;
   if (!['Stop', 'SessionEnd', 'SubagentStop'].includes(e.type) && !boss.exiting) comeBack(who, 'thinking', 'Back to work');
   switch (e.type) {
@@ -64,6 +65,12 @@ function onDelegatedEvent(e, s, boss, replay) {
 
 function onLiveEvent(e, replay) {
   if (!replay) logEvents([e]);
+  if (e.type === 'Quiet') {                                  // no news from it for a while (store.js quiet)
+    const d = !live.byId.has(e.sessionId) && delegatedSubs.get(e.sessionId), main = d ? d.sub : live.byId.get(e.sessionId);
+    const who = main && (!e.agentId ? main : d ? d.boss.subs.get(`${d.sub.agentId}/${e.agentId}`) : main.subs.get(e.agentId));
+    if (who && !who.gone) setQuiet(who, { since: e.since, tool: e.tool, summary: e.summary }, replay, e.at);
+    return;
+  }
   if (e.replacesSessionId) evict(e.replacesSessionId);
   const s = e.session;
   const boss = delegator(s);
@@ -88,6 +95,7 @@ function onLiveEvent(e, replay) {
   if ('merged' in s) a.merged = !!s.merged;
   a.permissionMode = s.permissionMode; a.reported = [s.status, s.activity];
   const who = e.agentId ? liveSub(a, e.agentId, e.agentType, replay, e.agentTask) : a;
+  setQuiet(who, null);                                        // news from it: not quiet any more (store.js ingest)
   const label = `${e.tool || ''}${e.summary ? ' ' + e.summary : ''}`;
   const agentResult = e.type.startsWith('PostToolUse') && (e.tool === 'Task' || e.tool === 'Agent');
   if (who === a && a.review && !agentResult) a.reviewDone = true;                       // the main agent moved on: let the subagent go
@@ -190,8 +198,8 @@ function onSnapshot(msg) {
     a.merged = !!s.merged;
     if (s.messages) a.messages = s.messages;
     setContext(a, s.context, true);
-    applyStatus(a, s.status, s.activity); a.reported = [s.status, s.activity];
-    for (const sub of s.subagents || []) { const x = liveSub(a, sub.id, sub.type, true, sub.task); if (!a.exiting) comeBack(x, sub.status, sub.activity); applyStatus(x, sub.status, sub.activity); }
+    applyStatus(a, s.status, s.activity); a.reported = [s.status, s.activity]; setQuiet(a, s.quiet || null, true);
+    for (const sub of s.subagents || []) { const x = liveSub(a, sub.id, sub.type, true, sub.task); if (!a.exiting) comeBack(x, sub.status, sub.activity); applyStatus(x, sub.status, sub.activity); setQuiet(x, sub.quiet || null, true); }
     // Finished while the page was disconnected (the Mac slept, the app restarted): its SubagentStop never reached us.
     const still = new Set((s.subagents || []).map(x => x.id));
     for (const [id, sub] of a.subs) if (!still.has(id) && !id.startsWith('session:') && !sub.awaitingReview) leaveOffice(sub, `Reported back to ${a.name}`);
@@ -201,15 +209,15 @@ function onSnapshot(msg) {
     const boss = delegator(s);
     if (!boss) { seat(s); continue; }                      // the agent that handed it the task isn't here: a teammate of its own
     if (s.status === 'done') { const d = delegatedSubs.get(s.id); if (d && !d.sub.awaitingReview) leaveOffice(d.sub, `Reported back to ${boss.name}`); continue; }
-    const sub = delegatedSub(boss, s, true); if (!boss.exiting) comeBack(sub, s.status, s.activity); applyStatus(sub, s.status, s.activity);
-    for (const x of s.subagents || []) { const y = liveSub(boss, `${sub.agentId}/${x.id}`, x.type, true, x.task); applyStatus(y, x.status, x.activity); }
+    const sub = delegatedSub(boss, s, true); if (!boss.exiting) comeBack(sub, s.status, s.activity); applyStatus(sub, s.status, s.activity); setQuiet(sub, s.quiet || null, true);
+    for (const x of s.subagents || []) { const y = liveSub(boss, `${sub.agentId}/${x.id}`, x.type, true, x.task); applyStatus(y, x.status, x.activity); setQuiet(y, x.quiet || null, true); }
   }
   for (const [id, d] of delegatedSubs) if (!ids.has(id) && !d.sub.awaitingReview) { leaveOffice(d.sub, `Reported back to ${d.boss.name}`); delegatedSubs.delete(id); }
   for (const e of msg.recent || []) {                       // refill the feed without replaying movement
     const d = !live.byId.has(e.sessionId) && delegatedSubs.get(e.sessionId);
     const a = d ? d.boss : live.byId.get(e.sessionId); if (!a) continue;
     const who = d ? (e.agentId && a.subs.get(`${d.sub.agentId}/${e.agentId}`)) || d.sub : e.agentId && a.subs.get(e.agentId) || a;
-    const detail = e.prompt ? `"${e.prompt}"` : e.message || `${e.tool || ''}${e.summary ? ' ' + e.summary : ''}` || e.type;
+    const detail = e.type === 'Quiet' ? quietNews(e, e.at) : e.prompt ? `"${e.prompt}"` : e.message || `${e.tool || ''}${e.summary ? ' ' + e.summary : ''}` || e.type;
     emit(who, e.type, detail, e.at);
     if (e.type === 'PostToolUse') noteWork(who, e);              // so a reopened office still knows each agent's last edit
     // and which files two agents share; a subagent that has left can't be told from its parent, so its edits are skipped
