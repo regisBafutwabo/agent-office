@@ -350,7 +350,7 @@ test('malformed URLs, bodies and socket messages are refused without stopping th
   assert.equal((await request('GET', '/api/app-icon/%ZZ.png')).status, 400);
   assert.equal((await request('GET', '/packs/kit/%ZZ')).status, 403);
   await alive();
-  for (const body of ['{', 'null', '5', '"x"', '[1]', ''])
+  for (const body of ['{', 'null', '5', '"x"', '[1]', '', '{} x', '{}{}'])
     assert.equal((await request('POST', '/hook', { headers: hookHeaders(), body })).status, 400, body);
   for (const body of ['{', 'null', '[]'])
     assert.equal((await request('POST', '/permission', { headers: hookHeaders(), body })).status, 400, body);
@@ -656,7 +656,7 @@ test('the page runs only its own scripts: inline ones by hash, files from this o
   const csp = r.headers['content-security-policy'];
   const script = csp.split(';').map(s => s.trim()).find(s => s.startsWith('script-src '));
   assert.ok(!/unsafe-inline|unsafe-eval|\*|https?:/.test(script), script);
-  const inline = [...r.text.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => `'sha256-${crypto.createHash('sha256').update(m[1]).digest('base64')}'`);
+  const inline = r.text.split('<script>').slice(1).map(s => `'sha256-${crypto.createHash('sha256').update(s.split('</script>')[0]).digest('base64')}'`);
   assert.ok(inline.length >= 1);
   for (const h of inline) assert.ok(script.includes(h), h);
   const tags = r.text.replace(/document\.write\([^)]*\)/g, '');

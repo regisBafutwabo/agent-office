@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 // Agent Office bridge: receives Claude Code hook events, serves the 3D office, and streams live state over WebSocket.
 import http from 'node:http';
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,7 +14,7 @@ import { pollOllama } from './ollama.js';
 import { listPacks, packFile, packsFolder, openPacksFolder, PACK_HEADERS } from './packs.js';
 import { changes, fileDiff, rootOf } from './changes.js';
 import { PullRequests } from './prs.js';
-import { credentials, dataDir, same, hostOk, originOk, parsePublicUrl, publicUrl, savePublicUrl, publicOk, visitorHttps, bearer, hookToken, wsToken, CODES, codeKind, issueCode, redeemCode, wrongCodes, pairingClient, WS_PROTOCOL } from './auth.js';
+import { credentials, dataDir, same, hostOk, originOk, parsePublicUrl, publicUrl, savePublicUrl, publicOk, visitorHttps, bearer, hookToken, wsToken, CODES, codeKind, issueCode, redeemCode, wrongCodes, pairingClient, WS_PROTOCOL, inlineScriptHashes } from './auth.js';
 import { outdatedPlugin } from './upgrade.js';
 import { threadsGone } from './t3.js';
 
@@ -78,7 +77,6 @@ const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.
 // the inline ones it shipped with (by hash) and files from this office, so markup that slips into the page can't run
 // code or read its key. desktop/src-tauri/src/server.rs sends the same policy. Its socket is wss:// through the
 // tunnel: Safari doesn't count wss:// as 'self' for an https page.
-const inlineScriptHashes = html => [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => `'sha256-${crypto.createHash('sha256').update(m[1]).digest('base64')}'`);
 const pagePolicy = (html, socket) => [
   "default-src 'self'", `script-src 'self' ${inlineScriptHashes(html).join(' ')}`,
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com", "font-src 'self' https://fonts.gstatic.com",
