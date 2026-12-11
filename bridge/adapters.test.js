@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { normalize, claudeTool, APPROVALS } from './adapters.js';
+import { normalize, claudeTool, answerFor } from './adapters.js';
 import { Store } from './store.js';
 
 test('passes Claude Code payloads through untouched', () => {
@@ -27,10 +27,10 @@ test('the office answers Claude Code and Codex permission requests in the shape 
   const allow = { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'allow' } } };
   const deny = { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'deny', message: 'Denied from Agent Office' } } };
   for (const agent of ['claude-code', 'codex']) {
-    assert.deepEqual(APPROVALS.get(agent)('allow'), allow, agent);
-    assert.deepEqual(APPROVALS.get(agent)('deny'), deny, agent);
+    assert.deepEqual(answerFor(agent)('allow'), allow, agent);
+    assert.deepEqual(answerFor(agent)('deny'), deny, agent);
   }
-  for (const agent of ['gemini', 'cursor', 'factory', 'copilot', 'qwen', 'constructor']) assert.equal(APPROVALS.get(agent), undefined, agent);
+  for (const agent of ['gemini', 'cursor', 'factory', 'copilot', 'qwen', 'constructor', '__proto__']) assert.equal(answerFor(agent), null, agent);
 });
 
 test('Codex: spawn_agent launches a subagent titled by its task_name', () => {

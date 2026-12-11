@@ -157,7 +157,7 @@ Aider has no hooks. The closest option is `--notifications-command` (fires when 
 1. Add a translator to `ADAPTERS` in `bridge/adapters.js` that returns a Claude-shaped payload, or `null` to ignore an event.
 2. Add a test with a sample payload in `bridge/adapters.test.js`.
 3. Add its display name to `AGENT_NAMES` in `web/js/live.js`, and a setup snippet here.
-4. To answer its permission requests from the office, add it to `APPROVALS` in `bridge/adapters.js` and to `approval()` in `desktop/src-tauri/src/adapters.rs`. Give the answer in the format that its hook reads. Do this only for a hook that runs just before the agent asks you. An empty answer must let the agent ask as usual.
+4. To answer its permission requests from the office, add it to `APPROVALS` in `bridge/adapters.js` and to `answer_for()` in `desktop/src-tauri/src/adapters.rs`. Give the answer in the format that its hook reads. Do this only for a hook that runs just before the agent asks you. An empty answer must let the agent ask as usual.
 
 ## Next steps
 

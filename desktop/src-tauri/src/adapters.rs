@@ -271,8 +271,8 @@ fn claude_decision(decision: &str) -> Value {
 
 /// For an agent whose permission hook the office can answer, the hook output that allows or denies. Codex reads
 /// Claude Code's shape (docs/adapters.md). Any other agent's request is only reported: the office answers it at once
-/// with nothing, so the agent asks as usual. Mirrors APPROVALS in bridge/adapters.js.
-pub fn approval(agent: &str) -> Option<fn(&str) -> Value> {
+/// with nothing, so the agent asks as usual. Mirrors answerFor in bridge/adapters.js.
+pub fn answer_for(agent: &str) -> Option<fn(&str) -> Value> {
     match agent {
         "claude-code" | "codex" => Some(claude_decision),
         _ => None,
@@ -344,10 +344,10 @@ mod tests {
         let allow = json!({ "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": { "behavior": "allow" } } });
         let deny = json!({ "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": { "behavior": "deny", "message": "Denied from Agent Office" } } });
         for agent in ["claude-code", "codex"] {
-            let answer = approval(agent).unwrap();
+            let answer = answer_for(agent).unwrap();
             assert_eq!((answer("allow"), answer("deny")), (allow.clone(), deny.clone()), "{agent}");
         }
-        for agent in ["gemini", "cursor", "factory", "copilot", "qwen"] { assert!(approval(agent).is_none(), "{agent}"); }
+        for agent in ["gemini", "cursor", "factory", "copilot", "qwen"] { assert!(answer_for(agent).is_none(), "{agent}"); }
     }
 
     #[test]

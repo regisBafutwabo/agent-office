@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { Store } from './store.js';
-import { normalize, APPROVALS } from './adapters.js';
+import { normalize, answerFor } from './adapters.js';
 import { focus, appIcon } from './focus.js';
 import { watchMusic } from './music.js';
 import { scan, archivedChats } from './discover.js';
@@ -136,7 +136,7 @@ async function handlePermission(req, res, url) {
   let raw;
   try { raw = JSON.parse(await readBody(req)); } catch { res.writeHead(400); res.end(); return; }
   if (!isObject(raw)) { res.writeHead(400); res.end(); return; }
-  const agent = agentOf(req, url), payload = normalize(agent, raw), answer = APPROVALS.get(agent);
+  const agent = agentOf(req, url), payload = normalize(agent, raw), answer = answerFor(agent);
   const event = payload && store.ingest(payload, req.headers['x-agent-office-entrypoint'], req.headers['x-agent-office-project'], agent, originOf(req));
   if (event) broadcast({ type: 'event', event });
   if (!event || !answer || watchers() === 0) { res.writeHead(204); res.end(); return; }

@@ -163,7 +163,8 @@ function antigravity(p) {
 // with nothing, so the agent asks as usual.
 const claudeDecision = decision => ({ hookSpecificOutput: { hookEventName: 'PermissionRequest',
   decision: decision === 'allow' ? { behavior: 'allow' } : { behavior: 'deny', message: 'Denied from Agent Office' } } });
-export const APPROVALS = new Map([['claude-code', claudeDecision], ['codex', claudeDecision]]);
+const APPROVALS = { 'claude-code': claudeDecision, codex: claudeDecision };
+export const answerFor = agent => Object.hasOwn(APPROVALS, agent) ? APPROVALS[agent] : null;   // only its own entries, as in normalize()
 
 export function normalize(agent, payload, event) {
   // Only the table's own entries: a hook may name itself "__proto__" or "constructor", which every object has.

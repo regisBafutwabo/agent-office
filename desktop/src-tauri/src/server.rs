@@ -517,15 +517,15 @@ impl Drop for PendingGuard {
 }
 
 /// PermissionRequest hook: hold the request while someone is watching the office, so they can allow or deny it there.
-/// Returning no content means "no decision": the agent then shows its normal permission dialog. Only agents with an
-/// adapters::approval are held; the others, and every agent when nobody is watching, get no content at once.
+/// Returning no content means "no decision": the agent then shows its normal permission dialog. Only agents that
+/// adapters::answer_for knows are held; the others, and every agent when nobody is watching, get no content at once.
 async fn permission(State(st): State<AppState>, Query(query): Query<HashMap<String, String>>, headers: HeaderMap, body: Bytes) -> Response {
     let event = match ingest(&st, &headers, &query, &body).await {
         Ok(Some(e)) => e,
         Ok(None) => return StatusCode::NO_CONTENT.into_response(),
         Err(code) => return code.into_response(),
     };
-    let Some(answer) = adapters::approval(&agent_of(&headers, &query)) else { return StatusCode::NO_CONTENT.into_response() };
+    let Some(answer) = adapters::answer_for(&agent_of(&headers, &query)) else { return StatusCode::NO_CONTENT.into_response() };
     if st.watchers.load(Ordering::SeqCst) == 0 {
         return StatusCode::NO_CONTENT.into_response();
     }
