@@ -33,7 +33,7 @@ Building from source, other platforms and troubleshooting are in **[INSTALL.md](
 **Act on what needs you**
 
 - **Needs you:** one strip lists every agent waiting on you, from every tool. [More](docs/features.md#everything-that-needs-you)
-- **Approve from the office:** answer Claude Code's permission requests with **Allow** or **Deny**. [More](docs/features.md#approving-from-the-office)
+- **Approve from the office:** answer permission requests from Claude Code and Codex with **Allow** or **Deny**. [More](docs/features.md#approving-from-the-office)
 - **Jump to the chat:** one click opens the agent's exact chat, thread or terminal tab. [More](docs/features.md#jumping-to-an-agents-chat)
 - **While you were away:** come back to a short list of what finished, failed or clashed. [More](docs/features.md#while-you-were-away)
 
