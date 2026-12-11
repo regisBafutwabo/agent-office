@@ -158,6 +158,13 @@ function antigravity(p) {
   }
 }
 
+// Agents whose permission hook the office can answer, and the hook output that allows or denies. Codex reads
+// Claude Code's shape (docs/adapters.md). Any other agent's request is only reported: the office answers it at once
+// with nothing, so the agent asks as usual.
+const claudeDecision = decision => ({ hookSpecificOutput: { hookEventName: 'PermissionRequest',
+  decision: decision === 'allow' ? { behavior: 'allow' } : { behavior: 'deny', message: 'Denied from Agent Office' } } });
+export const APPROVALS = new Map([['claude-code', claudeDecision], ['codex', claudeDecision]]);
+
 export function normalize(agent, payload, event) {
   const out = (ADAPTERS[agent] || claudeLike)(payload || {}, event);
   if (!out || !out.session_id) return null;

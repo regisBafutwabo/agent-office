@@ -41,7 +41,7 @@ static SKELETON_UTILS: &[u8] = include_bytes!("../../../node_modules/three/examp
 /// How often to look for chats in the agents' logs (see discover.rs).
 const LOG_SCAN: Duration = Duration::from_secs(10);
 
-/// How long a watched office holds a permission request before Claude Code shows its own dialog.
+/// How long a watched office holds a permission request before the agent shows its own dialog.
 const APPROVAL_HOLD: Duration = Duration::from_secs(45);
 
 /// The largest message an office page may send over its WebSocket.
@@ -467,12 +467,18 @@ async fn set_public_url(State(st): State<AppState>, body: Bytes) -> Response {
     }
 }
 
+/// Which tool sent a hook: adapters/hook.sh and adapters/permission.sh name it; the Claude Code plugin doesn't.
+fn agent_of(headers: &HeaderMap, query: &HashMap<String, String>) -> String {
+    let named = headers.get("x-agent-office-agent").and_then(|v| v.to_str().ok()).filter(|v| !v.is_empty());
+    named.or(query.get("agent").map(String::as_str)).unwrap_or("claude-code").to_lowercase()
+}
+
 /// Other agents (Codex, Cursor, Gemini CLI…) send their own payloads through adapters/hook.sh with the tool's
 /// name in X-Agent-Office-Agent (or ?agent=); translate them to the Claude shape first.
 async fn ingest(st: &Shared, headers: &HeaderMap, query: &HashMap<String, String>, body: &Bytes) -> Result<Option<Value>, StatusCode> {
     let raw = serde_json::from_slice::<Value>(body).ok().filter(Value::is_object).ok_or(StatusCode::BAD_REQUEST)?;
     let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).filter(|v| !v.is_empty());
-    let agent = header("x-agent-office-agent").or(query.get("agent").map(String::as_str)).unwrap_or("claude-code").to_lowercase();
+    let agent = agent_of(headers, query);
     let Some(payload) = adapters::normalize(&agent, &raw, header("x-agent-office-event")) else { return Ok(None) };
     // A new chat's folder is read before the store's lock, on a blocking thread: in Documents it can wait on a prompt.
     let root = header("x-agent-office-project").or(payload["cwd"].as_str()).unwrap_or("").to_string();
@@ -511,13 +517,15 @@ impl Drop for PendingGuard {
 }
 
 /// PermissionRequest hook: hold the request while someone is watching the office, so they can allow or deny it there.
-/// Returning no content means "no decision": Claude Code then shows its normal permission dialog.
+/// Returning no content means "no decision": the agent then shows its normal permission dialog. Only agents with an
+/// adapters::approval are held; the others, and every agent when nobody is watching, get no content at once.
 async fn permission(State(st): State<AppState>, Query(query): Query<HashMap<String, String>>, headers: HeaderMap, body: Bytes) -> Response {
     let event = match ingest(&st, &headers, &query, &body).await {
         Ok(Some(e)) => e,
         Ok(None) => return StatusCode::NO_CONTENT.into_response(),
         Err(code) => return code.into_response(),
     };
+    let Some(answer) = adapters::approval(&agent_of(&headers, &query)) else { return StatusCode::NO_CONTENT.into_response() };
     if st.watchers.load(Ordering::SeqCst) == 0 {
         return StatusCode::NO_CONTENT.into_response();
     }
@@ -547,12 +555,7 @@ async fn permission(State(st): State<AppState>, Query(query): Query<HashMap<Stri
             broadcast(&st, json!({ "type": "event", "event": e }));
         }
     }
-    let decision_json = if decision == "allow" {
-        json!({ "behavior": "allow" })
-    } else {
-        json!({ "behavior": "deny", "message": "Denied from Agent Office" })
-    };
-    Json(json!({ "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": decision_json } })).into_response()
+    Json(answer(decision)).into_response()
 }
 
 /// Real app icons for the office (floor signs, lift, agent list): /api/app-icon/com.openai.codex.png. This computer
@@ -1272,6 +1275,37 @@ mod tests {
             std::thread::sleep(Duration::from_millis(100));
             // Nobody watching: Claude Code asks as usual, at once.
             assert_eq!(hook(port, "/permission", r#"{"hook_event_name":"PermissionRequest","session_id":"perm","cwd":"/tmp","tool_name":"Bash"}"#).0, 204);
+        }).await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_watched_office_holds_a_codex_request_for_an_answer_and_lets_another_agent_ask_as_usual_at_once() {
+        let port = serve().await;
+        tokio::task::spawn_blocking(move || {
+            let mut ws = page_ws(port);
+            ws.next("snapshot").unwrap();
+            ws.text(r#"{"type":"presence","visible":true}"#);
+            std::thread::sleep(Duration::from_millis(100));
+            let ask = move |agent: &str, session: &str| {
+                let body = json!({ "hook_event_name": "PermissionRequest", "session_id": session, "turn_id": "t1", "cwd": "/tmp", "tool_name": "Bash", "tool_input": { "command": "npm test" } }).to_string();
+                let (code, _, b) = request(port, "POST", "/permission", &[("X-Agent-Office-Token", HOOK), ("Content-Type", "application/json"), ("X-Agent-Office-Agent", agent)], body.as_bytes());
+                (code, b)
+            };
+            let asked = std::thread::spawn(move || ask("codex", "codex-perm"));
+            let approval = ws.next("approval").unwrap()["approval"].clone();
+            assert_eq!((approval["sessionId"].as_str(), approval["tool"].as_str(), approval["summary"].as_str()), (Some("codex:codex-perm"), Some("Bash"), Some("npm test")));
+            ws.text(&json!({ "type": "decide", "id": approval["id"], "decision": "allow" }).to_string());
+            let (code, body) = asked.join().unwrap();
+            assert_eq!(code, 200);
+            assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), json!({ "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": { "behavior": "allow" } } }));
+            // Qwen Code sends the same event, but the office doesn't answer for it: the request is reported, never held.
+            let started = Instant::now();
+            assert_eq!(ask("qwen", "qwen-perm").0, 204);
+            assert!(started.elapsed() < Duration::from_secs(2), "answered at once");
+            let state: Value = serde_json::from_str(&page(port, "GET", "/api/state", "").1).unwrap();
+            let qwen = state["sessions"].as_array().unwrap().iter().find(|s| s["id"] == "qwen:qwen-perm").cloned().unwrap();
+            assert_eq!(qwen["status"], "waiting");
+            assert!(state["approvals"].as_array().unwrap().is_empty());
         }).await.unwrap();
     }
 

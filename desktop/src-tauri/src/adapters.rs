@@ -264,6 +264,21 @@ fn adapt(agent: &str, p: &Value, event: Option<&str>) -> Option<Value> {
     }
 }
 
+fn claude_decision(decision: &str) -> Value {
+    let decision = if decision == "allow" { serde_json::json!({ "behavior": "allow" }) } else { serde_json::json!({ "behavior": "deny", "message": "Denied from Agent Office" }) };
+    serde_json::json!({ "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": decision } })
+}
+
+/// For an agent whose permission hook the office can answer, the hook output that allows or denies. Codex reads
+/// Claude Code's shape (docs/adapters.md). Any other agent's request is only reported: the office answers it at once
+/// with nothing, so the agent asks as usual. Mirrors APPROVALS in bridge/adapters.js.
+pub fn approval(agent: &str) -> Option<fn(&str) -> Value> {
+    match agent {
+        "claude-code" | "codex" => Some(claude_decision),
+        _ => None,
+    }
+}
+
 /// Returns a Claude-shaped payload with a namespaced session id, or None to ignore the event.
 pub fn normalize(agent: &str, payload: &Value, event: Option<&str>) -> Option<Value> {
     let mut out = adapt(agent, payload, event)?;
@@ -322,6 +337,17 @@ mod tests {
             "tool_input": { "input": "*** Begin Patch\n*** Update File: src/app.ts\n@@" } }), None).unwrap();
         assert_eq!((e["session_id"].as_str(), e["tool_name"].as_str(), e["tool_input"]["file_path"].as_str()), (Some("codex:c1"), Some("Edit"), Some("src/app.ts")));
         assert_eq!(normalize("codex", &json!({ "hook_event_name": "Interrupt", "session_id": "c1" }), None).unwrap()["hook_event_name"], "Stop");
+    }
+
+    #[test]
+    fn the_office_answers_claude_code_and_codex_permission_requests_in_the_shape_both_read_and_no_other_agent() {
+        let allow = json!({ "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": { "behavior": "allow" } } });
+        let deny = json!({ "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": { "behavior": "deny", "message": "Denied from Agent Office" } } });
+        for agent in ["claude-code", "codex"] {
+            let answer = approval(agent).unwrap();
+            assert_eq!((answer("allow"), answer("deny")), (allow.clone(), deny.clone()), "{agent}");
+        }
+        for agent in ["gemini", "cursor", "factory", "copilot", "qwen"] { assert!(approval(agent).is_none(), "{agent}"); }
     }
 
     #[test]
