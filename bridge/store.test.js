@@ -423,3 +423,91 @@ test('Multica tasks share their workspace floor and are named after the agent an
   const f = st.ingest({ ...base, session_id: 'm6', hook_event_name: 'UserPromptSubmit', prompt: 'Fix the cart' }, 'sdk-cli').session;
   assert.deepEqual([f.project, f.title, f.entrypoint, f.activity], ['shop', 'Fix the cart', 'sdk', 'Fix the cart']);
 });
+
+const MIN = 60 * 1000;
+// Backdates an agent's last news by `ms` and runs the rescan's check: what it reports as gone quiet.
+const quietAfter = (st, ms, who = st.sessions.get('s1')) => { who.lastEventAt = Date.now() - ms; return st.quiet().map(e => [e.type, e.agentId, e.tool, e.summary]); };
+const working = (st, call) => {
+  st.ingest({ ...base, hook_event_name: 'UserPromptSubmit', prompt: 'Fix the cart' });
+  st.ingest({ ...base, hook_event_name: 'PostToolUse', tool_name: 'Grep', tool_input: { pattern: 'total' } });
+  if (call) st.ingest({ ...base, hook_event_name: 'PreToolUse', ...call });
+};
+
+test('an agent at work with no news goes quiet: after 5 minutes thinking or on a tool, 10 on a command, or its timeout and a minute', () => {
+  for (const [call, minutes, tool, summary] of [
+    [null, 5, null, null],
+    [{ tool_name: 'Read', tool_input: { file_path: '/Users/me/code/shop/cart.js' } }, 5, 'Read', 'cart.js'],
+    [{ tool_name: 'Bash', tool_input: { command: 'npm run dev' } }, 10, 'Bash', 'npm run dev'],
+    [{ tool_name: 'Bash', tool_input: { command: 'npm run e2e', timeout: 20 * MIN } }, 21, 'Bash', 'npm run e2e'],
+    [{ tool_name: 'Bash', tool_input: { command: 'npm run dev', timeout: 60 * MIN, run_in_background: true } }, 10, 'Bash', 'npm run dev'],   // returns at once
+  ]) {
+    const st = new Store(() => null); working(st, call);
+    assert.deepEqual(quietAfter(st, minutes * MIN - 1000), [], `not yet at ${minutes} min`);
+    assert.deepEqual(quietAfter(st, minutes * MIN + 1000), [['Quiet', null, tool, summary]], `quiet after ${minutes} min`);
+    assert.equal(st.snapshot().sessions[0].quiet.tool, tool);
+  }
+});
+
+test('an agent goes quiet once a spell, its next hook ends the spell, and the event stays for pages that open later', () => {
+  const st = new Store(() => null); working(st, { tool_name: 'Bash', tool_input: { command: 'npm test' } });
+  assert.equal(quietAfter(st, 11 * MIN).length, 1);
+  assert.deepEqual(st.quiet(), []);                                         // still quiet: no second alert
+  assert.ok(st.snapshot().recent.some(e => e.type === 'Quiet' && e.summary === 'npm test'));
+  st.ingest({ ...base, agent_id: 'x1', agent_type: 'Explore', hook_event_name: 'SubagentStart' });
+  assert.equal(st.snapshot().sessions[0].quiet.tool, 'Bash');               // a subagent's news isn't its own
+  st.ingest({ ...base, hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_input: { command: 'npm test' } });
+  assert.equal(st.snapshot().sessions[0].quiet, null);
+  assert.deepEqual(quietAfter(st, 6 * MIN), [['Quiet', null, null, null]]);   // silent again: a new spell
+});
+
+test('a main agent waiting on its subagent is never quiet, but the silent subagent is', () => {
+  const st = new Store(() => null); working(st, { tool_name: 'Agent', tool_input: { subagent_type: 'general-purpose', description: 'Wire the frontend' } });
+  const sub = { ...base, agent_id: 'a1', agent_type: 'general-purpose' };
+  st.ingest({ ...sub, hook_event_name: 'SubagentStart' });
+  st.ingest({ ...sub, hook_event_name: 'PreToolUse', tool_name: 'Read', tool_input: { file_path: '/Users/me/code/shop/app.js' } });
+  const s = st.sessions.get('s1');
+  s.lastEventAt = Date.now() - 30 * MIN;
+  assert.deepEqual(quietAfter(st, 30 * MIN, s.subagents.a1), [['Quiet', 'a1', 'Read', 'app.js']]);
+  assert.equal(s.quiet, null);
+  assert.equal(st.snapshot().sessions[0].subagents[0].quiet.tool, 'Read');
+});
+
+test('an agent waiting on you, finished, known only from its log, or from a tool that reports only turns never goes quiet', () => {
+  const asks = new Store(() => null); working(asks, null);
+  asks.ingest({ ...base, hook_event_name: 'PermissionRequest', tool_name: 'Bash', tool_input: { command: 'rm -rf dist' } });
+  assert.deepEqual(quietAfter(asks, 60 * MIN), []);
+  asks.resolveWaiting('s1', null, 'Allowed from Agent Office');               // answered now: its silence starts now
+  assert.deepEqual(asks.quiet(), []);
+
+  const done = new Store(() => null); working(done, null); done.ingest({ ...base, hook_event_name: 'Stop' });
+  assert.deepEqual(quietAfter(done, 60 * MIN), []);
+
+  const turns = new Store(() => null);
+  turns.ingest({ ...base, hook_event_name: 'UserPromptSubmit', prompt: 'Explain the cart' }, null, null, 'learnharness');
+  assert.deepEqual(quietAfter(turns, 60 * MIN), []);
+
+  const logged = new Store(() => null); working(logged, null);
+  logged.adoptSubs({ id: 's1', subs: [{ id: 'x1', type: 'Explore', task: 'Look around', at: 1 }] });
+  logged.sessions.get('s1').lastEventAt = Date.now();
+  assert.deepEqual(logged.quiet(), []);
+  logged.adopt(found('s9', 'working', Date.now() - 20 * MIN));
+  assert.deepEqual(logged.quiet(), []);
+});
+
+test('a log that ends the turn ends a quiet spell', () => {
+  const st = new Store(() => null); working(st, null);
+  assert.equal(quietAfter(st, 6 * MIN).length, 1);
+  st.adopt({ ...found('s1', 'done'), ended: true });
+  assert.deepEqual([st.sessions.get('s1').status, st.sessions.get('s1').quiet], ['done', null]);
+});
+
+test('after the computer sleeps, silence counts from when it woke', () => {
+  const st = new Store(() => null); working(st, null);
+  const t0 = Date.now(); st.quiet(t0);
+  st.sessions.get('s1').lastEventAt = t0 - 6 * MIN;
+  const woke = t0 + 2 * MIN, events = [];
+  for (let t = woke; t <= woke + 5 * MIN; t += 10_000) events.push(...st.quiet(t));
+  assert.deepEqual(events, []);
+  const [e] = st.quiet(woke + 5 * MIN + 10_000);
+  assert.deepEqual([e.type, e.since], ['Quiet', woke]);
+});

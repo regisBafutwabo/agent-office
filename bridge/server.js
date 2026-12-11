@@ -338,8 +338,11 @@ function rescan() {
   for (const id of store.dropSettled(threadsGone(threads))) broadcast({ type: 'event', event: { type: 'SessionEnd', sessionId: id, at: Date.now(), reason: 'Settled in T3 Code' } });
   syncOllama();
   for (const id of store.prune()) broadcast({ type: 'event', event: { type: 'SessionEnd', sessionId: id, at: Date.now(), reason: 'No news for a while' } });
+  for (const e of store.quiet()) broadcast({ type: 'event', event: e });
 }
-// AGENT_OFFICE_SCAN_MS only exists so browser tests can keep this timer out of their way.
+// AGENT_OFFICE_SCAN_MS only exists so browser tests can keep this timer out of their way, and AGENT_OFFICE_QUIET_MS so
+// they needn't wait minutes for an agent to go quiet.
+store.quietMs = Number(process.env.AGENT_OFFICE_QUIET_MS) || null;
 setInterval(rescan, Number(process.env.AGENT_OFFICE_SCAN_MS) || 10_000).unref();
 watchMusic(m => { music = m; broadcast({ type: 'music', music }); }, () => [...wss.clients].some(c => c.readyState === 1 && c.music));
 

@@ -289,6 +289,9 @@ async fn rescan(st: &AppState) {
         for id in store.prune() {
             broadcast(st, json!({ "type": "event", "event": { "type": "SessionEnd", "sessionId": id, "at": store::now_ms(), "reason": "No news for a while" } }));
         }
+        for e in store.quiet(store::now_ms()) {
+            broadcast(st, json!({ "type": "event", "event": e }));
+        }
     }
 }
 

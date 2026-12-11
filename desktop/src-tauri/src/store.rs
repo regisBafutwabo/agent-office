@@ -15,6 +15,11 @@ const RECENT_MAX: usize = 200;
 const TRANSCRIPT_RECHECK_MS: u64 = 5_000; // between prompts and stops, re-read the transcript at most this often
 const TASK_WAIT_MS: u64 = 2 * 60 * 1000; // how long a launched Task/Agent call waits for its subagent to show up
 const LATE_HOOK_MS: u64 = 10 * 1000; // hooks post in parallel: a stopped subagent's last tool event can land after its SubagentStop
+// An agent that says it works but sends no news this long has gone quiet: a command that hangs, or an agent that died.
+const QUIET_MS: u64 = 5 * 60 * 1000; // thinking, or any tool call but a command
+const QUIET_BASH_MS: u64 = 10 * 60 * 1000; // a command: Claude Code moves one to the background after its timeout, 10 minutes at most
+const QUIET_SPARE_MS: u64 = 60 * 1000; // a command given a longer timeout gets that long and this much more
+const SLEPT_MS: u64 = 60 * 1000; // rescans this far apart: the computer slept, and silence from before then doesn't count
 
 pub fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
@@ -39,7 +44,7 @@ fn correct_from_log(s: &mut Session, f: &Found) -> bool {
     let over = f.ended && f.at > s.last_event_at && !matches!(s.status.as_str(), "done" | "idle");
     if place == "unknown" && !over { return false; }
     if place != "unknown" { s.entrypoint = place; }
-    if over { (s.status, s.activity, s.tool, s.last_event_at) = ("done".into(), "Finished".into(), None, f.at); }
+    if over { (s.status, s.activity, s.tool, s.call, s.quiet, s.last_event_at) = ("done".into(), "Finished".into(), None, None, None, f.at); }
     true
 }
 
@@ -246,6 +251,31 @@ pub fn summarize_tool(name: &str, input: &Value, cwd: &str) -> String {
     }
 }
 
+/// A tool call an agent started and hasn't finished, and how long it may run with no news (see call_limit).
+#[derive(Clone, Debug)]
+pub struct Call {
+    tool: String,
+    summary: String,
+    limit: u64,
+}
+
+/// How long a tool call may run with no news. A command sent to the background returns at once, so its timeout doesn't count.
+fn call_limit(tool: &str, input: &Value) -> u64 {
+    if tool != "Bash" { return QUIET_MS; }
+    let background = input.get("run_in_background").and_then(Value::as_bool).unwrap_or(false);
+    let timeout = if background { 0 } else { input.get("timeout").and_then(Value::as_f64).filter(|t| *t > 0.0).map_or(0, |t| t as u64) };
+    QUIET_BASH_MS.max(timeout.saturating_add(QUIET_SPARE_MS))
+}
+
+/// Set while an agent that says it works has sent no news for too long (see Store::quiet): since when, and the call it
+/// last started.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Quiet {
+    pub since: u64,
+    pub tool: Option<String>,
+    pub summary: Option<String>,
+}
+
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Subagent {
@@ -260,6 +290,11 @@ pub struct Subagent {
     /// Found in its log, with no hook heard from it yet: its log decides when it leaves (see Store::adopt_subs).
     #[serde(skip)]
     pub from_log: bool,
+    #[serde(skip)]
+    pub last_event_at: u64,
+    pub quiet: Option<Quiet>,
+    #[serde(skip)]
+    pub call: Option<Call>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -298,6 +333,12 @@ pub struct Session {
     pub messages: Vec<Message>,
     /// How full the context window is (see transcript.rs).
     pub context: Option<Context>,
+    pub quiet: Option<Quiet>,
+    #[serde(skip)]
+    pub call: Option<Call>,
+    /// It sent a tool event once, so silence means something (LearnHarness reports only turns).
+    #[serde(skip)]
+    pub reports_tools: bool,
     #[serde(skip)]
     pub transcript_title: Option<String>,
     #[serde(skip)]
@@ -360,6 +401,9 @@ pub struct Store {
     stopped_subs: HashMap<(String, String), u64>,
     /// "Show code" turned off in Customize: edited lines are never kept or sent, only file names.
     hide_code: bool,
+    /// The last rescan's quiet check, and when the computer last woke from sleep (see quiet).
+    quiet_tick: u64,
+    woke_at: u64,
 }
 
 fn set_status(s: &mut Session, sub: Option<usize>, status: &str, activity: String) {
@@ -373,6 +417,15 @@ fn set_status(s: &mut Session, sub: Option<usize>, status: &str, activity: Strin
             s.activity = activity;
         }
     }
+}
+
+fn quiet_event(s: &Session, sub: Option<&Subagent>, q: &Quiet, now: u64) -> Value {
+    json!({
+        "type": "Quiet", "sessionId": s.id, "at": now, "agentId": sub.map(|a| &a.id), "agentType": sub.map(|a| &a.kind), "agentTask": sub.and_then(|a| a.task.as_ref()),
+        "since": q.since, "tool": q.tool, "summary": q.summary,
+        "session": { "id": s.id, "agent": s.agent, "cwd": s.cwd, "home": s.home, "project": s.project, "title": s.title, "entrypoint": s.entrypoint,
+                     "permissionMode": s.permission_mode, "status": s.status, "activity": s.activity },
+    })
 }
 
 impl Store {
@@ -411,11 +464,13 @@ impl Store {
     /// A permission request answered from the office: the session (or subagent) stops waiting.
     pub fn resolve_waiting(&mut self, session_id: &str, agent_id: Option<&str>, activity: &str) -> Option<Value> {
         let s = self.sessions.iter_mut().find(|s| s.id == session_id)?;
+        s.last_event_at = now_ms(); // its silence starts now, not when it asked
         match agent_id {
             Some(aid) => {
                 let a = s.subagents.iter_mut().find(|a| a.id == aid)?;
                 a.status = "thinking".into();
                 a.activity = activity.into();
+                a.last_event_at = s.last_event_at;
             }
             None => {
                 s.status = "thinking".into();
@@ -477,7 +532,8 @@ impl Store {
         for x in subs {
             let stopped = self.stopped_subs.get(&(id.to_string(), x.id.clone())).is_some_and(|at| now.saturating_sub(*at) < LATE_HOOK_MS);
             if stopped || s.subagents.iter().any(|a| a.id == x.id) { continue; }
-            s.subagents.push(Subagent { id: x.id.clone(), kind: x.kind.clone(), task: x.task.clone(), status: "working".into(), activity: "Working".into(), started_at: x.at, from_log: true });
+            s.subagents.push(Subagent { id: x.id.clone(), kind: x.kind.clone(), task: x.task.clone(), status: "working".into(), activity: "Working".into(), started_at: x.at, from_log: true,
+                                        last_event_at: x.at, quiet: None, call: None });
             events.push(event("SubagentStart", s.subagents.last().unwrap()));
         }
         let (stay, gone): (Vec<_>, Vec<_>) = std::mem::take(&mut s.subagents).into_iter().partition(|a| !a.from_log || subs.iter().any(|x| x.id == a.id));
@@ -519,6 +575,7 @@ impl Store {
                     status: f.status, activity: f.activity, permission_mode: "default".into(), subagents: vec![], tool: None,
                     app: None, term: None, tty: None, chat: None, t3_thread: None, delegated_by: f.delegated_by.clone(), title: f.title.clone(), merged: false, messages: f.messages, context: None,
                     transcript_title: f.title, first_prompt: None, transcript_checked_at: 0, pending_tasks: vec![], from_log: true, multica: None,
+                    quiet: None, call: None, reports_tools: false,
                 });
                 (self.sessions.len() - 1, true)
             }
@@ -539,6 +596,49 @@ impl Store {
             }
         }
         Some(event)
+    }
+
+    /// Agents that say they work but sent no news for too long. The rescan calls this; it returns a Quiet event for each one
+    /// that just went quiet, once a spell. Its next hook ends the spell (ingest_from), and so does a log that ends its turn.
+    pub fn quiet(&mut self, now: u64) -> Vec<Value> {
+        if self.quiet_tick > 0 && now.saturating_sub(self.quiet_tick) > SLEPT_MS { self.woke_at = now; }
+        self.quiet_tick = now;
+        let woke_at = self.woke_at;
+        // Silence is normal while it waits on you, rests, or only its log reports on it.
+        let gone_quiet = |status: &str, from_log: bool, last: u64, call: &Option<Call>| {
+            let since = last.max(woke_at);
+            let over = now.saturating_sub(since) > call.as_ref().map_or(QUIET_MS, |c| c.limit);
+            (over && !from_log && matches!(status, "thinking" | "working"))
+                .then(|| Quiet { since, tool: call.as_ref().map(|c| c.tool.clone()), summary: call.as_ref().map(|c| c.summary.clone()) })
+        };
+        let mut events = vec![];
+        // A tool that reports only turns (LearnHarness): its silence says nothing.
+        for s in self.sessions.iter_mut().filter(|s| s.reports_tools) {
+            // A main agent waiting on its subagents: they keep their own clocks.
+            let delegating = s.call.as_ref().is_some_and(|c| c.tool == "Task" || c.tool == "Agent")
+                && (!s.subagents.is_empty() || s.pending_tasks.iter().any(|t| now.saturating_sub(t.at) < TASK_WAIT_MS));
+            if s.quiet.is_none() && !delegating {
+                if let Some(q) = gone_quiet(&s.status, s.from_log, s.last_event_at, &s.call) {
+                    events.push(quiet_event(s, None, &q, now));
+                    s.quiet = Some(q);
+                }
+            }
+            for i in 0..s.subagents.len() {
+                let a = &s.subagents[i];
+                if a.quiet.is_some() { continue; }
+                if let Some(q) = gone_quiet(&a.status, a.from_log, a.last_event_at, &a.call) {
+                    events.push(quiet_event(s, Some(a), &q, now));
+                    s.subagents[i].quiet = Some(q);
+                }
+            }
+        }
+        for e in &events {
+            self.recent.push_back(e.clone());
+            if self.recent.len() > RECENT_MAX {
+                self.recent.pop_front();
+            }
+        }
+        events
     }
 
     /// Returns the normalized event, or None if the payload is unusable or not worth showing.
@@ -591,7 +691,7 @@ impl Store {
                     permission_mode: if pm.is_empty() { "default".into() } else { pm.into() }, subagents: vec![], tool: None,
                     app: None, term: None, tty: None, chat: None, t3_thread: None, delegated_by: None,
                     title: None, merged: false, messages: vec![], context: None, transcript_title: None, first_prompt: None, transcript_checked_at: 0, pending_tasks: vec![],
-                    from_log: false, multica: task.map(|t| Multica { agent: None, issue: t.issue }),
+                    from_log: false, multica: task.map(|t| Multica { agent: None, issue: t.issue }), quiet: None, call: None, reports_tools: false,
                 });
                 self.sessions.len() - 1
             }
@@ -678,15 +778,19 @@ impl Store {
                     let task = claim_task(s, agent_type, now);
                     s.subagents.push(Subagent {
                         id: agent_id.into(), kind: if agent_type.is_empty() { "subagent".into() } else { agent_type.into() }, task,
-                        status: "thinking".into(), activity: "Starting".into(), started_at: now, from_log: false,
+                        status: "thinking".into(), activity: "Starting".into(), started_at: now, from_log: false, last_event_at: now, quiet: None, call: None,
                     });
                     s.subagents.len() - 1
                 }
             })
         };
+        // News from it; a subagent's news isn't its main agent's.
         if let Some(i) = sub {
             s.subagents[i].from_log = false;       // a hook reports on it: hooks decide when it leaves
+            (s.subagents[i].last_event_at, s.subagents[i].quiet) = (now, None);
             e.insert("agentTask".into(), s.subagents[i].task.clone().map_or(Value::Null, Value::from));
+        } else {
+            s.quiet = None;
         }
         let tool = str_of(p, "tool_name");
         let summary = summarize_tool(tool, p.get("tool_input").unwrap_or(&Value::Null), &cwd);
@@ -703,6 +807,7 @@ impl Store {
             // Multica's prompt is its own long system prompt, not words a person typed: show that a task began instead.
             "UserPromptSubmit" if s.multica.is_some() => {
                 s.merged = false;
+                s.call = None;
                 s.status = "thinking".into();
                 s.activity = "New task".into();
                 e.insert("message".into(), "New task".into());
@@ -710,6 +815,7 @@ impl Store {
             "UserPromptSubmit" => {
                 let prompt = clip(str_of(p, "prompt"), 160);
                 s.merged = false;
+                s.call = None;
                 s.status = "thinking".into();
                 s.activity = if prompt.is_empty() { "New prompt".into() } else { prompt.clone() };
                 e.insert("prompt".into(), prompt.into());
@@ -718,6 +824,9 @@ impl Store {
                 e.insert("tool".into(), tool.into());
                 e.insert("summary".into(), summary.clone().into());
                 set_status(s, sub, "working", label);
+                let call = Some(Call { tool: tool.into(), summary: summary.clone(), limit: call_limit(tool, p.get("tool_input").unwrap_or(&Value::Null)) });
+                match sub { Some(i) => s.subagents[i].call = call, None => s.call = call }
+                s.reports_tools = true;
                 if sub.is_none() {
                     s.tool = Some(tool.into());
                     if tool == "Task" || tool == "Agent" {
@@ -736,6 +845,8 @@ impl Store {
                     if let Some(edit) = crate::changes::edit_of(tool, p.get("tool_input").unwrap_or(&Value::Null)) { e.insert("edit".into(), edit); }
                 }
                 set_status(s, sub, "thinking", if failed { format!("{tool} failed") } else { "Thinking".into() });
+                match sub { Some(i) => s.subagents[i].call = None, None => s.call = None }
+                s.reports_tools = true;
                 if !failed && is_merge(tool, p.get("tool_input").unwrap_or(&Value::Null)) {
                     e.insert("merged".into(), true.into());
                     s.merged = true;
@@ -769,6 +880,7 @@ impl Store {
                 s.status = "done".into();
                 s.activity = if s.merged { "Finished · merged".into() } else { "Finished".into() };
                 s.tool = None;
+                s.call = None;
             }
             "SubagentStart" => {
                 if let Some(i) = sub {
@@ -1254,5 +1366,119 @@ mod tests {
         assert_eq!(st.sessions.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["s2"]);
         st.ingest(&base(json!({ "hook_event_name": "UserPromptSubmit", "prompt": "back again" })), None, None);
         assert!(st.sessions.iter().any(|s| s.id == "s1"));
+    }
+
+    const MIN: u64 = 60 * 1000;
+    /// A session that asked a tool for something and is now on `call` (a PreToolUse payload's fields), or thinking.
+    fn working(st: &mut Store, call: Option<Value>) {
+        st.ingest(&base(json!({ "hook_event_name": "UserPromptSubmit", "prompt": "Fix the cart" })), None, None);
+        st.ingest(&base(json!({ "hook_event_name": "PostToolUse", "tool_name": "Grep", "tool_input": { "pattern": "total" } })), None, None);
+        if let Some(c) = call {
+            let mut p = base(json!({ "hook_event_name": "PreToolUse" }));
+            p.as_object_mut().unwrap().extend(c.as_object().unwrap().clone());
+            st.ingest(&p, None, None);
+        }
+    }
+    /// Backdates the main agent's last news by `ms` and runs the rescan's check: what it reports as gone quiet.
+    fn quiet_after(st: &mut Store, ms: u64) -> Vec<Value> {
+        st.sessions[0].last_event_at = now_ms() - ms;
+        st.quiet(now_ms()).iter().map(|e| json!([e["type"], e["agentId"], e["tool"], e["summary"]])).collect()
+    }
+
+    #[test]
+    fn an_agent_at_work_with_no_news_goes_quiet_after_5_minutes_10_on_a_command_or_its_timeout_and_a_minute() {
+        for (call, minutes, tool, summary) in [
+            (None, 5, Value::Null, Value::Null),
+            (Some(json!({ "tool_name": "Read", "tool_input": { "file_path": "/Users/me/code/shop/cart.js" } })), 5, json!("Read"), json!("cart.js")),
+            (Some(json!({ "tool_name": "Bash", "tool_input": { "command": "npm run dev" } })), 10, json!("Bash"), json!("npm run dev")),
+            (Some(json!({ "tool_name": "Bash", "tool_input": { "command": "npm run e2e", "timeout": 20 * MIN } })), 21, json!("Bash"), json!("npm run e2e")),
+            // Sent to the background, it returns at once.
+            (Some(json!({ "tool_name": "Bash", "tool_input": { "command": "npm run dev", "timeout": 60 * MIN, "run_in_background": true } })), 10, json!("Bash"), json!("npm run dev")),
+        ] {
+            let mut st = Store::default();
+            working(&mut st, call);
+            assert_eq!(quiet_after(&mut st, minutes * MIN - 1000), Vec::<Value>::new(), "not yet at {minutes} min");
+            assert_eq!(quiet_after(&mut st, minutes * MIN + 1000), vec![json!(["Quiet", null, tool, summary])], "quiet after {minutes} min");
+            assert_eq!(st.snapshot()["sessions"][0]["quiet"]["tool"], tool);
+        }
+    }
+
+    #[test]
+    fn an_agent_goes_quiet_once_a_spell_its_next_hook_ends_the_spell_and_the_event_stays_for_pages_that_open_later() {
+        let mut st = Store::default();
+        working(&mut st, Some(json!({ "tool_name": "Bash", "tool_input": { "command": "npm test" } })));
+        assert_eq!(quiet_after(&mut st, 11 * MIN).len(), 1);
+        assert!(st.quiet(now_ms()).is_empty()); // still quiet: no second alert
+        assert!(st.snapshot()["recent"].as_array().unwrap().iter().any(|e| e["type"] == "Quiet" && e["summary"] == "npm test"));
+        st.ingest(&base(json!({ "agent_id": "x1", "agent_type": "Explore", "hook_event_name": "SubagentStart" })), None, None);
+        assert_eq!(st.snapshot()["sessions"][0]["quiet"]["tool"], "Bash"); // a subagent's news isn't its own
+        st.ingest(&base(json!({ "hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": { "command": "npm test" } })), None, None);
+        assert_eq!(st.snapshot()["sessions"][0]["quiet"], Value::Null);
+        assert_eq!(quiet_after(&mut st, 6 * MIN), vec![json!(["Quiet", null, null, null])]); // silent again: a new spell
+    }
+
+    #[test]
+    fn a_main_agent_waiting_on_its_subagent_is_never_quiet_but_the_silent_subagent_is() {
+        let mut st = Store::default();
+        working(&mut st, Some(json!({ "tool_name": "Agent", "tool_input": { "subagent_type": "general-purpose", "description": "Wire the frontend" } })));
+        let sub = |extra: Value| { let mut v = base(json!({ "agent_id": "a1", "agent_type": "general-purpose" })); v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone()); v };
+        st.ingest(&sub(json!({ "hook_event_name": "SubagentStart" })), None, None);
+        st.ingest(&sub(json!({ "hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": { "file_path": "/Users/me/code/shop/app.js" } })), None, None);
+        st.sessions[0].subagents[0].last_event_at = now_ms() - 30 * MIN;
+        assert_eq!(quiet_after(&mut st, 30 * MIN), vec![json!(["Quiet", "a1", "Read", "app.js"])]);
+        assert_eq!(st.sessions[0].quiet, None);
+        assert_eq!(st.snapshot()["sessions"][0]["subagents"][0]["quiet"]["tool"], "Read");
+    }
+
+    #[test]
+    fn an_agent_waiting_on_you_finished_known_only_from_its_log_or_from_a_tool_that_reports_only_turns_never_goes_quiet() {
+        let mut asks = Store::default();
+        working(&mut asks, None);
+        asks.ingest(&base(json!({ "hook_event_name": "PermissionRequest", "tool_name": "Bash", "tool_input": { "command": "rm -rf dist" } })), None, None);
+        assert!(quiet_after(&mut asks, 60 * MIN).is_empty());
+        asks.resolve_waiting("s1", None, "Allowed from Agent Office"); // answered now: its silence starts now
+        assert!(asks.quiet(now_ms()).is_empty());
+
+        let mut done = Store::default();
+        working(&mut done, None);
+        done.ingest(&base(json!({ "hook_event_name": "Stop" })), None, None);
+        assert!(quiet_after(&mut done, 60 * MIN).is_empty());
+
+        let mut turns = Store::default();
+        turns.ingest_from(&base(json!({ "hook_event_name": "UserPromptSubmit", "prompt": "Explain the cart" })), None, None, "learnharness", Origin::default());
+        assert!(quiet_after(&mut turns, 60 * MIN).is_empty());
+
+        let mut logged = Store::default();
+        working(&mut logged, None);
+        logged.adopt_subs("s1", &[FoundSub { id: "x1".into(), kind: "Explore".into(), task: Some("Look around".into()), at: 1 }]);
+        assert!(logged.quiet(now_ms()).is_empty());
+        logged.adopt(Found { at: now_ms() - 20 * MIN, ..found("s9", "working") });
+        assert!(logged.quiet(now_ms()).is_empty());
+    }
+
+    #[test]
+    fn a_log_that_ends_the_turn_ends_a_quiet_spell() {
+        let mut st = Store::default();
+        working(&mut st, None);
+        assert_eq!(quiet_after(&mut st, 6 * MIN).len(), 1);
+        st.adopt(Found { ended: true, ..found("s1", "done") });
+        assert_eq!((st.sessions[0].status.as_str(), &st.sessions[0].quiet), ("done", &None));
+    }
+
+    #[test]
+    fn after_the_computer_sleeps_silence_counts_from_when_it_woke() {
+        let mut st = Store::default();
+        working(&mut st, None);
+        let t0 = now_ms();
+        st.quiet(t0);
+        st.sessions[0].last_event_at = t0 - 6 * MIN;
+        let woke = t0 + 2 * MIN;
+        let mut t = woke;
+        while t <= woke + 5 * MIN {
+            assert!(st.quiet(t).is_empty(), "silent since it woke at {t}");
+            t += 10_000;
+        }
+        let e = st.quiet(woke + 5 * MIN + 10_000);
+        assert_eq!((&e[0]["type"], &e[0]["since"]), (&json!("Quiet"), &json!(woke)));
     }
 }
