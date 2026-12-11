@@ -356,11 +356,30 @@ test('agents in worktrees of one repo share its floor and name, and keep their o
   assert.equal(mainCheckout(wt), repo);
   assert.equal(mainCheckout(repo), repo);   // .git is a folder: already the main checkout
   assert.equal(mainCheckout(path.join(tmp, 'nowhere')), path.join(tmp, 'nowhere'));
+  const around = `${tmp}/x/../.t3/worktrees/shop/t3-abc`;
+  assert.equal(mainCheckout(around), around);   // a folder named with .. is not read
   const st = new Store(() => null);
   st.ingest({ hook_event_name: 'SessionStart', session_id: 'w2', cwd: wt }, 't3-code');
   const s = st.snapshot().sessions[0];
   assert.deepEqual([s.cwd, s.home, s.project], [wt, repo, 'shop']);
   fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test('a worktree outside the home and temp folders is not read and keeps its own floor', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'wt-'));
+  const repo = path.join(tmp, 'elsewhere', 'shop'), wt = path.join(tmp, 'elsewhere', 'shop-wt');
+  fs.mkdirSync(path.join(repo, '.git', 'worktrees', 'shop-wt'), { recursive: true }); fs.mkdirSync(wt, { recursive: true });
+  fs.writeFileSync(path.join(wt, '.git'), `gitdir: ${repo}/.git/worktrees/shop-wt\n`);
+  const saved = { HOME: process.env.HOME, TMPDIR: process.env.TMPDIR };
+  Object.assign(process.env, { HOME: path.join(tmp, 'home'), TMPDIR: path.join(tmp, 'tmp') });
+  try {
+    assert.equal(mainCheckout(wt), wt);
+    process.env.HOME = path.join(tmp, 'elsewhere');
+    assert.equal(mainCheckout(`${wt}/`), repo);   // the same worktree, once it is inside the home folder
+  } finally {
+    for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 test('a session T3 Code handed a task to names the thread that handed it over', () => {

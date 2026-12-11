@@ -3,7 +3,7 @@
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -107,6 +107,7 @@ fn is_helper_dir(cwd: &str) -> bool {
 /// A git worktree (T3 Code's delegates, Claude Code's --worktree) points back to its main checkout in its .git file.
 /// Agents in any checkout of one repo share that repo's floor and name; their own folder stays their cwd.
 pub fn main_checkout(cwd: &str) -> String {
+    if !trusted_folder(Path::new(cwd)) { return cwd.into(); }
     let Ok(text) = std::fs::read_to_string(Path::new(cwd).join(".git")) else { return cwd.into() };
     let Some(gitdir) = text.trim().strip_prefix("gitdir:").map(str::trim) else { return cwd.into() };
     let dir = Path::new(gitdir);
@@ -115,6 +116,14 @@ pub fn main_checkout(cwd: &str) -> String {
             git.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| cwd.into()),
         _ => cwd.into(),
     }
+}
+
+/// cwd comes from a hook payload, so only a plain absolute folder inside the home or temp folder is read.
+/// A repo elsewhere (another disk, /opt) keeps its worktrees on floors of their own. Matches bridge/store.js readCheckout.
+fn trusted_folder(cwd: &Path) -> bool {
+    let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from);
+    cwd.is_absolute() && !cwd.components().any(|c| c == Component::ParentDir)
+        && home.into_iter().chain([std::env::temp_dir()]).any(|root| cwd.starts_with(&root) && cwd != root)
 }
 
 /// Each folder's main checkout, read once. macOS holds a read in Documents, Desktop or Downloads until someone answers
@@ -818,6 +827,8 @@ mod tests {
         let (repo, wt) = (repo.to_string_lossy().to_string(), wt.to_string_lossy().to_string());
         assert_eq!(main_checkout(&wt), repo);
         assert_eq!(main_checkout(&repo), repo, ".git is a folder: already the main checkout");
+        let around = format!("{}/x/../.t3/worktrees/shop/t3-abc", tmp.display());
+        assert_eq!(main_checkout(&around), around, "a folder named with .. is not read");
         assert_eq!(project_name("/Users/me/.t3/worktrees/shop/t3-gone"), "shop", "named after the project once the worktree is gone");
         assert_eq!(project_name("/Users/me/code/shop"), "shop");
         let mut st = Store::default();
@@ -825,6 +836,17 @@ mod tests {
         let s = &st.sessions[0];
         assert_eq!((s.cwd.as_str(), s.home.as_str(), s.project.as_str()), (wt.as_str(), repo.as_str(), "shop"));
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn reads_only_plain_folders_inside_home_or_temp() {
+        let (home, tmp) = (PathBuf::from(std::env::var("HOME").unwrap()), std::env::temp_dir());
+        assert!(trusted_folder(&home.join("code/shop/.claude/worktrees/a")));
+        assert!(trusted_folder(&tmp.join("shop")));
+        assert!(!trusted_folder(&home), "the home folder itself is no project");
+        assert!(!trusted_folder(&tmp.join("../etc")), ".. can leave the folder");
+        assert!(!trusted_folder(Path::new("/etc")));
+        assert!(!trusted_folder(Path::new("code/shop")), "a relative folder is not read");
     }
 
     #[test]
