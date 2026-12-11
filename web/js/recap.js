@@ -59,13 +59,14 @@ function quipFor(kind, key) { const l = QUIPS[kind]; let h = 0; for (const c of 
 // A session that ended meanwhile is gone from the office, so its line comes from the events alone.
 // A prompt you sent in the coding app, then or since, means you saw that chat there: only what came after it counts.
 function recapLines(since, until = Infinity) {
-  const by = new Map(), fresh = () => ({ failed: 0, subs: 0, done: false, merged: false, ended: false, session: null });
+  const by = new Map(), fresh = () => ({ failed: 0, subs: 0, done: false, merged: false, ended: false, quiet: null, session: null });
   for (const e of recapLog) {
     if (!(e.at > since)) continue;
     if (e.type === 'UserPromptSubmit') { const r = fresh(); r.session = e.session || by.get(e.sessionId)?.session || null; by.set(e.sessionId, r); continue; }
     if (e.at > until) continue;
     const r = by.get(e.sessionId) || by.set(e.sessionId, fresh()).get(e.sessionId);
     if (e.session) r.session = e.session;
+    r.quiet = e.type === 'Quiet' ? e : null;                 // still quiet only while nothing came after
     if (e.type === 'Stop') r.done = true;
     if (e.type === 'SessionEnd') r.ended = true;
     if (e.merged) r.merged = true;
@@ -78,7 +79,8 @@ function recapLines(since, until = Infinity) {
   for (const [id, r] of by) {
     const a = live.byId.get(id), here = a && !a.gone;
     if (!here && !r.ended) continue;
-    const parts = [r.done && 'finished', r.merged && 'merged work', r.failed && plural(r.failed, 'failed command'), r.subs && plural(r.subs, 'subagent') + ' reported back', r.ended && 'closed the session'].filter(Boolean);
+    const parts = [r.done && 'finished', r.merged && 'merged work', r.failed && plural(r.failed, 'failed command'), r.subs && plural(r.subs, 'subagent') + ' reported back', r.ended && 'closed the session',
+      r.quiet && (quietCall(r.quiet) ? `went quiet during ${quietCall(r.quiet)}` : 'went quiet')].filter(Boolean);
     if (!parts.length) continue;
     const s = r.session || {};
     lines.push({ a: here ? a : null, project: here ? a.project?.key || '' : s.project || '', name: here ? a.name : s.title || s.project || 'A session', rank: r.done || r.ended ? 1 : 2, text: parts.join(' · '),

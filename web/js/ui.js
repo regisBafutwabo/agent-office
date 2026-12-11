@@ -111,7 +111,7 @@ const OPEN_ICON = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="
 const activityText = a => a.activity === STATUS[a.state].label ? '' : a.activity;
 function row(a) {
   const sub = a.kind === 'sub';
-  const cl = clashesOf(a)[0], flag = a.stuck && a.busy ? '↻ Going in circles · ' : cl ? `⚠ Same file as ${(cl.a === a ? cl.b : cl.a).name} · ` : '';
+  const cl = clashesOf(a)[0], flag = a.stuck && a.busy ? '↻ Going in circles · ' : a.quiet && a.busy ? '◌ Gone quiet · ' : cl ? `⚠ Same file as ${(cl.a === a ? cl.b : cl.a).name} · ` : '';
   const act = flag + (a.where ? a.where + (activityText(a) ? ' · ' : '') : '') + activityText(a) + (a.pending.length ? ` · ${a.pending.length} queued` : '');
   // The group header already names the project; a subagent's type is only worth showing when it isn't its name.
   // Where a live session runs leads the second line, so a long name never pushes it out of sight.
@@ -132,7 +132,7 @@ function toolGroup(a) {
 }
 const groupBy = () => uiPrefs.group === 'tool' ? 'tool' : 'project';
 let attentionOnly = false;
-const agentFlagged = a => !a.gone && (a.state === 'waiting' || (a.stuck && a.busy) || clashesOf(a).length > 0 || (a.kind === 'main' && a.context && ctxShare(a.context) >= CTX_WARN));
+const agentFlagged = a => !a.gone && (a.state === 'waiting' || (a.stuck && a.busy) || (a.quiet && a.busy) || clashesOf(a).length > 0 || (a.kind === 'main' && a.context && ctxShare(a.context) >= CTX_WARN));
 const needsAttention = m => agentFlagged(m) || agents.some(s => s.parent === m && agentFlagged(s));
 function setGroupBy(g) { uiPrefs.group = g; saveUi(); document.querySelectorAll('#roster-group button').forEach(b => b.setAttribute('aria-pressed', b.dataset.group === g)); rosterEl._html = null; uiDirty = true; }
 $('#roster-group').addEventListener('click', e => { const b = e.target.closest('button'); if (b) setGroupBy(b.dataset.group); });
@@ -186,6 +186,7 @@ function headsupItems() {
     if (a.gone) continue;
     const s = a.parent || a, floor = (s.floor && s.floor.name) || '';
     if (a.stuck && a.busy) items.push({ a, kind: 'stuck', title: `↻ ${a.name}`, meta: floor, detail: `${a.stuck.label} failed ${a.stuck.n}× in a row` });
+    if (a.quiet && a.busy) items.push({ a, kind: 'quiet', title: `◌ ${a.name}`, meta: floor, detail: quietNews(a.quiet) });
     if (a.kind === 'main' && a.context && ctxShare(a.context) >= CTX_WARN && !a.ctxDismissed) {
       items.push({ a, kind: 'ctx', title: `◔ ${a.name}`, meta: floor, detail: `Memory ${Math.round(ctxShare(a.context) * 100)}% full · compacting soon`, dismiss: true });
     }
@@ -223,7 +224,8 @@ needsList.addEventListener('click', e => {
   else if (b.dataset.act === 'open') openHost(a);
   else { if (appEl.classList.contains('wall')) setWall(false); select(a, true); }
 });
-setInterval(() => { if (!needsEl.hidden) { needsList._html = null; renderNeeds(); } }, 15000);   // keep the wait times fresh
+setInterval(() => { if (!needsEl.hidden) { needsList._html = null; renderNeeds(); }   // keep the wait times fresh
+  if (agents.some(a => a.quiet)) { uiDirty = true; detailDirty = true; } }, 15000);         // and how long the quiet ones have been quiet
 
 /* Wall mode: nothing but the building, the "needs you" strip and a big status light per agent, full screen. */
 const WALL_ORDER = { waiting: 0, working: 1, thinking: 2, done: 3, idle: 4 };
@@ -231,7 +233,7 @@ function renderWall() {
   if (!appEl.classList.contains('wall')) return;
   const mains = agents.filter(a => a.kind === 'main' && !a.gone).sort((x, y) => WALL_ORDER[x.state] - WALL_ORDER[y.state]);
   const html = mains.map(a => { const subs = agents.filter(s => s.parent === a).length;
-    const flag = a.stuck && a.busy ? ' · ↻ Stuck' : clashesOf(a).length ? ' · ⚠ Clash' : '';
+    const flag = a.stuck && a.busy ? ' · ↻ Stuck' : a.quiet && a.busy ? ' · ◌ Gone quiet' : clashesOf(a).length ? ' · ⚠ Clash' : '';
     const repo = a.project?.key ? `${a.project.key} · ` : '';
     return `<div class="wall-tile glass s-${a.state}" style="--c:${STATUS[a.state].hex}"><span class="light" aria-hidden="true"></span><span class="wt"><b>${esc(a.name)}</b><span>${STATUS[a.state].label}${flag} · ${esc(repo)}${esc(a.live ? toolGroup(a) : 'Demo')}${subs ? ` · ${subs} sub` : ''}</span></span></div>`; }).join('')
     || '<div class="wall-tile glass"><span class="wt"><b>No agents yet</b><span>They show up here as soon as one starts</span></span></div>';
@@ -314,6 +316,7 @@ function renderDetail() {
   const perm = $('#d-perm'); perm.hidden = !a.approval; $('#d-activity').hidden = !!a.approval;
   const alerts = clashesOf(a).map(c => `<div>⚠ <b>${esc((c.a === a ? c.b : c.a).name)}</b> is also editing <code>${esc(c.file)}</code>. One may overwrite the other's work.</div>`);
   if (a.stuck && a.busy) alerts.unshift(`<div>↻ <b>Going in circles:</b> <code>${esc(a.stuck.label)}</code> failed ${a.stuck.n} times without once working. It may need a hint from you.</div>`);
+  if (a.quiet && a.busy) alerts.unshift(`<div>◌ <b>Gone quiet:</b> no news for ${quietMin(a.quiet)} min. It may be waiting for something in its own window, or it has stopped. Open it to check.</div>`);
   const al = $('#d-alert'); al.hidden = !alerts.length; al.innerHTML = alerts.join('');
   const ctx = a.kind === 'main' && a.context, cx = $('#d-ctx'); cx.hidden = !ctx;
   if (ctx) { const k = ctxShare(ctx); cx.style.setProperty('--c', ctxColor(ctx)); $('#d-ctx-bar').style.width = `${Math.round(k * 100)}%`;

@@ -119,6 +119,8 @@ function updateFx(dt) {
       const secs = Math.floor((now - a.run.at) / 1000);
       if (a.bubKind !== 'run' || secs !== a.bubSecs) { a.bubSecs = secs; say(a, 'run', '', `…  ${fmtDur(secs * 1000)}`, secs >= 30 ? secs % 2 : -1); }
     } else if (!on && a.bubKind === 'run') a.bubKind = null;
+    const hushed = !on && !!a.quiet && a.busy;                 // gone quiet: a thought bubble with nothing in it
+    if (hushed && !a.bubKind) say(a, 'quiet'); else if (!hushed && a.bubKind === 'quiet') a.bubKind = null;
     const panic = reduced ? 0 : panicOf(a);
     if (panic && inView(a) && (a.sweatIn = (a.sweatIn || 0) - dt) <= 0) { a.sweatIn = panic > 1 ? rand(.25, .4) : rand(.6, .9); sweat(a); }
     updateBubble(a, dt);
@@ -145,6 +147,7 @@ const BUB = {
   yes:     { text: 'YES!',      ink: '#06D6A0', shape: 'oval',   life: 2.4, speed: true },
   finally: { text: 'FINALLY!!', ink: '#EF476F', shape: 'burst2', life: 4.5 },
   run:     { ink: '#4CC9F0', shape: 'cloud', life: Infinity },
+  quiet:   { text: '…',         ink: '#4CC9F0', shape: 'cloud',  life: Infinity },
   heard:   { text: '!',         ink: '#E5534B', shape: 'bang',   life: 1.1, size: 170 },   // called back from a break
   chat:    { ink: '#15212A', shape: 'oval', life: 2.2, size: 96, scale: .6, y: 1.3 },   // small talk at the café counter
 };

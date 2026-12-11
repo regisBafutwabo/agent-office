@@ -407,6 +407,7 @@ function drawWorkerEye(a) {
   if (st === 'idle') { open = .4 + .06 * Math.sin(t * .8); look.y = 10; }
   if (st === 'error') { open = .78; look = { x: -6, y: 6 }; }
   if (lost) { look = { x: -24, y: -14 }; open = .9; }
+  if (a.pose === 'frozen') { look = { x: 0, y: 0 }; open = 1; }   // gone quiet: staring straight ahead
   if (a.blink > 0 && !happy) open = .08;
   x.save(); x.fillStyle = '#0C1216'; x.fillRect(0, 0, 256, 200); x.scale(1, 200 / 256);
   const g = x.createRadialGradient(128, 128, 40, 128, 128, 128); g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, hexA(glow, st === 'waiting' ? .3 + .15 * Math.sin(t * 6) : .22));
@@ -451,6 +452,7 @@ function drawFace(a) {
   if (st === 'idle') { open = .32 + .06 * Math.sin(t * .8); look.y = 6; }
   if (st === 'error') { open = .85; look = { x: -4, y: 2 }; }
   if (lost) { look = { x: -12, y: -8 }; open = .9; }
+  if (a.pose === 'frozen') { look = { x: 0, y: 0 }; open = 1; }   // gone quiet: staring straight ahead
   if (a.blink > 0 && !happy) open = .08;
   x.fillStyle = col; x.strokeStyle = col; x.lineCap = 'round'; x.lineJoin = 'round';
   [[96, 92], [160, 92]].forEach(([ex, ey], i) => {
@@ -572,7 +574,7 @@ const stamp = e => e.at ? wallClock(e.at) : clock(e.t);
 // Hook names are for developers; the feed says what happened in plain words (the hook name stays on hover).
 const HOOK_WORDS = { SessionStart: 'Joined', SessionFound: 'Joined', SessionEnd: 'Left', UserPromptSubmit: 'Got a prompt', PreToolUse: 'Started',
   PostToolUse: 'Finished', PostToolUseFailure: 'Failed', PermissionRequest: 'Asked to run', PermissionResolved: 'Answered', Notification: 'Needs you',
-  Stop: 'Done', SubagentStart: 'Subagent in', SubagentStop: 'Subagent out', PreCompact: 'Compacting', GoingInCircles: 'Going in circles',
+  Stop: 'Done', SubagentStart: 'Subagent in', SubagentStop: 'Subagent out', PreCompact: 'Compacting', GoingInCircles: 'Going in circles', Quiet: 'Gone quiet',
   SameFile: 'Same file', Merged: 'Merged', Unstuck: 'Unstuck', Passed: 'Passed' };
 const hookTag = (hook, warn) => `<code class="hook${warn ? ' warn' : ''}" title="${esc(hook)}">${esc(HOOK_WORDS[hook] || hook)}</code>`;
 function emit(a, hook, detail, at) {
