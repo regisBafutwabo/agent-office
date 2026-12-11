@@ -30,9 +30,9 @@ Every session you run becomes an agent with a desk on its project's floor.
 - **Called back:** send a prompt to an agent on a break and it sprints back to its desk in a cloud of dust and slides into its chair. From the rooftop it sprints to the lift first.
 - **Subagents:** they show up as smaller teammates. When one finishes, it stays at its desk while its main agent walks over to review the work, then lets it go. Subagents already at work when you open the office come back with their main agent.
 - **Teams across tools:** when an agent in T3 Code hands a task to another agent, in the same tool or another one, that agent sits with it as its subagent. It wears its own tool's badge and reports back when its task is done. If the agent that asked isn't in the office, it gets a desk of its own.
-- **Sounds:** select an agent to hear it at work. You hear its keys when it types, its steps when it walks or sprints (softer on a rug), its pages in the library, and its coffee cup when it puts the cup down. In the game corner you hear each basketball shot go in or miss, and the arcade buttons over a quiet game tune. When you select a different agent or close the card, the last agent stays in the background: you still hear it, quiet and muffled. Only one agent stays in the background. Sounds are quieter when the camera is far away. To stop them, clear **Customize → Hear the selected agent at work**.
+- **Sounds:** select an agent to hear it at work. You hear its keys when it types, its steps when it walks or sprints (softer on a rug), its pages in the library, and its coffee cup when it puts the cup down. In the game corner you hear each basketball shot go in or miss, and the arcade buttons over a quiet game tune. When you select a different agent or close the card, the last agent stays in the background: you still hear it, quiet and muffled. Only one agent stays in the background. Sounds are quieter when the camera is far away. To stop them, turn off **Customize → Hear the selected agent at work**.
 - **Mute:** the speaker button at the top silences all sounds, the agents and the chimes. Click it again, or press M, to hear them again. The office remembers your choice. The button stays at the top in wall mode. It does not change your Spotify or Apple Music: the office shows the song name only and plays no music.
-- **Try the sounds:** to hear each sound on its own, use the buttons in **Customize → Sounds**. Each button plays a few seconds of one sound. When you push a different button, the last sound stops. When sounds are muted, you hear nothing.
+- **Try the sounds:** to hear each sound on its own, open **Customize → Try the sounds** and use the buttons. Each button plays a few seconds of one sound. When you push a different button, the last sound stops. When sounds are muted, you hear nothing.
 - **Leaving:** an agent leaves when its session ends. When you settle, archive or delete a thread in T3 Code, the agent of that thread leaves too, in 10 seconds or less. If you unsettle the thread and the agent works again, the agent comes back.
 
 The placement rules live in `web/js/live.js` (search for "Placement rules").
@@ -58,7 +58,7 @@ A light on the chest shows the same status color.
 - **Defaults:** agents from other tools get an accessory (Cursor wears headphones, Codex a cap, and so on).
 - **Character Lab:** try looks side by side in `prototype/character-lab.html`.
 
-The first-visit tour shows floors, agent activity, tool connections and permission requests. Skip it, or replay it from **Customize → Getting started**. With no agents running, **Try demo** opens a sample team.
+The first-visit tour shows floors, agent activity, tool connections and permission requests. Skip it, or replay it from **Customize → More → Office tour**. With no agents running, **Try demo** opens a sample team.
 
 ## Everything that needs you
 
@@ -96,7 +96,7 @@ The office points out four things before they bite:
 
 - **Same file:** two agents edited the same file within 5 minutes. A red bar joins them, and both cards say who else is editing it, since one may overwrite the other's work. The warning survives a reload until it is 5 minutes old.
 - **Going in circles:** the same tool call (say, `npm test`) failed 3 times without once working. The agent raises its hand with a red marker and a "?" on its face. A new prompt, a passing run or finishing clears it. Reloading the page forgets it.
-- **Gone quiet:** an agent shows as working, but sends no news for 5 minutes. For a command, the limit is 10 minutes, or the command's own time limit plus 1 minute. The command may wait for an answer in the agent's own window, or the agent stopped. The agent sits still with its hands over the keys and a "…" bubble. Its card tells you to open it and check. Its next news clears the heads-up. A main agent that waits for its subagents doesn't go quiet, because each subagent has its own clock. Agents from tools that report only whole turns never go quiet. To stop the alert, clear **Tell me when a working agent goes quiet** in **Customize**. The heads-up stays.
+- **Gone quiet:** an agent shows as working, but sends no news for 5 minutes. For a command, the limit is 10 minutes, or the command's own time limit plus 1 minute. The command may wait for an answer in the agent's own window, or the agent stopped. The agent sits still with its hands over the keys and a "…" bubble. Its card tells you to open it and check. Its next news clears the heads-up. A main agent that waits for its subagents doesn't go quiet, because each subagent has its own clock. Agents from tools that report only whole turns never go quiet. To stop the alert, turn off **Tell me when a working agent goes quiet** in **Customize**. The heads-up stays.
 - **Memory:** a cup on each Claude Code agent's name tag drains as its chat fills the context window, and the card shows the token count. At 80% you get a heads-up that Claude Code will compact it soon. Transcripts don't say how big the window is, so the office assumes 200k until a chat holds more, then 1M.
 
 The first three don't count toward the menu-bar badge.
@@ -144,7 +144,7 @@ The war room has two screens for the whole floor. The large one is a review boar
 
 An agent's card can show the pull request of the branch that the agent pushed. You see when the checks on that branch fail, and you do not have to open GitHub.
 
-This feature is off by default. To turn it on, select **Customize → Show each agent's pull request and checks**. You can also click **Turn on** in the card of an agent that pushed its branch.
+This feature is off by default. To turn it on, use **Customize → Show each agent's pull request and checks**. You can also click **Turn on** in the card of an agent that pushed its branch.
 
 The card shows:
 
@@ -184,7 +184,7 @@ The desktop app asks once for permission to control Terminal or iTerm. It only o
 
 ## Day, night and cities
 
-The office follows your clock by default (**Customize → Office theme → Auto**):
+The office follows your clock by default (**Customize → Office → Theme → Auto**):
 
 | Time | Light |
 |---|---|
@@ -195,7 +195,7 @@ The office follows your clock by default (**Customize → Office theme → Auto*
 
 Pick any other theme to keep it fixed. Your choice is remembered. Preview another hour with `?time=18:45`.
 
-Choose **Seoul**, **San Francisco** or **Generic city** on your first visit, or later under **Customize → City**. City views combine bundled OpenStreetMap footprints with stylized landmarks, with windows that light up at night. See [the city data notes](../web/cities/README.md) to change the office centers and rebake the snapshots.
+Choose **Seoul**, **San Francisco** or **Generic city** on your first visit, or later under **Customize → Office → City**. City views combine bundled OpenStreetMap footprints with stylized landmarks, with windows that light up at night. See [the city data notes](../web/cities/README.md) to change the office centers and rebake the snapshots.
 
 ![Agent Office demo: agents working on a sunlit office floor overlooking Seoul](images/office-seoul.png)
 
@@ -227,7 +227,7 @@ Floors and agents show the logo of the tool they come from (Claude, Codex, Curso
 
 Swap the built-in furniture, or the agents themselves, for your own glTF models.
 
-1. Open **Customize → Your own models** and click **Open packs folder** (or **Copy path**). The folder is `~/Library/Application Support/Agent Office/packs` unless you set `AGENT_OFFICE_PACKS`.
+1. Open **Customize → More** and click **Open packs folder** (or **Copy path**). The folder is `~/Library/Application Support/Agent Office/packs` unless you set `AGENT_OFFICE_PACKS`.
 2. Add a folder with a `pack.json` and its `.glb`/`.gltf` files.
 3. Click **Look again**, then pick the pack under **Model pack**.
 

@@ -58,6 +58,7 @@ test('the tour puts the floors and the panel back the way they were', async ({ p
   await page.locator('#guide-skip').click();
   await page.keyboard.press('[');                                          // hide the floors
   await page.getByRole('tab', { name: 'Customize' }).click();              // and leave the panel on Customize
+  await page.locator('#tab-custom summary', { hasText: 'More' }).click();
   await page.locator('#replay-guide').click();
   await page.locator('#welcome-next').click();
   await expect(guide(page)).toBeVisible();

@@ -37,7 +37,7 @@ prEl.addEventListener('click', e => { if (e.target.closest('[data-pr-on]')) setP
 
 function renderPrProblem() {
   const el = $('#prs-problem'), text = prView.on && PR_PROBLEM[prView.reason];
-  el.hidden = !text; el.innerHTML = text || '';
+  el.hidden = !text; el.innerHTML = text || ''; $('#prs-about').hidden = !!text;
 }
 // The switch is this computer's to turn: the office ignores it from a phone, so a phone's page doesn't show it.
 $('#prs-opt').hidden = !LOCAL_PAGE;

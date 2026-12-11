@@ -379,6 +379,7 @@ setInterval(() => {                                                 // re-check 
   const h = clockHours(), r = autoScene(h);
   if (r.sig !== autoSig) applyScene('auto'); else placeSun(h, r.night);
 }, 60000);
+const AUTO_THEME = 'Auto (your time)';
 function applyScene(key) {
   sceneKey = key;
   if (key === 'auto') { const h = clockHours(), r = autoScene(h); sceneT = r.T; autoSig = r.sig; placeSun(h, r.night); nightT = r.night; }
@@ -404,5 +405,6 @@ function applyScene(key) {
   agents.forEach(a => { a.labelDirty = true; updateScreen(a); });
   floorLabels.forEach(l => l.draw()); drawNeon();
   $('#themes').querySelectorAll('.theme-card').forEach(b => b.setAttribute('aria-pressed', b.dataset.key === key));
+  $('#theme-name').textContent = key === 'auto' ? AUTO_THEME : T.label;
   renderLift();
 }

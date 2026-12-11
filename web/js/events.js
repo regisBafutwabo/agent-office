@@ -318,7 +318,7 @@ function renderSetup() {
     const names = broken.map(t => t.name).join(' and ');
     toast(`${names} ${broken.length > 1 ? 'need' : 'needs'} to be reconnected: ${broken.length > 1 ? 'their connections point' : 'its connection points'} to files that are gone or out of date.`, 'Reconnect', async () => { for (const t of broken) await connectTool(t.id); });
   }
-  const list = $('#connect-list'); list.hidden = $('#connect-title').hidden = !tools.length;
+  const list = $('#connect-list'); list.hidden = !tools.length;
   list.innerHTML = tools.map(t => `<div class="connect-row"><span>${esc(t.name)}</span>${t.status === 'connected' ? '<span class="pill s-done">Connected</span>'
     : t.status === 'not-installed' ? '<span class="state">Not installed</span>' : btn(t, true)}</div>`).join('');
   // With no agents yet, the Agents tab says what to do next.
