@@ -105,6 +105,8 @@ test('gh is asked about the branch a checkout pushed only while turned on, each 
 
 test('no call for a checkout never pushed, on a base branch, pushed elsewhere than GitHub, detached, or outside the home and temp folders', async () => {
   const b = bench(), at = name => path.join(b.root, name), saved = { HOME: process.env.HOME, TMPDIR: process.env.TMPDIR };
+  // An unset variable must stay unset: process.env turns undefined into the text "undefined". CI has no TMPDIR.
+  const restore = () => { for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v; };
   try {
     checkout(at('local'), { upstream: null });
     checkout(at('main'), { branch: 'main' });
@@ -121,10 +123,10 @@ test('no call for a checkout never pushed, on a base branch, pushed elsewhere th
     process.env.HOME = process.env.TMPDIR = elsewhere;            // the checkout is now outside both
     await b.prs.tick([{ id: 'away', cwd: at('away'), at: NOW }], NOW);
     assert.deepEqual(b.calls(), [], 'a folder outside the home and temp folders is not read');
-    Object.assign(process.env, saved);
+    restore();
     await b.prs.tick([{ id: 'away', cwd: at('away'), at: NOW }], NOW + 2 * MIN);
     assert.equal(b.calls().length, 1, 'the same checkout inside them is');
-  } finally { Object.assign(process.env, saved); b.done(); }
+  } finally { restore(); b.done(); }
 });
 
 test('a branch named like an option stays the name given to --head', async () => {
