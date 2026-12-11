@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { normalize, claudeTool } from './adapters.js';
+import { normalize, claudeTool, answerFor } from './adapters.js';
 import { Store } from './store.js';
 
 test('passes Claude Code payloads through untouched', () => {
@@ -21,6 +21,16 @@ test('Codex: Claude-style events, apply_patch becomes an Edit of the patched fil
   assert.equal(e.tool_name, 'Edit');
   assert.equal(e.tool_input.file_path, 'src/app.ts');
   assert.equal(normalize('codex', { hook_event_name: 'Interrupt', session_id: 'c1' }).hook_event_name, 'Stop');
+});
+
+test('the office answers Claude Code and Codex permission requests in the shape both read, and no other agent', () => {
+  const allow = { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'allow' } } };
+  const deny = { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'deny', message: 'Denied from Agent Office' } } };
+  for (const agent of ['claude-code', 'codex']) {
+    assert.deepEqual(answerFor(agent)('allow'), allow, agent);
+    assert.deepEqual(answerFor(agent)('deny'), deny, agent);
+  }
+  for (const agent of ['gemini', 'cursor', 'factory', 'copilot', 'qwen', 'constructor', '__proto__']) assert.equal(answerFor(agent), null, agent);
 });
 
 test('Codex: spawn_agent launches a subagent titled by its task_name', () => {
@@ -51,6 +61,13 @@ test('Copilot CLI: event name comes from hook.sh, camelCase fields and JSON-stri
   const e = normalize('copilot', { sessionId: 'p1', cwd: '/repo', toolName: 'bash', toolArgs: '{"command":"ls"}' }, 'preToolUse');
   assert.deepEqual([e.hook_event_name, e.session_id, e.tool_name, e.tool_input.command], ['PreToolUse', 'copilot:p1', 'Bash', 'ls']);
   assert.equal(normalize('copilot', { sessionId: 'p1' }, 'agentStop').hook_event_name, 'Stop');
+});
+
+test('a tool named like a built-in object property is read as an unknown, Claude-shaped tool', () => {
+  for (const agent of ['__proto__', 'constructor', 'toString', 'hasOwnProperty']) {
+    const e = normalize(agent, { hook_event_name: 'PreToolUse', session_id: 's1', tool_name: 'run_shell_command', tool_input: { command: 'ls' } });
+    assert.deepEqual([e.session_id, e.tool_name, e.tool_input.command], [`${agent}:s1`, 'Bash', 'ls'], agent);
+  }
 });
 
 test('a translated session lands in the store with its project and agent', () => {

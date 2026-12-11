@@ -195,4 +195,4 @@ Since plugin 0.5.0 the office only accepts events that carry its hook key. Older
 Icons come from apps installed on your Mac. The browser office on Linux or Windows, and the claude.ai preview, show letters.
 
 **Permission requests don't show Allow and Deny in the office.**
-The office only holds a request while an office page is visible, for up to 45 seconds. Otherwise Claude Code asks you as usual.
+The office only holds a request while an office page is visible, for up to 45 seconds. Otherwise the agent asks you as usual. The office answers only Claude Code and Codex. For Codex, click **Reconnect Codex** if the desktop app shows it. Then type `/hooks` in Codex and trust the changed hook.

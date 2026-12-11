@@ -158,8 +158,17 @@ function antigravity(p) {
   }
 }
 
+// Agents whose permission hook the office can answer, and the hook output that allows or denies. Codex reads
+// Claude Code's shape (docs/adapters.md). Any other agent's request is only reported: the office answers it at once
+// with nothing, so the agent asks as usual.
+const claudeDecision = decision => ({ hookSpecificOutput: { hookEventName: 'PermissionRequest',
+  decision: decision === 'allow' ? { behavior: 'allow' } : { behavior: 'deny', message: 'Denied from Agent Office' } } });
+const APPROVALS = { 'claude-code': claudeDecision, codex: claudeDecision };
+export const answerFor = agent => Object.hasOwn(APPROVALS, agent) ? APPROVALS[agent] : null;   // only its own entries, as in normalize()
+
 export function normalize(agent, payload, event) {
-  const out = (ADAPTERS[agent] || claudeLike)(payload || {}, event);
+  // Only the table's own entries: a hook may name itself "__proto__" or "constructor", which every object has.
+  const out = (Object.hasOwn(ADAPTERS, agent) ? ADAPTERS[agent] : claudeLike)(payload || {}, event);
   if (!out || !out.session_id) return null;
   if (agent !== 'claude-code') out.session_id = `${agent}:${out.session_id}`;   // no collisions between tools
   return out;

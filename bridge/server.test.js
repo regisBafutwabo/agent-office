@@ -270,6 +270,31 @@ test('a held permission request is answered only by a page with the key', async 
   watcher.ws.close();
 });
 
+test('a watched office holds a Codex request for an answer, and lets another agent ask as usual at once', async () => {
+  const watcher = socket(); await watcher.opened; await watcher.next('snapshot');
+  watcher.ws.send(JSON.stringify({ type: 'presence', visible: true }));
+  await new Promise(r => setTimeout(r, 100));
+  const ask = (agent, session) => request('POST', '/permission', { headers: hookHeaders({ 'x-agent-office-agent': agent }),
+    body: JSON.stringify({ hook_event_name: 'PermissionRequest', session_id: session, turn_id: 't1', cwd: repo, tool_name: 'Bash', tool_input: { command: 'npm test' } }) });
+  const answer = ask('codex', 'codex-perm');
+  const { approval } = await watcher.next('approval');
+  assert.deepEqual([approval.sessionId, approval.tool, approval.summary], ['codex:codex-perm', 'Bash', 'npm test']);
+  watcher.ws.send(JSON.stringify({ type: 'decide', id: approval.id, decision: 'allow' }));
+  const r = await answer;
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.json(), { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'allow' } } });
+  // Qwen Code sends the same event, but the office doesn't answer for it: the request is reported, never held.
+  const started = Date.now(), other = await ask('qwen', 'qwen-perm');
+  assert.equal(other.status, 204);
+  assert.ok(Date.now() - started < 2000, 'answered at once');
+  const state = (await request('GET', '/api/state', { headers: page() })).json();
+  assert.equal(state.sessions.find(s => s.id === 'qwen:qwen-perm')?.status, 'waiting');
+  assert.equal(state.approvals.length, 0);
+  // A hook that names itself like a built-in object property is just another agent the office doesn't answer.
+  for (const agent of ['__proto__', 'constructor', 'hasOwnProperty']) assert.equal((await ask(agent, 'odd')).status, 204, agent);
+  watcher.ws.close();
+});
+
 test('nobody watching: a permission request falls back to Claude Code at once', async () => {
   const r = await request('POST', '/permission', { headers: hookHeaders(), body: JSON.stringify({ hook_event_name: 'PermissionRequest', session_id: 'sec-test', cwd: repo, tool_name: 'Bash', tool_input: { command: 'ls' } }) });
   assert.equal(r.status, 204);
@@ -561,6 +586,24 @@ test('the real permission hook with a stale key prints nothing, so Claude Code a
     assert.deepEqual(out, { code: 0, o: '' });
     watcher.ws.close();
   } finally { fs.rmSync(stale, { recursive: true, force: true }); }
+});
+
+test('the real Codex permission hook prints the answer given in the office', async () => {
+  const watcher = socket(); await watcher.opened; await watcher.next('snapshot');
+  watcher.ws.send(JSON.stringify({ type: 'presence', visible: true }));
+  await new Promise(r => setTimeout(r, 100));
+  const out = new Promise((resolve, reject) => {
+    const p = spawn('sh', [fileURLToPath(new URL('../adapters/permission.sh', import.meta.url)), 'codex'], { env: { ...process.env, AGENT_OFFICE_DATA: data, AGENT_OFFICE_PORT: String(port) }, stdio: ['pipe', 'pipe', 'pipe'] });
+    let o = ''; p.stdout.on('data', d => { o += d; }); p.on('error', reject); p.on('close', code => resolve({ code, o }));
+    p.stdin.end(JSON.stringify({ hook_event_name: 'PermissionRequest', session_id: 'codex-real', turn_id: 't1', cwd: repo, tool_name: 'Bash', tool_input: { command: 'rm -rf build' } }));
+  });
+  const { approval } = await watcher.next('approval');
+  assert.equal(approval.sessionId, 'codex:codex-real');
+  watcher.ws.send(JSON.stringify({ type: 'decide', id: approval.id, decision: 'deny' }));
+  const { code, o } = await out;
+  assert.equal(code, 0);
+  assert.deepEqual(JSON.parse(o), { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'deny', message: 'Denied from Agent Office' } } });
+  watcher.ws.close();
 });
 
 test('the page runs only its own scripts: inline ones by hash, files from this office', async () => {

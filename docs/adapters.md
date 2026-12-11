@@ -5,6 +5,7 @@ Agent Office understands Claude Code's hook events. Other agents send their own 
 ```
 agent's hook ──> adapters/hook.sh <agent> [event] ──> POST /hook (X-Agent-Office-Agent: <agent>)
                                                          └─> bridge/adapters.js normalize() ──> store ──> office
+Codex's PermissionRequest ──> adapters/permission.sh codex ──> POST /permission ──> waits for Allow or Deny in the office
 ```
 
 > **Codex and Cursor:** the desktop app sets these up for you. Click **Connect Codex** or **Connect Cursor** in the menu bar (**Connect agents**) or in the office's **Customize** tab. The snippets below are for the other tools, or for doing it by hand.
@@ -38,14 +39,16 @@ The Agent Office plugin for LearnHarness 0.7.0 or later reports when a turn star
 3. In **Community plugins**, refresh the list and enable **Agent Office**. New turns appear in the office while it is running.
 
 ### Codex CLI: `~/.codex/hooks.json`
-Same event names as Claude Code. `apply_patch` is shown as an Edit of the patched file, and `Interrupt` as Stop. Codex asks you to trust new hooks once.
+Same event names as Claude Code. `apply_patch` is shown as an Edit of the patched file, and `Interrupt` as Stop. Codex asks you to trust new hooks once. Type `/hooks` in Codex to trust them.
+
+`PermissionRequest` runs `adapters/permission.sh`, not `hook.sh`. That script sends the request to the office and prints the answer, so you can allow or deny it in the office (see [Approving from the office](features.md#approving-from-the-office)). Give it a `timeout` of 70 seconds, because the office can hold a request for 45 seconds. When you change this hook, trust it again with `/hooks`.
 ```json
 { "hooks": {
   "SessionStart":      [{ "hooks": [{ "type": "command", "command": "/path/to/agent-office/adapters/hook.sh codex" }] }],
   "UserPromptSubmit":  [{ "hooks": [{ "type": "command", "command": "/path/to/agent-office/adapters/hook.sh codex" }] }],
   "PreToolUse":        [{ "matcher": "*", "hooks": [{ "type": "command", "command": "/path/to/agent-office/adapters/hook.sh codex" }] }],
   "PostToolUse":       [{ "matcher": "*", "hooks": [{ "type": "command", "command": "/path/to/agent-office/adapters/hook.sh codex" }] }],
-  "PermissionRequest": [{ "hooks": [{ "type": "command", "command": "/path/to/agent-office/adapters/hook.sh codex" }] }],
+  "PermissionRequest": [{ "hooks": [{ "type": "command", "command": "/path/to/agent-office/adapters/permission.sh codex", "timeout": 70 }] }],
   "SubagentStart":     [{ "hooks": [{ "type": "command", "command": "/path/to/agent-office/adapters/hook.sh codex" }] }],
   "SubagentStop":      [{ "hooks": [{ "type": "command", "command": "/path/to/agent-office/adapters/hook.sh codex" }] }],
   "Stop":              [{ "hooks": [{ "type": "command", "command": "/path/to/agent-office/adapters/hook.sh codex" }] }],
@@ -115,10 +118,10 @@ Copilot's payload doesn't name the event, so each hook passes it as the second a
 VS Code agent mode can also read Claude-format hooks (`chat.useClaudeHooks`, preview). The Copilot cloud agent runs remotely and can't reach `127.0.0.1`.
 
 ### Qwen Code and Factory Droid
-Both use Claude Code's format and event names. Use the Codex snippet with `hook.sh qwen` in `~/.qwen/settings.json`, or `hook.sh factory` in `~/.factory/hooks.json` (Droid puts event names at the top level of the file). Qwen can also POST directly with an `http` hook type, with no script. Point it at `http://127.0.0.1:4747/hook?agent=qwen` and send the header line stored in the office's `hook-token` file (`X-Agent-Office-Token: …`); without it the office answers 401.
+Both use Claude Code's format and event names. Use the Codex snippet with `hook.sh qwen` in `~/.qwen/settings.json`, or `hook.sh factory` in `~/.factory/hooks.json` (Droid puts event names at the top level of the file). Use `hook.sh` for each event, also for `PermissionRequest`. The office shows their permission requests, but you answer them in Qwen Code or Droid. Qwen can also POST directly with an `http` hook type, with no script. Point it at `http://127.0.0.1:4747/hook?agent=qwen` and send the header line stored in the office's `hook-token` file (`X-Agent-Office-Token: …`); without it the office answers 401.
 
 ### Goose: `~/.agents/plugins/agent-office/hooks/hooks.json`
-Claude-style events. The project comes from `working_dir` and prompts from `message`. Goose has no subagent events yet. Use the Codex snippet with `hook.sh goose`.
+Claude-style events. The project comes from `working_dir` and prompts from `message`. Goose has no subagent events yet. Use the Codex snippet with `hook.sh goose` for each event.
 
 ### Kiro: `.kiro/hooks/agent-office.json` (one file per trigger)
 Use a command action that runs `hook.sh kiro` on Prompt Submit, Pre/Post Tool Use, Agent Stop and Session Start. The exact trigger strings are unverified.
@@ -153,9 +156,10 @@ Aider has no hooks. The closest option is `--notifications-command` (fires when 
 
 1. Add a translator to `ADAPTERS` in `bridge/adapters.js` that returns a Claude-shaped payload, or `null` to ignore an event.
 2. Add a test with a sample payload in `bridge/adapters.test.js`.
-3. Add its display name to `AGENT_NAMES` in `web/index.html`, and a setup snippet here.
+3. Add its display name to `AGENT_NAMES` in `web/js/live.js`, and a setup snippet here.
+4. To answer its permission requests from the office, add it to `APPROVALS` in `bridge/adapters.js` and to `answer_for()` in `desktop/src-tauri/src/adapters.rs`. Give the answer in the format that its hook reads. Do this only for a hook that runs just before the agent asks you. An empty answer must let the agent ask as usual.
 
 ## Next steps
 
 - Test each Tier 1 adapter against a real session and remove the "unverified" notes.
-- Approvals from the office work the same way for Codex, Copilot CLI, Gemini CLI, Cursor and Factory, because their hooks can return allow/deny.
+- Answer the permission requests of more agents from the office. For each agent, first find out when its hook runs and which answer it reads.

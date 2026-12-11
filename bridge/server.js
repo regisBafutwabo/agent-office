@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { Store } from './store.js';
-import { normalize } from './adapters.js';
+import { normalize, answerFor } from './adapters.js';
 import { focus, appIcon } from './focus.js';
 import { watchMusic } from './music.js';
 import { scan, archivedChats } from './discover.js';
@@ -27,7 +27,7 @@ const VENDOR = { '/vendor/GLTFLoader.js': path.join(THREE_EXAMPLES, 'loaders', '
 const PORT = Number(process.env.AGENT_OFFICE_PORT || 4747);
 const HOST = process.env.AGENT_OFFICE_HOST || '127.0.0.1';
 const MAX_BODY = 1024 * 1024;
-const APPROVAL_HOLD_MS = 45_000;   // how long a watched office holds a permission request before Claude Code shows its own dialog
+const APPROVAL_HOLD_MS = 45_000;   // how long a watched office holds a permission request before the agent shows its own dialog
 
 const MAX_WS_MESSAGE = 64 * 1024;
 // The office's keys travel in plain HTTP, so it only listens on this machine. To reach it from another device, use an
@@ -65,6 +65,8 @@ const isHook = req => same(hookToken(req), CREDS.hook);
 const utf8Header = v => v ? Buffer.from(String(v), 'latin1').toString('utf8') : '';
 const originOf = req => ({ app: req.headers['x-agent-office-app'], term: req.headers['x-agent-office-term'], tty: req.headers['x-agent-office-tty'], chat: req.headers['x-agent-office-chat'], t3Thread: req.headers['x-agent-office-t3-thread'],
                            multicaAgent: utf8Header(req.headers['x-agent-office-multica-agent']) });
+// Which tool sent a hook: adapters/hook.sh and adapters/permission.sh name it; the Claude Code plugin doesn't.
+const agentOf = (req, url) => String(req.headers['x-agent-office-agent'] || url.searchParams.get('agent') || 'claude-code').toLowerCase();
 
 const store = new Store();
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json',
@@ -99,7 +101,7 @@ const deny = (req, res, code) => { req.resume(); res.writeHead(code); res.end();
 // agent it named.
 const outdatedHooks = new Map();
 function refusedHook(req, url) {
-  const named = String(req.headers['x-agent-office-agent'] || url.searchParams.get('agent') || 'claude-code').toLowerCase();
+  const named = agentOf(req, url);
   const agent = /^[a-z0-9-]{1,32}$/.test(named) ? named : 'unknown', reason = hookToken(req) ? 'wrong-key' : 'no-key', k = `${agent}|${reason}`;
   const seen = outdatedHooks.get(k);
   if (seen) { seen.count++; seen.at = Date.now(); return; }
@@ -127,17 +129,17 @@ const pairing = wrongCodes();
 // Pending permission requests, keyed by id: { approval, resolve }.
 const pending = new Map();
 let seq = 0;
-const decisionJson = behavior => JSON.stringify({ hookSpecificOutput: { hookEventName: 'PermissionRequest',
-  decision: behavior === 'allow' ? { behavior: 'allow' } : { behavior: 'deny', message: 'Denied from Agent Office' } } });
 
 // PermissionRequest hook: hold the request while someone is watching the office, so they can allow or deny it there.
+// Only agents in APPROVALS are held; for the others, and when nobody is watching, the agent asks as usual at once.
 async function handlePermission(req, res, url) {
-  let body;
-  try { body = JSON.parse(await readBody(req)); } catch { res.writeHead(400); res.end(); return; }
-  if (!isObject(body)) { res.writeHead(400); res.end(); return; }
-  const event = store.ingest(body, req.headers['x-agent-office-entrypoint'], req.headers['x-agent-office-project'], 'claude-code', originOf(req));
+  let raw;
+  try { raw = JSON.parse(await readBody(req)); } catch { res.writeHead(400); res.end(); return; }
+  if (!isObject(raw)) { res.writeHead(400); res.end(); return; }
+  const agent = agentOf(req, url), payload = normalize(agent, raw), answer = answerFor(agent);
+  const event = payload && store.ingest(payload, req.headers['x-agent-office-entrypoint'], req.headers['x-agent-office-project'], agent, originOf(req));
   if (event) broadcast({ type: 'event', event });
-  if (!event || watchers() === 0) { res.writeHead(204); res.end(); return; }   // nobody watching: Claude Code asks as usual
+  if (!event || !answer || watchers() === 0) { res.writeHead(204); res.end(); return; }
   const id = `a${Date.now().toString(36)}${(++seq).toString(36)}`;
   const approval = { id, sessionId: event.sessionId, agentId: event.agentId, tool: event.tool, summary: event.summary, expiresAt: Date.now() + APPROVAL_HOLD_MS };
   const decision = await new Promise(resolve => {
@@ -152,7 +154,7 @@ async function handlePermission(req, res, url) {
     if (e) broadcast({ type: 'event', event: e });
   }
   broadcast({ type: 'approval-resolved', id, decision });
-  if (decision === 'allow' || decision === 'deny') { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(decisionJson(decision)); }
+  if (decision === 'allow' || decision === 'deny') { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(answer(decision))); }
   else { res.writeHead(204); res.end(); }
 }
 
@@ -174,7 +176,7 @@ async function handle(req, res) {
   if (req.method === 'POST' && url.pathname === '/hook') {
     try {
       // Other agents (Codex, Cursor, Gemini CLI…) send their own payloads through adapters/hook.sh; translate them to the Claude shape.
-      const agent = String(req.headers['x-agent-office-agent'] || url.searchParams.get('agent') || 'claude-code').toLowerCase();
+      const agent = agentOf(req, url);
       const raw = JSON.parse(await readBody(req));
       if (!isObject(raw)) throw new Error('not an object');
       const payload = normalize(agent, raw, req.headers['x-agent-office-event']);

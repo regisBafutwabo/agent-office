@@ -1,5 +1,6 @@
 // Turns raw Claude Code hook payloads into a small, UI-friendly model of sessions and subagents.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { validTty, validChat, validUuid, validT3Thread } from './focus.js';
 import { readTranscript, MESSAGE_CHARS } from './transcript.js';
@@ -25,11 +26,20 @@ export function mainCheckout(cwd) {
   if (!checkouts.has(cwd)) checkouts.set(cwd, readCheckout(cwd));
   return checkouts.get(cwd);
 }
+// cwd comes from a hook payload, so only a plain absolute folder inside the home or temp folder is read.
+// A repo elsewhere (another disk, /opt) keeps its worktrees on floors of their own. Matches store.rs trusted_folder.
 function readCheckout(cwd) {
-  try {
-    const m = /^gitdir:\s*(.+?)[\\/]\.git[\\/]worktrees[\\/][^\\/]+[\\/]?\s*$/.exec(fs.readFileSync(path.join(cwd, '.git'), 'utf8'));
-    return m ? m[1] : cwd;
-  } catch (_) { return cwd; }
+  if (typeof cwd !== 'string' || !path.isAbsolute(cwd) || cwd.split(/[\\/]/).includes('..')) return cwd;
+  const dir = path.resolve(cwd);
+  for (const root of [os.homedir(), os.tmpdir()]) {
+    if (root && dir.startsWith(root + path.sep)) {
+      try {
+        const m = /^gitdir:\s*(.+?)[\\/]\.git[\\/]worktrees[\\/][^\\/]+[\\/]?\s*$/.exec(fs.readFileSync(path.join(dir, '.git'), 'utf8'));
+        return m ? m[1] : cwd;
+      } catch (_) { return cwd; }
+    }
+  }
+  return cwd;
 }
 
 // T3 Code runs delegates in ~/.t3/worktrees/<project>/t3-<id>: name those after the project, not the id, even once the worktree is gone.

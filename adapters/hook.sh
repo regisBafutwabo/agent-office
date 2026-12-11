@@ -5,7 +5,8 @@
 #     <agent>  codex | cursor | gemini | copilot | factory | qwen | goose | kiro | windsurf | cline | antigravity
 #     [event]  only needed when the payload doesn't name the event (Copilot CLI), or for the reply (Antigravity's Stop)
 #
-# Never slows the agent down or changes what it does: 1 second timeout, always exits 0.
+# Never slows the agent down or changes what it does: 1 second timeout, always exits 0. Codex's PermissionRequest
+# hook runs adapters/permission.sh instead, which waits for your answer in the office.
 AGENT="${1:-unknown}"
 EVENT="${2:-}"
 PROJECT="${CLAUDE_PROJECT_DIR:-${GEMINI_PROJECT_DIR:-${QWEN_PROJECT_DIR:-${FACTORY_PROJECT_DIR:-}}}}"

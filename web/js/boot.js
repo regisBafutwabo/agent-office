@@ -92,7 +92,7 @@ function stepView(dt) {
   uiT += dt;
   if (uiT > .15) { uiT = 0; if (uiDirty) renderUI(); if (detailDirty) renderDetail(); }
   if (selected && selected.approval) { const ap = selected.approval, tEl = $('#d-perm-timer');
-    const txt = ap.live ? `Claude Code asks you itself in ${Math.max(0, Math.ceil((ap.expiresAt - Date.now()) / 1000))}s` : `Demo auto-approves in ${Math.max(0, Math.ceil(ap.deadline - simTime))}s`;
+    const txt = ap.live ? `${answerApp(selected)} asks you itself in ${Math.max(0, Math.ceil((ap.expiresAt - Date.now()) / 1000))}s` : `Demo auto-approves in ${Math.max(0, Math.ceil(ap.deadline - simTime))}s`;
     if (tEl.textContent !== txt) tEl.textContent = txt; }
 }
 let hiddenFrames = 0;

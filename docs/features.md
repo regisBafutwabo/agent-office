@@ -69,13 +69,14 @@ Agents from every tool show up together: the Claude app, the terminal, T3 Code, 
 
 ## Approving from the office
 
-When an agent needs permission and the office is open on your screen, answer right there: **Allow**, **Deny**, or **Answer in Claude Code**. Use the agent's card, the "needs you" strip or the pop-up alert.
+When Claude Code or Codex needs permission and the office is open on your screen, answer right there: **Allow** or **Deny**. To answer in the agent's own app, click **Answer in Claude Code**, **Answer in Codex** or the name of the app that runs the agent. Use the agent's card, the "needs you" strip or the pop-up alert.
 
-- **Timing:** Claude Code runs its permission hook *before* showing its own dialog. So the office holds a request only while at least one office page is visible, and for at most 45 seconds. After that, or if nobody is watching, Claude Code asks you as usual, with no delay.
-- **Denied:** Claude gets "Denied from Agent Office", so it can try another way.
+- **Timing:** Claude Code and Codex run their permission hook *before* they show their own dialog. So the office holds a request only while at least one office page is visible, and for at most 45 seconds. After that, or if nobody is watching, the agent asks you as usual, with no delay.
+- **Denied:** the agent gets "Denied from Agent Office", so it can try another way.
 - **Safety:** only pages served by the office itself can connect. A web page can't approve commands on your machine.
+- **Codex:** Codex must send its permission requests to `adapters/permission.sh`. The desktop app does this when you connect Codex. If you connected Codex before, click **Reconnect Codex**. Then type `/hooks` in Codex and trust the changed hook. To set it up by hand, see [adapters.md](adapters.md#codex-cli-codexhooksjson).
 
-This works with Claude Code today. Codex, Copilot CLI, Gemini CLI, Cursor and Factory hooks can also allow or deny, so they can be added the same way.
+Agents from other tools show that they need permission, but you answer them in their own app.
 
 ## While you were away
 
