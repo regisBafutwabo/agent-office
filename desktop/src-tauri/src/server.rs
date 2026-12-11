@@ -1349,6 +1349,12 @@ mod tests {
             std::thread::sleep(Duration::from_millis(500));
             assert_eq!(state()["on"], false, "a device through the tunnel cannot turn them on");
             assert_eq!(state()["sessions"]["pr-test"], "acme/shop#feat/coupon", "off, a card still knows its branch was pushed");
+            // The server forgets a page on screen only once it reads that page's next message or its close, and
+            // nothing tells this test when a close is read. So the device leaves the screen and waits for the reply
+            // to a later message: after it, nobody watches, as the next part needs.
+            away.text(r#"{"type":"presence","visible":false}"#);
+            away.text(r#"{"type":"focus","sessionId":"none"}"#);
+            away.next("focus-result").unwrap();
             drop(away);
 
             here.text(r#"{"type":"prs","on":true}"#);

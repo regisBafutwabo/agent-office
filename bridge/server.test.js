@@ -321,6 +321,12 @@ test('GitHub is asked about pull requests only once a page on this computer turn
     await wait(500);
     assert.equal(here.messages.some(m => m.type === 'prs' && m.on), false, 'a device through the tunnel cannot turn them on');
     assert.deepEqual(calls(), []);
+    // The office forgets a page on screen only once it reads that page's next message or its close, and nothing
+    // tells this test when a close is read. So the device leaves the screen and waits for the reply to a later
+    // message: after it, nobody watches, as the next part needs.
+    away.ws.send(JSON.stringify({ type: 'presence', visible: false }));
+    away.ws.send(JSON.stringify({ type: 'focus', sessionId: 'none' }));
+    await away.next('focus-result');
     away.ws.close();
   } finally { fs.rmSync(file, { force: true }); }
 
