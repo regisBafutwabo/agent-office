@@ -275,7 +275,7 @@ function onApproval(ap, fresh) {
 }
 function onApprovalResolved(msg) {
   for (const a of agents) if (a.approval && a.approval.live && a.approval.id === msg.id) { a.approval = null; detailDirty = true; uiDirty = true;
-    if (msg.decision === 'defer') setState(a, 'waiting', 'Waiting for an answer in Claude Code'); }
+    if (msg.decision === 'defer') setState(a, 'waiting', `Waiting for an answer in ${answerApp(a)}`); }
   document.querySelectorAll('.toast[data-approval]').forEach(t => { if (t.dataset.approval === String(msg.id)) t.remove(); });
 }
 /* Connect agents: the desktop app can install the Claude Code plugin and add Codex / Cursor hooks in one click

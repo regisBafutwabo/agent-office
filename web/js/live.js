@@ -25,6 +25,9 @@ function openHost(a) {
   live.ws.send(JSON.stringify({ type: 'focus', sessionId: src.sessionId }));
 }
 const whereFrom = a => viaT3(a) ? `${AGENT_NAMES[a.agentName] || 'Claude Code'} in T3 Code` : AGENT_NAMES[a.agentName] || ENTRY[a.entrypoint] || 'Claude Code';   // "Terminal", "Desktop app", or the tool's name
+// Where you answer or reply to this agent yourself: the app that asks you when the office doesn't.
+const answerApp = a => { const s = a.parent || a, from = s.entrypoint !== 'unknown' && ENTRY[s.entrypoint];
+  return viaT3(a) ? 'T3 Code' : s.entrypoint === 'multica' ? 'Multica' : AGENT_NAMES[s.agentName] || (from ? `Claude Code (${from.toLowerCase()})` : 'Claude Code'); };
 const READ_TOOLS = new Set(['Read', 'Grep', 'Glob']);
 const WEB_TOOLS = new Set(['WebFetch', 'WebSearch']);
 const EDIT_TOOLS = new Set(['Edit', 'Write', 'NotebookEdit']);

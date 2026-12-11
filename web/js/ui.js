@@ -325,7 +325,8 @@ function renderDetail() {
     $('#d-mem-list').innerHTML = desk.moments.map(m => `<li><time>${new Date(m.at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}</time><span>${esc(momentText(m))}</span></li>`).join('');
   }
   if (a.approval) { $('#d-perm-tool').textContent = a.approval.tool; $('#d-perm-cmd').textContent = a.approval.cmd || a.approval.tool; }
-  $('#d-defer').hidden = !(a.approval && a.approval.live);
+  const defer = $('#d-defer'); defer.hidden = !(a.approval && a.approval.live);
+  if (!defer.hidden) defer.textContent = `Answer in ${answerApp(a)}`;
   renderChat(a);
   $('#d-log').innerHTML = a.log.map(e => `<li><time>${stamp(e)}</time>${hookTag(e.hook, e.hook === 'Notification')}<span class="what" title="${esc(e.detail)}">${esc(e.detail)}</span></li>`).join('');
   const main = a.kind === 'main';
@@ -335,8 +336,7 @@ function renderDetail() {
   // While a held request shows Allow/Deny, the note would only contradict it.
   const note = $('#d-note'); note.hidden = !a.live || !!(a.approval && a.approval.live);
   if (!note.hidden) { const w = a.state === 'waiting'; note.classList.toggle('warn', w);
-    const src = a.parent || a, app = viaT3(a) ? 'T3 Code' : src.entrypoint === 'multica' ? 'Multica' : AGENT_NAMES[src.agentName] || `Claude Code (${(ENTRY[src.entrypoint] || 'Claude Code').toLowerCase()})`;
-    note.textContent = w ? `Answer this in ${app}.` : `Watching this session live. Reply to it in ${app}.`; }
+    note.textContent = w ? `Answer this in ${answerApp(a)}.` : `Watching this session live. Reply to it in ${answerApp(a)}.`; }
 }
 // The card shows the agent's chat; its hook events sit one tab over, under Activity.
 let detailTab = 'chat';
@@ -358,7 +358,7 @@ function renderChat(a) {
 // Demo agents keep a short chat of their own so the card looks the same as a live one.
 function chatPush(a, role, text) { (a.messages || (a.messages = [])).push({ role, text }); if (a.messages.length > 12) a.messages.shift(); if (a === selected) detailDirty = true; }
 $('#d-close').onclick = () => select(null);
-// Demo approvals resolve locally; live ones go back to the bridge, which answers Claude Code's permission hook.
+// Demo approvals resolve locally; live ones go back to the bridge, which answers the agent's permission hook.
 function decide(a, decision) {
   const ap = a && a.approval; if (!ap) return;
   if (ap.live) { if (live.ws && live.ws.readyState === 1) live.ws.send(JSON.stringify({ type: 'decide', id: ap.id, decision })); }

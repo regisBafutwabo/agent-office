@@ -24,7 +24,9 @@ export const test = base.extend({
       const r = await fetch(url + '/hook', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Agent-Office-Token': hookKey, ...headers }, body: JSON.stringify(payload) });
       expect(r.status).toBe(204);
     };
-    await use({ url, key, hook, root, log: () => log });
+    // A permission hook waits for the office's answer: the response, once someone decides (or the office lets it go).
+    const permission = (payload, headers = {}) => fetch(url + '/permission', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Agent-Office-Token': hookKey, ...headers }, body: JSON.stringify(payload) });
+    await use({ url, key, hook, permission, root, log: () => log });
     child.kill(); fs.rmSync(root, { recursive: true, force: true });
   },
   // Skip the welcome, the tour and the city picker; fail the test on any uncaught page error.
