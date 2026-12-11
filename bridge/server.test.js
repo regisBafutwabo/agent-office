@@ -350,7 +350,7 @@ test('malformed URLs, bodies and socket messages are refused without stopping th
   assert.equal((await request('GET', '/api/app-icon/%ZZ.png')).status, 400);
   assert.equal((await request('GET', '/packs/kit/%ZZ')).status, 403);
   await alive();
-  for (const body of ['{', 'null', '5', '"x"', '[1]', ''])
+  for (const body of ['{', 'null', '5', '"x"', '[1]', '', '{} x', '{}{}'])
     assert.equal((await request('POST', '/hook', { headers: hookHeaders(), body })).status, 400, body);
   for (const body of ['{', 'null', '[]'])
     assert.equal((await request('POST', '/permission', { headers: hookHeaders(), body })).status, 400, body);

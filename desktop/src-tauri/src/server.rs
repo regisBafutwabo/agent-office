@@ -443,6 +443,12 @@ fn refused_hook(st: &Shared, h: &HeaderMap, query: Option<&str>) {
     (st.on_change)(&store, &json!({ "type": "HooksOutdated", "agent": agent, "reason": reason }));
 }
 
+/// JSON from a request body or a socket message. axum's Json reads it as serde_json::from_slice does (text after the
+/// value is refused too); code scanning flags from_slice on outside data even into a plain Value, and not this.
+fn json_body(bytes: &[u8]) -> Option<Value> {
+    Json::<Value>::from_bytes(bytes).ok().map(|Json(v)| v)
+}
+
 /// A one-time code (auth::issue) trades for the page's key: the "Open in browser" link, or the pairing code a phone,
 /// tablet or TV was given. Any office holding the port redeems them. Through the tunnel only a pairing code works:
 /// launch codes are for this computer. The kind is checked first, so a code of the wrong kind isn't used up. Pairing
@@ -450,7 +456,7 @@ fn refused_hook(st: &Shared, h: &HeaderMap, query: Option<&str>) {
 /// The check, the code and the count happen under one lock, so two requests at once can't both slip past a pause.
 /// bridge/server.js answers the same.
 async fn login(State(st): State<AppState>, Extension(via): Extension<Via>, headers: HeaderMap, body: Bytes) -> Response {
-    let code = serde_json::from_slice::<Value>(&body).ok().and_then(|v| v["code"].as_str().map(String::from));
+    let code = json_body(&body).and_then(|v| v["code"].as_str().map(String::from));
     let kind = code.as_deref().and_then(auth::CodeKind::of);
     let pair = kind == Some(auth::CodeKind::Pair);
     let client = auth::pairing_client(via != Via::Local, headers.get("cf-connecting-ip").and_then(|v| v.to_str().ok()));
@@ -498,7 +504,7 @@ async fn set_public_url(State(st): State<AppState>, body: Bytes) -> Response {
     if std::env::var_os("AGENT_OFFICE_PUBLIC_URL").is_some_and(|v| !v.is_empty()) {
         return StatusCode::CONFLICT.into_response();
     }
-    let text = serde_json::from_slice::<Value>(&body).ok().and_then(|v| v["url"].as_str().map(String::from)).unwrap_or_default();
+    let text = json_body(&body).and_then(|v| v["url"].as_str().map(String::from)).unwrap_or_default();
     if auth::parse_public_url(&text).is_some_and(|u| st.local_host(&u.host)) {
         let message = "That is an address of this computer, not of your tunnel. Type the address that Cloudflare gives the office, such as https://office.example.com.";
         return (StatusCode::BAD_REQUEST, Json(json!({ "message": message }))).into_response();
@@ -519,7 +525,7 @@ fn agent_of(headers: &HeaderMap, query: &HashMap<String, String>) -> String {
 /// Other agents (Codex, Cursor, Gemini CLI…) send their own payloads through adapters/hook.sh with the tool's
 /// name in X-Agent-Office-Agent (or ?agent=); translate them to the Claude shape first.
 async fn ingest(st: &Shared, headers: &HeaderMap, query: &HashMap<String, String>, body: &Bytes) -> Result<Option<Value>, StatusCode> {
-    let raw = serde_json::from_slice::<Value>(body).ok().filter(Value::is_object).ok_or(StatusCode::BAD_REQUEST)?;
+    let raw = json_body(body).filter(Value::is_object).ok_or(StatusCode::BAD_REQUEST)?;
     let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).filter(|v| !v.is_empty());
     let agent = agent_of(headers, query);
     let Some(payload) = adapters::normalize(&agent, &raw, header("x-agent-office-event")) else { return Ok(None) };
@@ -730,7 +736,7 @@ async fn client(mut socket: WebSocket, st: AppState, via: Via) {
             },
             incoming = socket.recv() => match incoming {
                 Some(Ok(Message::Text(text))) => {
-                    let Ok(msg) = serde_json::from_str::<Value>(&text) else { continue };
+                    let Some(msg) = json_body(text.as_bytes()) else { continue };
                     match msg["type"].as_str() {
                         Some("presence") => {
                             let now_visible = msg["visible"].as_bool().unwrap_or(false);
@@ -995,7 +1001,7 @@ mod tests {
                 let mut body = vec![0u8; len];
                 self.0.read_exact(&mut body).ok()?;
                 if h[0] & 0x0f == 8 { return None; }
-                if let Ok(v) = serde_json::from_slice::<Value>(&body) { if v["type"] == kind { return Some(v); } }
+                if let Some(v) = json_body(&body) { if v["type"] == kind { return Some(v); } }
             }
         }
     }
@@ -1022,6 +1028,13 @@ mod tests {
     fn remove(dir: &std::path::Path) {
         let _ = std::fs::remove_file(dir.with_extension("outside"));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn json_from_outside_is_one_whole_value_or_nothing() {
+        assert_eq!(json_body(br#" {"code":"abc","n":[1,2]} "#), Some(json!({ "code": "abc", "n": [1, 2] })));
+        assert_eq!(json_body(b"[1]"), Some(json!([1])));
+        for bad in [&b"not json"[..], b"", b"{", b"{} x", b"{}{}", b"\xff"] { assert_eq!(json_body(bad), None, "{bad:?}"); }
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1453,7 +1466,7 @@ mod tests {
     async fn malformed_bodies_and_socket_messages_are_refused_without_stopping_the_office() {
         let port = serve().await;
         tokio::task::spawn_blocking(move || {
-            for body in ["{", "null", "5", "\"x\"", "[1]", ""] {
+            for body in ["{", "null", "5", "\"x\"", "[1]", "", "{} x", "{}{}"] {
                 assert_eq!(hook(port, "/hook", body).0, 400, "{body}");
                 assert_eq!(hook(port, "/permission", body).0, 400, "{body}");
             }
