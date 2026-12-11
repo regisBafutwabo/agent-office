@@ -96,7 +96,7 @@ const _head = new THREE.Vector3();
 function sweat(a) {
   a.head.getWorldPosition(_head);
   const m = new THREE.Mesh(FX_GEO.drop, FX_MAT.drop); m.position.copy(_head); m.position.y += .1; scene.add(m);
-  fx.push({ m, v: new THREE.Vector3(rand(-.7, .7), rand(.9, 1.4), rand(-.7, .7)), life: .8, age: 0, g: 5 });
+  fx.push({ m, v: new THREE.Vector3(rand(-.7, .7), rand(.9, 1.4), rand(-.7, .7)), life: .8, age: 0, g: 5, steady: true });   // steady: it drips for as long as the agent is stuck, so it doesn't keep a saving office quick
 }
 function updateFx(dt) {
   for (let i = fx.length - 1; i >= 0; i--) {
@@ -119,6 +119,8 @@ function updateFx(dt) {
       const secs = Math.floor((now - a.run.at) / 1000);
       if (a.bubKind !== 'run' || secs !== a.bubSecs) { a.bubSecs = secs; say(a, 'run', '', `…  ${fmtDur(secs * 1000)}`, secs >= 30 ? secs % 2 : -1); }
     } else if (!on && a.bubKind === 'run') a.bubKind = null;
+    const hushed = !on && !!a.quiet && a.busy;                 // gone quiet: a thought bubble with nothing in it
+    if (hushed && !a.bubKind) say(a, 'quiet'); else if (!hushed && a.bubKind === 'quiet') a.bubKind = null;
     const panic = reduced ? 0 : panicOf(a);
     if (panic && inView(a) && (a.sweatIn = (a.sweatIn || 0) - dt) <= 0) { a.sweatIn = panic > 1 ? rand(.25, .4) : rand(.6, .9); sweat(a); }
     updateBubble(a, dt);
@@ -145,6 +147,7 @@ const BUB = {
   yes:     { text: 'YES!',      ink: '#06D6A0', shape: 'oval',   life: 2.4, speed: true },
   finally: { text: 'FINALLY!!', ink: '#EF476F', shape: 'burst2', life: 4.5 },
   run:     { ink: '#4CC9F0', shape: 'cloud', life: Infinity },
+  quiet:   { text: '…',         ink: '#4CC9F0', shape: 'cloud',  life: Infinity },
   heard:   { text: '!',         ink: '#E5534B', shape: 'bang',   life: 1.1, size: 170 },   // called back from a break
   chat:    { ink: '#15212A', shape: 'oval', life: 2.2, size: 96, scale: .6, y: 1.3 },   // small talk at the café counter
 };

@@ -192,7 +192,9 @@ function refreshFloorVisuals() {
   curFloor.deskSeats.forEach(s => { s.chairMat.color.set(s.owner ? s.owner.color : sceneT.chair); s.screen.color.set(sceneT.screenOff); });
   agents.forEach(a => { if (a.floor === curFloor) updateScreen(a); });
   screensDirty = true; deskDirty = true;
-  for (const s of Object.values(SPOTS).flat()) if (s.chair) s.chair.rotation.y = yawOf(s.face);   // not how the last floor's sitters left them
+  for (const s of Object.values(SPOTS).flat()) if (s.chair) {   // not how the last floor's sitters left them
+    s.chair.rotation.y = yawOf(s.face); s.chair.position.set(s.x, s.chair.position.y, s.z); s.chair.userData.roll = 0; s.chair.userData.setUp(0);
+  }
 }
 function goToFloor(i) {
   const f = floors[i]; if (!f) return;
@@ -377,6 +379,7 @@ setInterval(() => {                                                 // re-check 
   const h = clockHours(), r = autoScene(h);
   if (r.sig !== autoSig) applyScene('auto'); else placeSun(h, r.night);
 }, 60000);
+const AUTO_THEME = 'Auto (your time)';
 function applyScene(key) {
   sceneKey = key;
   if (key === 'auto') { const h = clockHours(), r = autoScene(h); sceneT = r.T; autoSig = r.sig; placeSun(h, r.night); nightT = r.night; }
@@ -402,5 +405,6 @@ function applyScene(key) {
   agents.forEach(a => { a.labelDirty = true; updateScreen(a); });
   floorLabels.forEach(l => l.draw()); drawNeon();
   $('#themes').querySelectorAll('.theme-card').forEach(b => b.setAttribute('aria-pressed', b.dataset.key === key));
+  $('#theme-name').textContent = key === 'auto' ? AUTO_THEME : T.label;
   renderLift();
 }

@@ -3,8 +3,8 @@
 // Every cue is (ctx, dest, t, opts): it plays into dest at time t on ctx's clock (a past t plays now). opts.gain
 // scales it (1 is its usual level in the office) and opts.rng (0 to 1) varies it a little each time, so no two keys
 // or steps sound quite the same. This file only makes the sounds. hear.js decides which ones play and when, so it can
-// be swapped on its own. The keyboard, steps, page and cup were designed in a sound lab and picked by ear; the games
-// corner's sounds were not.
+// be swapped on its own. The keyboard, steps, page, cups, lift doors, coffee machine and seats were designed in a sound
+// lab and picked by ear; the games corner's sounds and the agent's own (a throat cleared, a sigh, a cheer, a sip) were not.
 const FOLEY = (() => {
   /* the keyboard: a cushioned board, soft at both ends of each stroke */
   // Each stroke plays three grains: the key touching down, bottoming out, and coming back up. Times in ms, bands in Hz;
@@ -279,10 +279,219 @@ const FOLEY = (() => {
     tone(ctx, dest, t + .07, { dur: .3, peak: gain * .3, freq: 1318.5, to: 1318.5, rise: .003, type: 'square', cut: 3000 });
   }
 
-  // How loud each sound is next to the others, so a gain of 1 is its usual level in the office.
+  /* the lift doors, the coffee machine and the soft seats */
+  // These were picked by ear in their own lab, and keep its noise: the same two seconds, with the hiss above 3.9 kHz
+  // rolled off (forward and back, so it has no phase shift, wrapping round so a long sound can loop it without a seam).
+  const smoothNoises = new WeakMap(), motorWaves = new WeakMap();
+  function smoothNoise(ctx) {
+    let b = smoothNoises.get(ctx);
+    if (b) return b;
+    b = ctx.createBuffer(1, 2 * ctx.sampleRate, ctx.sampleRate);
+    const d = b.getChannelData(0), n = d.length; let s = 0x51a8c431;
+    for (let i = 0; i < n; i++) { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; d[i] = s / 0x80000000 - 1; }
+    const mix = 1 - Math.exp(-2 * Math.PI * 3900 / ctx.sampleRate), warm = Math.ceil(.002 * ctx.sampleRate);
+    for (const forward of [true, false]) {
+      let v = 0;
+      for (let i = -warm; i < n; i++) { const k = i < 0 ? i + n : i, j = forward ? k : n - 1 - k; v += (d[j] - v) * mix; if (i >= 0) d[j] = v; }
+    }
+    smoothNoises.set(ctx, b);
+    return b;
+  }
+  // A pump's hum: a low tone with its next few harmonics.
+  function motorWave(ctx) {
+    let w = motorWaves.get(ctx);
+    if (!w) { w = ctx.createPeriodicWave(new Float32Array(5), new Float32Array([0, 1, .38, .18, .095])); motorWaves.set(ctx, w); }
+    return w;
+  }
+  // One layer of a sound, shaped by points [share of dur, level] joined with flat-ended cosine curves. Each starts and
+  // ends at zero.
+  function shaped(ctx, dest, src, filter, t, dur, peak, shape) {
+    const v = ctx.createGain(), curve = new Float32Array(Math.min(4096, Math.max(32, Math.ceil(500 * dur) + 1)));
+    for (let i = 1, k = 1; i < curve.length - 1; i++) {
+      const x = i / (curve.length - 1);
+      while (x > shape[k][0]) k++;
+      const [x0, y0] = shape[k - 1], [x1, y1] = shape[k];
+      curve[i] = peak * (y0 + (y1 - y0) * raisedCosine((x - x0) / (x1 - x0)));
+    }
+    v.gain.value = 0; v.gain.setValueCurveAtTime(curve, t, dur);
+    (filter ? src.connect(filter) : src).connect(v); v.connect(dest);
+    src.addEventListener('ended', () => { src.disconnect(); filter?.disconnect(); v.disconnect(); if (src.buffer) src.buffer = null; }, { once: true });
+    return v;
+  }
+  // Band-passed smooth noise that sweeps from one frequency to another. A sound longer than the noise loops it.
+  function sweep(ctx, dest, t, dur, peak, [from, to, q = .8], shape, rng) {
+    const src = ctx.createBufferSource(), f = ctx.createBiquadFilter(), top = ctx.sampleRate * .45;
+    src.buffer = smoothNoise(ctx); src.loop = dur >= src.buffer.duration;
+    const offset = rng() * (src.loop ? src.buffer.duration : src.buffer.duration - dur);
+    f.type = 'bandpass'; f.Q.value = q;
+    f.frequency.setValueAtTime(Math.min(from, top), t); f.frequency.exponentialRampToValueAtTime(Math.min(to, top), t + dur);
+    shaped(ctx, dest, src, f, t, dur, peak, shape);
+    src.start(t, offset); src.stop(t + dur);
+  }
+  function glide(ctx, dest, t, dur, peak, from, to, shape, motor) {
+    const o = ctx.createOscillator();
+    if (motor) o.setPeriodicWave(motorWave(ctx));
+    o.frequency.setValueAtTime(from, t); o.frequency.exponentialRampToValueAtTime(to, t + dur);
+    shaped(ctx, dest, o, null, t, dur, peak, shape);
+    o.start(t); o.stop(t + dur);
+  }
+  const TICK = [[0, 0], [.12, 1], [.35, .38], [1, 0]], AIR = [[0, 0], [.28, 1], [.56, .58], [1, 0]], WEIGHT = [[0, 0], [.16, 1], [.40, .27], [1, 0]];
+  const between = (rng, lo, hi) => lo + (hi - lo) * rng();
+  // The lift's steel doors. Opening: the latch lets go with a muted detent, then the panels slide on their track. Closing:
+  // they slide back and meet with a thump, then the latch catches. Both take about as long as the doors do to move.
+  const LIFT_DOOR = { latch: 1340, detent: 480, body: 147, open: { delay: .017, dur: .47, from: 580, to: 320, level: .24 },
+    close: { dur: .415, from: 440, to: 260, level: .19, contact: .395, bodyLevel: .12, trim: .8 } };
+  function doorOpen(ctx, dest, t, { gain = 1, rng = Math.random } = {}) {
+    if (gain <= 0) return;
+    t = Math.max(t, ctx.currentTime);
+    const D = LIFT_DOOR, { delay, dur, from, to, level } = D.open, tint = between(rng, .92, 1.08), force = gain * between(rng, .91, 1.09);
+    sweep(ctx, dest, t, .042, force * .21, [D.latch * tint, D.latch * .77 * tint, 1.05], TICK, rng);
+    glide(ctx, dest, t + .003, .046, force * .033, D.detent * tint, D.detent * .75 * tint, TICK);
+    sweep(ctx, dest, t + delay, dur * between(rng, .96, 1.04), force * level, [from * tint, to * tint], AIR, rng);
+  }
+  function doorClose(ctx, dest, t, { gain = 1, rng = Math.random } = {}) {
+    if (gain <= 0) return;
+    t = Math.max(t, ctx.currentTime);
+    const D = LIFT_DOOR, { dur, from, to, level, contact, bodyLevel, trim } = D.close;
+    const tint = between(rng, .92, 1.08), force = gain * trim * between(rng, .91, 1.09), shut = t + contact + between(rng, -.009, .009);
+    sweep(ctx, dest, t, dur, force * level, [from * tint, to * tint], AIR, rng);
+    glide(ctx, dest, shut, .108, force * bodyLevel, D.body * tint, D.body * .74 * tint, WEIGHT);
+    sweep(ctx, dest, shut + .022, .034, force * .12, [D.latch * .85 * tint, D.latch * .63 * tint, 1], TICK, rng);
+  }
+  // The espresso machine, 4.8 s: the pump hums up under a few gurgles, the coffee pours from about a second in and
+  // softens as the cup fills, then the pump winds down and a last drop falls.
+  const ESPRESSO = { seconds: 4.8, pump: 102, throat: [285, 405, 1.5], water: [1220, 915, 1.15],
+    motor: [[0, 0], [.033, .83], [.068, .7], [.17, .94], [.36, .82], [.53, .49], [.71, .39], [.815, .32], [.857, 0], [1, 0]],
+    bubbles: [[0, 0], [.058, .7], [.085, .24], [.13, 1], [.171, .18], [.224, .91], [.269, .38], [.326, .56], [.42, 0], [.823, 0], [.862, .58], [.91, 0], [1, 0]],
+    pour: [[0, 0], [.231, 0], [.295, .79], [.36, .63], [.435, 1], [.528, .79], [.637, .96], [.735, .82], [.82, .63], [.872, .18], [.898, 0], [.927, .2], [.96, 0], [1, 0]] };
+  function coffeeMachine(ctx, dest, t, { gain = 1, rng = Math.random } = {}) {
+    if (gain <= 0) return;
+    t = Math.max(t, ctx.currentTime);
+    const E = ESPRESSO, dur = E.seconds, tint = between(rng, .95, 1.05), force = gain * .75 * between(rng, .92, 1.08);
+    const band = ([from, to, q]) => [from * tint, to * tint, q];
+    glide(ctx, dest, t, dur, force * .021, E.pump * tint, E.pump * .89 * tint, E.motor, true);
+    sweep(ctx, dest, t, dur, force * .12, band(E.throat), E.bubbles, rng);
+    sweep(ctx, dest, t, dur, force * .17, band(E.water), E.pour, rng);
+  }
+  // A takeaway cup lifted off the counter: the paper brushing, then the lid tapping.
+  function cupPickUp(ctx, dest, t, { gain = 1, rng = Math.random } = {}) {
+    if (gain <= 0) return;
+    t = Math.max(t, ctx.currentTime);
+    const tint = between(rng, .9, 1.1), force = gain * between(rng, .89, 1.11);
+    sweep(ctx, dest, t, .09, force * .16, [1070 * tint, 710 * tint], AIR, rng);
+    sweep(ctx, dest, t + between(rng, .034, .047), .037, force * .108, [1560 * tint, 1160 * tint, 1.1], TICK, rng);
+  }
+  // Sitting down on a soft seat: air pushed out of the cushion, the cloth, and the body landing (with a little bounce
+  // where there are springs). Standing up is shorter and quieter, the air and cloth rising as the cushion fills again.
+  // A beanbag's beads slide in small bursts.
+  const SPRING = [[0, 0], [.12, 1], [.35, .29], [.51, .04], [.64, .13], [1, 0]];
+  const SEATS = {
+    sofa: { dur: .45, cloth: 850, air: 290, body: 95, clothLevel: .15, bodyLevel: .11, sitLevel: .6, spring: true },
+    beanbag: { dur: .55, cloth: 1370, air: 395, body: 82, clothLevel: .31, bodyLevel: .048, sitLevel: .9, beads: true },
+    pouf: { dur: .245, cloth: 1040, air: 480, body: 129, clothLevel: .17, bodyLevel: .1, sitLevel: .72 },
+    armchair: { dur: .35, cloth: 1110, air: 335, body: 113, clothLevel: .17, bodyLevel: .093, sitLevel: .73, spring: true },
+  };
+  function beadShape(rng) {
+    const points = [[0, 0]];
+    for (let i = 1; i < 29; i++) {
+      const x = (i + between(rng, -.28, .28)) / 29, cluster = i % 2 ? between(rng, .65, 1) : between(rng, .18, .45);
+      points.push([x, cluster * Math.sin(Math.PI * x) * (1.27 - .72 * x)]);
+    }
+    points.push([1, 0]);
+    return points;
+  }
+  function cushion(ctx, dest, t, seat, gain, rng, rise) {
+    if (gain <= 0) return;
+    t = Math.max(t, ctx.currentTime);
+    const S = SEATS[seat] || SEATS.sofa, tint = between(rng, .92, 1.08), force = gain * (rise ? 1 : S.sitLevel) * between(rng, .91, 1.09);
+    const dur = S.dur * between(rng, .92, 1.08) * (rise ? .75 : 1);
+    sweep(ctx, dest, t, dur * .88, force * (rise ? .085 : .22), [S.air * tint, S.air * (rise ? 1.22 : .69) * tint], AIR, rng);
+    sweep(ctx, dest, t + dur * .08, dur * .92, force * S.clothLevel * (rise ? .49 : 1), [S.cloth * tint, S.cloth * (rise ? 1.14 : .72) * tint, 1],
+      S.beads ? beadShape(rng) : AIR, rng);
+    if (!rise) glide(ctx, dest, t, dur * .68, force * S.bodyLevel, S.body * tint, S.body * .77 * tint, S.spring ? SPRING : WEIGHT);
+  }
+  const cushionSit = (ctx, dest, t, { seat = 'sofa', gain = 1, rng = Math.random } = {}) => cushion(ctx, dest, t, seat, gain, rng, false);
+  const cushionRise = (ctx, dest, t, { seat = 'sofa', gain = 1, rng = Math.random } = {}) => cushion(ctx, dest, t, seat, gain, rng, true);
+
+  /* asking, stuck, pleased and thirsty: the agent's own small sounds */
+  // A voice is quiet and low, under the room's other sounds: a sawtooth with its highs rolled off (or through one
+  // vowel's band), so it reads as a person nearby and not as a word. Breath is the same smooth noise as the doors.
+  function hum(ctx, dest, t, dur, peak, from, to, [type, hz, q], shape) {
+    const o = ctx.createOscillator(), f = ctx.createBiquadFilter();
+    o.type = 'sawtooth'; o.frequency.setValueAtTime(from, t); o.frequency.exponentialRampToValueAtTime(to, t + dur);
+    f.type = type; f.frequency.value = Math.min(hz, ctx.sampleRate * .45); f.Q.value = q;
+    shaped(ctx, dest, o, f, t, dur, peak, shape);
+    o.start(t); o.stop(t + dur);
+  }
+  // A knuckle on the desk: a dull knock and the board's short note.
+  function knock(ctx, dest, t, force, tint, rng) {
+    noise(ctx, dest, t, { dur: .05, rise: .003, peak: force * .5, type: 'lowpass', freq: 950 * tint, q: .7, rng });
+    tone(ctx, dest, t, { dur: .07, peak: force * .3, freq: 205 * tint, to: 170 * tint, rise: .003 });
+  }
+  // Waiting for an answer: a soft clearing of the throat, two short breaths that fall, the second with a little voice.
+  function throatClear(ctx, dest, t, { gain = 1, rng = Math.random } = {}) {
+    if (gain <= 0) return;
+    t = Math.max(t, ctx.currentTime);
+    const tint = between(rng, .92, 1.08), force = gain * between(rng, .9, 1.1), gap = between(rng, .13, .17);
+    sweep(ctx, dest, t, .11, force * .32, [500 * tint, 400 * tint, 2.2], AIR, rng);
+    sweep(ctx, dest, t + gap, .17, force * .36, [440 * tint, 310 * tint, 2.2], AIR, rng);
+    hum(ctx, dest, t + gap, .17, force * .05, 132 * tint, 112 * tint, ['lowpass', 520 * tint, .5], AIR);
+  }
+  // Still waiting: two light knocks on the desk.
+  function knuckleTap(ctx, dest, t, { gain = 1, rng = Math.random } = {}) {
+    if (gain <= 0) return;
+    t = Math.max(t, ctx.currentTime);
+    const tint = between(rng, .92, 1.08), force = gain * between(rng, .88, 1.12);
+    knock(ctx, dest, t, force, tint, rng);
+    knock(ctx, dest, t + between(rng, .12, .16), force * between(rng, .7, .85), tint * between(rng, .97, 1.03), rng);
+  }
+  // The same thing failed again: a long breath out that falls (220 to 140 Hz under it), then a hand drops on the desk.
+  const SIGH = [[0, 0], [.16, 1], [.45, .62], [.8, .2], [1, 0]];
+  function sigh(ctx, dest, t, { gain = 1, rng = Math.random } = {}) {
+    if (gain <= 0) return;
+    t = Math.max(t, ctx.currentTime);
+    const tint = between(rng, .94, 1.06), force = gain * between(rng, .9, 1.1), dur = between(rng, .8, .95), thud = t + dur + between(rng, .06, .12);
+    sweep(ctx, dest, t, dur, force * .3, [950 * tint, 520 * tint, .9], SIGH, rng);
+    hum(ctx, dest, t, dur * .85, force * .045, 220 * tint, 140 * tint, ['lowpass', 480, .5], SIGH);
+    tone(ctx, dest, thud, { dur: .16, peak: force * .2, freq: 92 * tint, to: 70 * tint, rise: .006 });
+    noise(ctx, dest, thud, { dur: .07, rise: .004, peak: force * .18, type: 'lowpass', freq: 420 * tint, q: .7, rng });
+  }
+  // It worked: a short "yes!" under the breath (two notes up, through an "eh" vowel), and claps. A bigger win (a merge,
+  // or a fix after many tries) is a little fuller: a wider step up and a third clap.
+  const BLIP = [[0, 0], [.2, 1], [.6, .7], [1, 0]];
+  function clap(ctx, dest, t, force, tint, rng) {
+    noise(ctx, dest, t, { dur: .045, rise: .002, peak: force * .55, type: 'bandpass', freq: 1150 * tint, q: 1.1, cut: 3000, rng });
+    noise(ctx, dest, t + .007, { dur: .06, rise: .003, peak: force * .25, type: 'bandpass', freq: 850 * tint, q: 1, cut: 2500, rng });
+  }
+  function cheer(ctx, dest, t, { big = false, gain = 1, rng = Math.random } = {}) {
+    if (gain <= 0) return;
+    t = Math.max(t, ctx.currentTime);
+    const tint = between(rng, .95, 1.05), force = gain * between(rng, .9, 1.1) * (big ? 1.15 : 1), up = big ? 1.335 : 1.26;
+    hum(ctx, dest, t, .085, force * .11, 230 * tint, 240 * tint, ['bandpass', 760 * tint, 1.3], BLIP);
+    hum(ctx, dest, t + .1, .17, force * .12, 240 * up * tint, 236 * up * tint, ['bandpass', 720 * tint, 1.3], BLIP);
+    if (big) hum(ctx, dest, t + .1, .17, force * .04, 120 * up * tint, 118 * up * tint, ['lowpass', 500, .5], BLIP);
+    const claps = big ? 3 : 2;
+    for (let i = 0, at = t + between(rng, .34, .4); i < claps; i++, at += between(rng, .2, .25)) clap(ctx, dest, at, force * (i ? between(rng, .8, 1) : 1), tint * between(rng, .95, 1.05), rng);
+  }
+  // A sip of hot coffee through the lid: a short slurp of air that rises, bubbling a little, and a quiet swallow.
+  const SLURP = [[0, 0], [.14, .55], [.27, .3], [.42, 1], [.56, .42], [.7, .75], [1, 0]];
+  function sip(ctx, dest, t, { gain = 1, rng = Math.random } = {}) {
+    if (gain <= 0) return;
+    t = Math.max(t, ctx.currentTime);
+    const tint = between(rng, .9, 1.1), force = gain * between(rng, .88, 1.12), dur = between(rng, .2, .26);
+    sweep(ctx, dest, t, dur, force * .22, [700 * tint, 1500 * tint, 2.4], SLURP, rng);
+    glide(ctx, dest, t + dur + between(rng, .08, .13), .09, force * .05, 190 * tint, 140 * tint, WEIGHT);
+  }
+
+  // How loud each sound is next to the others, so a gain of 1 is its usual level in the office. Sounds picked by ear
+  // as a pair (a door opening and closing, the machine and the cup, sitting and standing) share a level, so they keep
+  // the balance that was heard.
   const LEVEL = { keyStroke: 1, footstep: .3, pageTurn: .75, cupSetDown: .4, skid: 1,
-    ballRelease: .5, hoopShot: .3, chuteBounce: .22, scoreBleep: .16, arcadeButton: .8, chiptune: .06, coinBlip: .11 };
+    ballRelease: .5, hoopShot: .3, chuteBounce: .22, scoreBleep: .16, arcadeButton: .8, chiptune: .06, coinBlip: .11,
+    doorOpen: .8, doorClose: .8, coffeeMachine: 1, cupPickUp: 1, cushionSit: .7, cushionRise: .7,
+    throatClear: .8, knuckleTap: .28, sigh: .3, cheer: .85, sip: 1.2 };
   const leveled = (cue, f) => (ctx, dest, t, o = {}) => f(ctx, dest, t, { ...o, gain: (o.gain ?? 1) * LEVEL[cue] });
-  const cues = { keyStroke, footstep, pageTurn, cupSetDown, skid, ballRelease, hoopShot, chuteBounce, scoreBleep, arcadeButton, chiptune, coinBlip };
+  const cues = { keyStroke, footstep, pageTurn, cupSetDown, skid, ballRelease, hoopShot, chuteBounce, scoreBleep, arcadeButton, chiptune, coinBlip,
+    doorOpen, doorClose, coffeeMachine, cupPickUp, cushionSit, cushionRise, throatClear, knuckleTap, sigh, cheer, sip };
   return { typingSchedule, TUNE_STEP: TUNE.step, ...Object.fromEntries(Object.entries(cues).map(([k, f]) => [k, leveled(k, f)])) };
 })();

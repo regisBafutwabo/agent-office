@@ -13,7 +13,7 @@ https://github.com/user-attachments/assets/488c4249-6a20-4ce7-8950-1dba122aab9e
 ## Quick start
 
 1. Download the DMG from the [latest release](https://github.com/regisBafutwabo/agent-office/releases/latest) and drag **Agent Office** to **Applications**.
-2. Open it and click **Connect Claude Code**. To add Codex, Cursor or Antigravity, use **Customize → Connect agents**.
+2. Open it and click **Connect Claude Code**. To add Codex, Cursor or Antigravity, use **Customize → Connections and privacy**.
 3. Start a **new** agent session and send a prompt. Its agent walks into the office.
 
 To look around first without installing anything, open the **[live web demo](https://agentofficeapp.vercel.app/demo/)**, or click **Try demo** in the app (<http://localhost:4747/?demo>).
@@ -33,7 +33,7 @@ Building from source, other platforms and troubleshooting are in **[INSTALL.md](
 **Act on what needs you**
 
 - **Needs you:** one strip lists every agent waiting on you, from every tool. [More](docs/features.md#everything-that-needs-you)
-- **Approve from the office:** answer Claude Code's permission requests with **Allow** or **Deny**. [More](docs/features.md#approving-from-the-office)
+- **Approve from the office:** answer permission requests from Claude Code and Codex with **Allow** or **Deny**. [More](docs/features.md#approving-from-the-office)
 - **Jump to the chat:** one click opens the agent's exact chat, thread or terminal tab. [More](docs/features.md#jumping-to-an-agents-chat)
 - **While you were away:** come back to a short list of what finished, failed or clashed. [More](docs/features.md#while-you-were-away)
 
@@ -41,6 +41,7 @@ Building from source, other platforms and troubleshooting are in **[INSTALL.md](
 
 - **Heads-ups:** two agents editing one file, an agent going in circles, a filling context window. [More](docs/features.md#heads-ups)
 - **Review changes:** see each checkout's changed files and diffs without leaving the office. [More](docs/features.md#reviewing-what-changed)
+- **Pull requests:** see the pull request of each agent's branch, with its checks and review, and know when the checks fail. Off by default. [More](docs/features.md#pull-requests-and-checks)
 
 **Make it yours**
 
@@ -66,7 +67,7 @@ The app is signed and notarized by Apple. To build it yourself, see [INSTALL.md]
 
 ## Privacy and security
 
-- Everything stays on your computer: the office listens only on `127.0.0.1`. If you open it through a tunnel, the tunnel's provider can see the traffic ([Other devices](docs/remote-access.md#before-you-start-privacy)).
+- Everything stays on your computer: the office listens only on `127.0.0.1`. If you open it through a tunnel, the tunnel's provider can see the traffic ([Other devices](docs/remote-access.md#before-you-start-privacy)). If you turn on pull requests, the office asks GitHub about your agents' branches through `gh` ([Pull requests and checks](docs/features.md#pull-requests-and-checks)).
 - Hooks never block or change what an agent does.
 - Two keys keep other accounts and web pages out.
 

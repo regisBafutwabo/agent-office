@@ -62,6 +62,22 @@ function setStuck(a, v, replay) {
 // How worked up a stuck agent looks: 0 calm, 1 hands on its head, 2 pacing. Only the scene shows this; the panels keep saying it plainly.
 const panicOf = a => !a.stuck || !a.busy || a.state === 'waiting' ? 0 : a.stuck.n >= PACE_AFTER ? 2 : 1;
 function unstick(a) { if (a.fails) a.fails.clear(); if (a.stuck) setStuck(a, null); }
+// An agent that says it works but sent no news for a while: a command that hangs, or an agent that died. The office's
+// server decides (store.js quiet) and sends a Quiet event; the agent's next event ends it. Customize can mute the alert.
+const quietOn = () => uiPrefs.quiet !== false;
+// What it last started, in words: the command itself, or the tool and what it was given.
+const quietCall = q => q.tool === 'Bash' && q.summary || [q.tool, q.summary].filter(Boolean).join(' ');
+const quietMin = (q, now = serverNow()) => Math.max(1, Math.round((now - q.since) / 60000));
+const quietNews = (q, now) => `No news for ${quietMin(q, now)} min${quietCall(q) ? ` · last started ${quietCall(q)}` : ''}`;
+function setQuiet(a, q, replay, at) {
+  if (!q && !a.quiet) return;
+  const was = a.quiet; a.quiet = q; a.pose = poseFor(a); a.labelDirty = true; uiDirty = true; detailDirty = true;
+  if (!q || was || replay) return;
+  emit(a, 'Quiet', quietNews(q, at), at);
+  if (!quietOn()) return;
+  toast({ title: `${a.name} has gone quiet`, detail: quietNews(q, at) }, openOrFind(a), null, a, 'waiting');
+  chime('needs', a.parent || a); nudgeTitle(`◌ ${a.name} has gone quiet`);
+}
 const ctxShare = c => c && c.max ? clamp(c.used / c.max, 0, 1) : 0;
 const ctxColor = c => { const k = ctxShare(c); return k >= CTX_WARN ? LOST : k >= .5 ? STATUS.waiting.hex : STATUS.done.hex; };
 const kTok = n => n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : `${Math.round(n / 1000)}k`;
@@ -165,25 +181,46 @@ function audio() {
   if (!actx) {
     const Ctx = window.AudioContext || window.webkitAudioContext; if (!Ctx) return null;
     actx = new Ctx(); soundOut = actx.createGain(); soundOut.gain.value = soundMuted() ? 0 : 1; soundOut.connect(actx.destination);
+    if (soundMuted()) restAudio();
   }
-  if (actx.state === 'suspended') actx.resume().catch(() => {});
+  wakeAudio();
   return actx;
+}
+// Safari pauses the audio as 'suspended', or as 'interrupted' after a call, a lock screen or another app's sound, and
+// lets it start again only from a tap or click that ends (not a press that starts). A one-sample silent sound played
+// inside that tap is what makes WebKit really open the output, so play one with each resume.
+function wakeAudio() {
+  if (!actx || soundMuted() || actx.state === 'running' || actx.state === 'closed') return;
+  actx.resume().catch(() => {});
+  const s = actx.createBufferSource(); s.buffer = actx.createBuffer(1, 1, actx.sampleRate); s.connect(soundOut); s.start();
 }
 // The speaker button silences everything the office plays, chimes and agents alike: every sound goes out through
 // soundOut. It fades rather than cuts, so a sound already playing never clicks off. The checkboxes in Customize choose
-// which sounds play; this only says whether you hear them right now.
+// which sounds play; this only says whether you hear them right now. Muted, nothing new is played at all, and soon the
+// audio stops running, so a muted office costs nothing. It first runs on, silent, until what was already set to play
+// has gone by: a stopped audio clock starts again where it stopped, and would play those then. The click or key that
+// turns sounds back on is what lets the browser start it again.
 const soundMuted = () => uiPrefs.mute === true;
+const MUTE_FADE = .15;
+const MUTE_REST = 7;                                               // longer than anything set to play ahead: the coffee sound to try, about 6 s
+let muteRest = 0;
+function restAudio() {
+  clearTimeout(muteRest);
+  muteRest = setTimeout(() => { if (soundMuted() && actx.state === 'running') actx.suspend().catch(() => {}); }, MUTE_REST * 1000);
+}
 function setMuted(on) {
   if (on !== soundMuted()) { uiPrefs.mute = on; saveUi(); }
   const b = $('#mute-btn'); b.setAttribute('aria-pressed', on); b.title = on ? 'Turn sounds back on  M' : 'Mute sounds  M';
   $('#try-muted').hidden = !on;
   if (!soundOut) return;
   const g = soundOut.gain, now = actx.currentTime;
-  holdParam(g, now); g.linearRampToValueAtTime(on ? 0 : 1, now + .15);
+  holdParam(g, now); g.linearRampToValueAtTime(on ? 0 : 1, now + MUTE_FADE);
+  if (on) restAudio();
+  else { clearTimeout(muteRest); wakeAudio(); }
 }
 setMuted(soundMuted());
 $('#mute-btn').onclick = () => setMuted(!soundMuted());
-['pointerdown', 'keydown'].forEach(ev => addEventListener(ev, () => { if (soundOn() || hearOn()) audio(); }, { passive: true }));
+['pointerdown', 'pointerup', 'touchend', 'click', 'keydown'].forEach(ev => addEventListener(ev, () => { if (soundOn() || hearOn()) audio(); }, { passive: true }));
 function tone(t, freq, vol, len, dest = soundOut) {
   const o = actx.createOscillator(), v = actx.createGain();
   o.type = 'sine'; o.frequency.value = freq;
@@ -193,7 +230,7 @@ function tone(t, freq, vol, len, dest = soundOut) {
 }
 const lastChime = new Map();
 function chime(kind, a, preview) {
-  if (!preview && !soundOn()) return;
+  if (!preview && !soundOn() || soundMuted()) return;               // muted: not played at all, and not saved up for later
   const k = `${a.id}:${kind}`, now = performance.now();
   if (!preview && now - (lastChime.get(k) || -1e9) < 4000) return;   // PermissionRequest and Notification both report one prompt
   lastChime.set(k, now);
@@ -211,6 +248,8 @@ function nudgeTitle(text) { if (!document.hidden) return; unseen.unshift(text); 
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { unseen.length = 0; document.title = baseTitle; } });
 $('#opt-sound').checked = soundOn();
 $('#opt-sound').onchange = e => { uiPrefs.sound = e.target.checked; saveUi(); if (e.target.checked) { const a = agents.find(x => x.kind === 'main'); if (a) chime('done', a, true); } };
+$('#opt-quiet').checked = quietOn();
+$('#opt-quiet').onchange = e => { uiPrefs.quiet = e.target.checked; saveUi(); };
 
 // A finished subagent stays at its seat until its main agent has come over and looked at the work, like a senior dev
 // reading over a junior's shoulder. The main agent lets it go once it moves on (its next tool call, reply or stop).

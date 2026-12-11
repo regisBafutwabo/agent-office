@@ -14,7 +14,9 @@ import WebSocket from 'ws';
 import { issueCode, codeFile } from './auth.js';
 
 const SERVER = fileURLToPath(new URL('./server.js', import.meta.url));
-let root, data, port, child, ui, hook, repo, outside, started;
+let root, data, port, child, ui, hook, repo, outside, started, ghDir, shop;
+// GitHub CLI is the fake in tests/fixtures, first on the PATH: your own gh would ask GitHub as you.
+const FAKE_GH = fileURLToPath(new URL('../tests/fixtures', import.meta.url));
 
 const freePort = () => new Promise(resolve => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); }); });
 function request(method, url, { headers = {}, body } = {}) {
@@ -42,7 +44,7 @@ function socket({ key = ui, origin, host, headers: extra = {} } = {}) {
     const t = setTimeout(() => reject(new Error(`no ${type}`)), 5000);
     const check = () => { const m = messages.find(x => x.type === type); if (m) { clearTimeout(t); resolve(m); } else setTimeout(check, 20); }; check();
   });
-  return { ws, opened, next };
+  return { ws, opened, next, messages };
 }
 
 before(async () => {
@@ -70,7 +72,14 @@ before(async () => {
   fs.symlinkSync(path.join(root, 'outside.png'), path.join(pack, 'escape.png'));
 
   const home = path.join(root, 'home'); fs.mkdirSync(home);
-  child = spawn(process.execPath, [SERVER], { env: { ...process.env, HOME: home, AGENT_OFFICE_DATA: data, AGENT_OFFICE_PACKS: path.join(root, 'packs'), AGENT_OFFICE_PORT: String(port), AGENT_OFFICE_HOST: '127.0.0.1' }, stdio: ['ignore', 'pipe', 'pipe'] });
+  // A checkout in the home folder whose branch is pushed to GitHub, for its pull request.
+  shop = path.join(home, 'code', 'shop'); ghDir = path.join(root, 'gh'); fs.mkdirSync(shop, { recursive: true }); fs.mkdirSync(ghDir);
+  const inShop = (...a) => execFileSync('git', a, { cwd: shop, stdio: 'pipe', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } });
+  inShop('init', '-q', '-b', 'feat/coupon'); inShop('commit', '-q', '--allow-empty', '-m', 'base'); inShop('remote', 'add', 'origin', 'git@github.com:acme/shop.git');
+  inShop('update-ref', 'refs/remotes/origin/feat/coupon', 'HEAD'); inShop('branch', '-q', '-u', 'origin/feat/coupon');
+  fs.writeFileSync(path.join(ghDir, 'prs.json'), JSON.stringify({ 'feat/coupon': [{ number: 112, title: 'Keep the cart total', url: 'https://github.com/acme/shop/pull/112', state: 'OPEN', isDraft: false, reviewDecision: '', statusCheckRollup: [], headRefOid: '', updatedAt: '' }] }));
+  child = spawn(process.execPath, [SERVER], { env: { ...process.env, HOME: home, AGENT_OFFICE_DATA: data, AGENT_OFFICE_PACKS: path.join(root, 'packs'), AGENT_OFFICE_PORT: String(port), AGENT_OFFICE_HOST: '127.0.0.1',
+    PATH: `${FAKE_GH}${path.delimiter}${process.env.PATH}`, FAKE_GH_DIR: ghDir, AGENT_OFFICE_PR_MS: '100' }, stdio: ['ignore', 'pipe', 'pipe'] });
   let out = ''; child.stdout.on('data', d => { out += d; }); child.stderr.on('data', d => { out += d; });
   for (let i = 0; i < 100 && !/Waiting for/.test(out); i++) await new Promise(r => setTimeout(r, 50));
   ui = fs.readFileSync(path.join(data, 'ui-token'), 'utf8').trim();
@@ -270,6 +279,67 @@ test('a held permission request is answered only by a page with the key', async 
   watcher.ws.close();
 });
 
+test('a watched office holds a Codex request for an answer, and lets another agent ask as usual at once', async () => {
+  const watcher = socket(); await watcher.opened; await watcher.next('snapshot');
+  watcher.ws.send(JSON.stringify({ type: 'presence', visible: true }));
+  await new Promise(r => setTimeout(r, 100));
+  const ask = (agent, session) => request('POST', '/permission', { headers: hookHeaders({ 'x-agent-office-agent': agent }),
+    body: JSON.stringify({ hook_event_name: 'PermissionRequest', session_id: session, turn_id: 't1', cwd: repo, tool_name: 'Bash', tool_input: { command: 'npm test' } }) });
+  const answer = ask('codex', 'codex-perm');
+  const { approval } = await watcher.next('approval');
+  assert.deepEqual([approval.sessionId, approval.tool, approval.summary], ['codex:codex-perm', 'Bash', 'npm test']);
+  watcher.ws.send(JSON.stringify({ type: 'decide', id: approval.id, decision: 'allow' }));
+  const r = await answer;
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.json(), { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'allow' } } });
+  // Qwen Code sends the same event, but the office doesn't answer for it: the request is reported, never held.
+  const started = Date.now(), other = await ask('qwen', 'qwen-perm');
+  assert.equal(other.status, 204);
+  assert.ok(Date.now() - started < 2000, 'answered at once');
+  const state = (await request('GET', '/api/state', { headers: page() })).json();
+  assert.equal(state.sessions.find(s => s.id === 'qwen:qwen-perm')?.status, 'waiting');
+  assert.equal(state.approvals.length, 0);
+  // A hook that names itself like a built-in object property is just another agent the office doesn't answer.
+  for (const agent of ['__proto__', 'constructor', 'hasOwnProperty']) assert.equal((await ask(agent, 'odd')).status, 204, agent);
+  watcher.ws.close();
+});
+
+test('GitHub is asked about pull requests only once a page on this computer turns them on, and only while one is on screen', async () => {
+  const calls = () => { try { return fs.readFileSync(path.join(ghDir, 'calls'), 'utf8').split('\n').filter(Boolean); } catch { return []; } };
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  const file = path.join(data, 'public-url'), last = s => s.messages.findLast(m => m.type === 'prs');
+  const until = async (s, ok) => { for (let i = 0; i < 100 && !(last(s) && ok(last(s))); i++) await wait(50); return last(s); };
+  assert.equal((await sendHook({ hook_event_name: 'SessionStart', session_id: 'pr-test', cwd: shop })).status, 204);
+  const here = socket(); await here.opened;
+  assert.deepEqual((await here.next('snapshot')).prs, { on: false, prs: {}, sessions: {}, reason: null }, 'off, and no page on screen yet');
+  fs.writeFileSync(file, 'https://office.example.com\n');
+  try {
+    const away = socket({ host: 'office.example.com', origin: 'https://office.example.com', headers: TUNNEL });
+    assert.equal((await away.opened).ok, true); await away.next('snapshot');
+    away.ws.send(JSON.stringify({ type: 'presence', visible: true }));
+    away.ws.send(JSON.stringify({ type: 'prs', on: true }));
+    await wait(500);
+    assert.equal(here.messages.some(m => m.type === 'prs' && m.on), false, 'a device through the tunnel cannot turn them on');
+    assert.deepEqual(calls(), []);
+    away.ws.close();
+  } finally { fs.rmSync(file, { force: true }); }
+
+  here.ws.send(JSON.stringify({ type: 'prs', on: true }));
+  assert.equal((await until(here, m => m.on)).on, true);
+  await wait(500);
+  assert.deepEqual(calls(), [], 'on, but no page on screen: nothing is asked');
+  here.ws.send(JSON.stringify({ type: 'presence', visible: true }));
+  const got = await until(here, m => m.prs['acme/shop#feat/coupon']);
+  assert.equal(got.prs['acme/shop#feat/coupon']?.number, 112);
+  assert.equal(got.sessions['pr-test'], 'acme/shop#feat/coupon');
+  assert.deepEqual(calls(), ['pr list --repo=acme/shop --head=feat/coupon --state=all --limit=5 --json=number,title,url,state,isDraft,reviewDecision,statusCheckRollup,headRefOid,updatedAt']);
+
+  here.ws.send(JSON.stringify({ type: 'prs', on: false }));
+  assert.deepEqual((await until(here, m => !m.on)).prs, {}, 'off forgets what was read');
+  here.ws.close();
+  assert.equal((await sendHook({ hook_event_name: 'SessionEnd', session_id: 'pr-test', cwd: shop })).status, 204);
+});
+
 test('nobody watching: a permission request falls back to Claude Code at once', async () => {
   const r = await request('POST', '/permission', { headers: hookHeaders(), body: JSON.stringify({ hook_event_name: 'PermissionRequest', session_id: 'sec-test', cwd: repo, tool_name: 'Bash', tool_input: { command: 'ls' } }) });
   assert.equal(r.status, 204);
@@ -280,7 +350,7 @@ test('malformed URLs, bodies and socket messages are refused without stopping th
   assert.equal((await request('GET', '/api/app-icon/%ZZ.png')).status, 400);
   assert.equal((await request('GET', '/packs/kit/%ZZ')).status, 403);
   await alive();
-  for (const body of ['{', 'null', '5', '"x"', '[1]', ''])
+  for (const body of ['{', 'null', '5', '"x"', '[1]', '', '{} x', '{}{}'])
     assert.equal((await request('POST', '/hook', { headers: hookHeaders(), body })).status, 400, body);
   for (const body of ['{', 'null', '[]'])
     assert.equal((await request('POST', '/permission', { headers: hookHeaders(), body })).status, 400, body);
@@ -563,12 +633,30 @@ test('the real permission hook with a stale key prints nothing, so Claude Code a
   } finally { fs.rmSync(stale, { recursive: true, force: true }); }
 });
 
+test('the real Codex permission hook prints the answer given in the office', async () => {
+  const watcher = socket(); await watcher.opened; await watcher.next('snapshot');
+  watcher.ws.send(JSON.stringify({ type: 'presence', visible: true }));
+  await new Promise(r => setTimeout(r, 100));
+  const out = new Promise((resolve, reject) => {
+    const p = spawn('sh', [fileURLToPath(new URL('../adapters/permission.sh', import.meta.url)), 'codex'], { env: { ...process.env, AGENT_OFFICE_DATA: data, AGENT_OFFICE_PORT: String(port) }, stdio: ['pipe', 'pipe', 'pipe'] });
+    let o = ''; p.stdout.on('data', d => { o += d; }); p.on('error', reject); p.on('close', code => resolve({ code, o }));
+    p.stdin.end(JSON.stringify({ hook_event_name: 'PermissionRequest', session_id: 'codex-real', turn_id: 't1', cwd: repo, tool_name: 'Bash', tool_input: { command: 'rm -rf build' } }));
+  });
+  const { approval } = await watcher.next('approval');
+  assert.equal(approval.sessionId, 'codex:codex-real');
+  watcher.ws.send(JSON.stringify({ type: 'decide', id: approval.id, decision: 'deny' }));
+  const { code, o } = await out;
+  assert.equal(code, 0);
+  assert.deepEqual(JSON.parse(o), { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'deny', message: 'Denied from Agent Office' } } });
+  watcher.ws.close();
+});
+
 test('the page runs only its own scripts: inline ones by hash, files from this office', async () => {
   const r = await request('GET', '/');
   const csp = r.headers['content-security-policy'];
   const script = csp.split(';').map(s => s.trim()).find(s => s.startsWith('script-src '));
   assert.ok(!/unsafe-inline|unsafe-eval|\*|https?:/.test(script), script);
-  const inline = [...r.text.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => `'sha256-${crypto.createHash('sha256').update(m[1]).digest('base64')}'`);
+  const inline = r.text.split('<script>').slice(1).map(s => `'sha256-${crypto.createHash('sha256').update(s.split('</script>')[0]).digest('base64')}'`);
   assert.ok(inline.length >= 1);
   for (const h of inline) assert.ok(script.includes(h), h);
   const tags = r.text.replace(/document\.write\([^)]*\)/g, '');

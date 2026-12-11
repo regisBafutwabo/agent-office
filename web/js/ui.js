@@ -111,7 +111,7 @@ const OPEN_ICON = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="
 const activityText = a => a.activity === STATUS[a.state].label ? '' : a.activity;
 function row(a) {
   const sub = a.kind === 'sub';
-  const cl = clashesOf(a)[0], flag = a.stuck && a.busy ? '↻ Going in circles · ' : cl ? `⚠ Same file as ${(cl.a === a ? cl.b : cl.a).name} · ` : '';
+  const cl = clashesOf(a)[0], flag = a.stuck && a.busy ? '↻ Going in circles · ' : a.quiet && a.busy ? '◌ Gone quiet · ' : cl ? `⚠ Same file as ${(cl.a === a ? cl.b : cl.a).name} · ` : '';
   const act = flag + (a.where ? a.where + (activityText(a) ? ' · ' : '') : '') + activityText(a) + (a.pending.length ? ` · ${a.pending.length} queued` : '');
   // The group header already names the project; a subagent's type is only worth showing when it isn't its name.
   // Where a live session runs leads the second line, so a long name never pushes it out of sight.
@@ -120,7 +120,7 @@ function row(a) {
   const open = !sub && a.live && hostName(a) ? esc(openLabel(a)) : '';
   return `<div class="row-wrap"><button class="agent-row${sub ? ' sub' : ''}${a === selected ? ' sel' : ''}" data-id="${a.id}">
     <span class="av" style="--c:${a.color}">${faceImg(a)}${a.live ? appBadge(a, 'av-app') : ''}</span>
-    <span class="who"><span class="nm"><span class="nm-t" title="${esc(a.name)}">${esc(a.name)}</span>${meta ? ` <span class="proj">${meta}</span>` : ''}</span><span class="act">${from}${esc(act)}</span></span>
+    <span class="who"><span class="nm"><span class="nm-t" title="${esc(a.name)}">${esc(a.name)}</span>${prFlag(a)}${meta ? ` <span class="proj">${meta}</span>` : ''}</span><span class="act">${from}${esc(act)}</span></span>
     <span class="row-end"><span class="pill s-${a.state}">${STATUS[a.state].label}</span>${open ? '<span class="row-slot"></span>' : ''}</span></button>${open ? `<button class="row-open" data-open="${a.id}" title="${open}" aria-label="${open}">${OPEN_ICON}</button>` : ''}</div>`;
 }
 // Which tool an agent runs in, for "By tool": the Claude app, the terminal, T3 Code, Codex, Cursor…
@@ -132,7 +132,7 @@ function toolGroup(a) {
 }
 const groupBy = () => uiPrefs.group === 'tool' ? 'tool' : 'project';
 let attentionOnly = false;
-const agentFlagged = a => !a.gone && (a.state === 'waiting' || (a.stuck && a.busy) || clashesOf(a).length > 0 || (a.kind === 'main' && a.context && ctxShare(a.context) >= CTX_WARN));
+const agentFlagged = a => !a.gone && (a.state === 'waiting' || (a.stuck && a.busy) || (a.quiet && a.busy) || clashesOf(a).length > 0 || (a.kind === 'main' && a.context && ctxShare(a.context) >= CTX_WARN));
 const needsAttention = m => agentFlagged(m) || agents.some(s => s.parent === m && agentFlagged(s));
 function setGroupBy(g) { uiPrefs.group = g; saveUi(); document.querySelectorAll('#roster-group button').forEach(b => b.setAttribute('aria-pressed', b.dataset.group === g)); rosterEl._html = null; uiDirty = true; }
 $('#roster-group').addEventListener('click', e => { const b = e.target.closest('button'); if (b) setGroupBy(b.dataset.group); });
@@ -186,6 +186,7 @@ function headsupItems() {
     if (a.gone) continue;
     const s = a.parent || a, floor = (s.floor && s.floor.name) || '';
     if (a.stuck && a.busy) items.push({ a, kind: 'stuck', title: `↻ ${a.name}`, meta: floor, detail: `${a.stuck.label} failed ${a.stuck.n}× in a row` });
+    if (a.quiet && a.busy) items.push({ a, kind: 'quiet', title: `◌ ${a.name}`, meta: floor, detail: quietNews(a.quiet) });
     if (a.kind === 'main' && a.context && ctxShare(a.context) >= CTX_WARN && !a.ctxDismissed) {
       items.push({ a, kind: 'ctx', title: `◔ ${a.name}`, meta: floor, detail: `Memory ${Math.round(ctxShare(a.context) * 100)}% full · compacting soon`, dismiss: true });
     }
@@ -223,7 +224,8 @@ needsList.addEventListener('click', e => {
   else if (b.dataset.act === 'open') openHost(a);
   else { if (appEl.classList.contains('wall')) setWall(false); select(a, true); }
 });
-setInterval(() => { if (!needsEl.hidden) { needsList._html = null; renderNeeds(); } }, 15000);   // keep the wait times fresh
+setInterval(() => { if (!needsEl.hidden) { needsList._html = null; renderNeeds(); }   // keep the wait times fresh
+  if (agents.some(a => a.quiet)) { uiDirty = true; detailDirty = true; } }, 15000);         // and how long the quiet ones have been quiet
 
 /* Wall mode: nothing but the building, the "needs you" strip and a big status light per agent, full screen. */
 const WALL_ORDER = { waiting: 0, working: 1, thinking: 2, done: 3, idle: 4 };
@@ -231,7 +233,7 @@ function renderWall() {
   if (!appEl.classList.contains('wall')) return;
   const mains = agents.filter(a => a.kind === 'main' && !a.gone).sort((x, y) => WALL_ORDER[x.state] - WALL_ORDER[y.state]);
   const html = mains.map(a => { const subs = agents.filter(s => s.parent === a).length;
-    const flag = a.stuck && a.busy ? ' · ↻ Stuck' : clashesOf(a).length ? ' · ⚠ Clash' : '';
+    const flag = a.stuck && a.busy ? ' · ↻ Stuck' : a.quiet && a.busy ? ' · ◌ Gone quiet' : clashesOf(a).length ? ' · ⚠ Clash' : '';
     const repo = a.project?.key ? `${a.project.key} · ` : '';
     return `<div class="wall-tile glass s-${a.state}" style="--c:${STATUS[a.state].hex}"><span class="light" aria-hidden="true"></span><span class="wt"><b>${esc(a.name)}</b><span>${STATUS[a.state].label}${flag} · ${esc(repo)}${esc(a.live ? toolGroup(a) : 'Demo')}${subs ? ` · ${subs} sub` : ''}</span></span></div>`; }).join('')
     || '<div class="wall-tile glass"><span class="wt"><b>No agents yet</b><span>They show up here as soon as one starts</span></span></div>';
@@ -314,18 +316,20 @@ function renderDetail() {
   const perm = $('#d-perm'); perm.hidden = !a.approval; $('#d-activity').hidden = !!a.approval;
   const alerts = clashesOf(a).map(c => `<div>⚠ <b>${esc((c.a === a ? c.b : c.a).name)}</b> is also editing <code>${esc(c.file)}</code>. One may overwrite the other's work.</div>`);
   if (a.stuck && a.busy) alerts.unshift(`<div>↻ <b>Going in circles:</b> <code>${esc(a.stuck.label)}</code> failed ${a.stuck.n} times without once working. It may need a hint from you.</div>`);
+  if (a.quiet && a.busy) alerts.unshift(`<div>◌ <b>Gone quiet:</b> no news for ${quietMin(a.quiet)} min. It may be waiting for something in its own window, or it has stopped. Open it to check.</div>`);
   const al = $('#d-alert'); al.hidden = !alerts.length; al.innerHTML = alerts.join('');
   const ctx = a.kind === 'main' && a.context, cx = $('#d-ctx'); cx.hidden = !ctx;
   if (ctx) { const k = ctxShare(ctx); cx.style.setProperty('--c', ctxColor(ctx)); $('#d-ctx-bar').style.width = `${Math.round(k * 100)}%`;
     $('#d-ctx-text').textContent = `${kTok(ctx.used)} of ${kTok(ctx.max)} · ${Math.round(k * 100)}%`; }
-  renderGlance(a);
+  renderGlance(a); renderPr(a);
   const mem = $('#d-mem'), desk = a.kind === 'main' ? deskOf(a) : emptyDesk(); mem.hidden = !desk.dayCount && !desk.moments.length;
   if (!mem.hidden) {
     $('#d-mem-sum').textContent = `Desk memories · ${desk.dayCount} day${desk.dayCount === 1 ? '' : 's'} here · ${desk.merges} merge${desk.merges === 1 ? '' : 's'}`;
     $('#d-mem-list').innerHTML = desk.moments.map(m => `<li><time>${new Date(m.at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}</time><span>${esc(momentText(m))}</span></li>`).join('');
   }
   if (a.approval) { $('#d-perm-tool').textContent = a.approval.tool; $('#d-perm-cmd').textContent = a.approval.cmd || a.approval.tool; }
-  $('#d-defer').hidden = !(a.approval && a.approval.live);
+  const defer = $('#d-defer'); defer.hidden = !(a.approval && a.approval.live);
+  if (!defer.hidden) defer.textContent = `Answer in ${answerApp(a)}`;
   renderChat(a);
   $('#d-log').innerHTML = a.log.map(e => `<li><time>${stamp(e)}</time>${hookTag(e.hook, e.hook === 'Notification')}<span class="what" title="${esc(e.detail)}">${esc(e.detail)}</span></li>`).join('');
   const main = a.kind === 'main';
@@ -335,8 +339,7 @@ function renderDetail() {
   // While a held request shows Allow/Deny, the note would only contradict it.
   const note = $('#d-note'); note.hidden = !a.live || !!(a.approval && a.approval.live);
   if (!note.hidden) { const w = a.state === 'waiting'; note.classList.toggle('warn', w);
-    const src = a.parent || a, app = viaT3(a) ? 'T3 Code' : src.entrypoint === 'multica' ? 'Multica' : AGENT_NAMES[src.agentName] || `Claude Code (${(ENTRY[src.entrypoint] || 'Claude Code').toLowerCase()})`;
-    note.textContent = w ? `Answer this in ${app}.` : `Watching this session live. Reply to it in ${app}.`; }
+    note.textContent = w ? `Answer this in ${answerApp(a)}.` : `Watching this session live. Reply to it in ${answerApp(a)}.`; }
 }
 // The card shows the agent's chat; its hook events sit one tab over, under Activity.
 let detailTab = 'chat';
@@ -358,7 +361,7 @@ function renderChat(a) {
 // Demo agents keep a short chat of their own so the card looks the same as a live one.
 function chatPush(a, role, text) { (a.messages || (a.messages = [])).push({ role, text }); if (a.messages.length > 12) a.messages.shift(); if (a === selected) detailDirty = true; }
 $('#d-close').onclick = () => select(null);
-// Demo approvals resolve locally; live ones go back to the bridge, which answers Claude Code's permission hook.
+// Demo approvals resolve locally; live ones go back to the bridge, which answers the agent's permission hook.
 function decide(a, decision) {
   const ap = a && a.approval; if (!ap) return;
   if (ap.live) { if (live.ws && live.ws.readyState === 1) live.ws.send(JSON.stringify({ type: 'decide', id: ap.id, decision })); }
@@ -429,8 +432,9 @@ function toast(msg, action, fn, who, mood, approvalId) {
 function buildCityChoices() {
   $('#gangnam-skyline').hidden = cityKey !== 'gangnam';
   $('#sf-skyline').hidden = $('#sf-bridge').hidden = cityKey !== 'sf';
-  for (const selector of ['#cities', '#city-choices']) {
-    if (!$(selector).children.length) $(selector).innerHTML = Object.entries(CITIES).map(([id, label]) => `<button class="theme-card city-card" data-city="${id}">${label}</button>`).join('');
+  // Customize shows the cities as a segmented control; the first-visit dialog shows them as cards.
+  for (const [selector, cls] of [['#cities', ''], ['#city-choices', ' class="theme-card city-card"']]) {
+    if (!$(selector).children.length) $(selector).innerHTML = Object.entries(CITIES).map(([id, label]) => `<button${cls} data-city="${id}">${label}</button>`).join('');
     $(selector).querySelectorAll('[data-city]').forEach(b => { b.setAttribute('aria-pressed', b.dataset.city === cityKey); b.removeAttribute('aria-busy'); b.onclick = () => setCity(b.dataset.city); });
   }
 }
@@ -446,8 +450,9 @@ $('#sf-skyline').onclick = () => {
 };
 const TYPED_NAME_MAX = 18, TYPED_NAME_FULL = `Names can be up to ${TYPED_NAME_MAX} characters.`;
 function buildCustomize() {
-  const autoCard = `<button class="theme-card" data-key="auto" aria-pressed="${sceneKey === 'auto'}" title="Follows your clock: daylight from 8 to 17, golden hour at dawn and dusk, night from 20"><span class="sw">${['loft', 'golden', 'night'].map(k => `<i style="background:${SCENES[k].skyTop}"></i>`).join('')}</span>Auto (your time)</button>`;
-  $('#themes').innerHTML = autoCard + Object.entries(SCENES).map(([k, T]) => `<button class="theme-card" data-key="${k}" aria-pressed="${k === sceneKey}"><span class="sw"><i style="background:${T.floor}"></i><i style="background:${T.fabric}"></i><i style="background:${T.fabric2}"></i><i style="background:${T.felt1}"></i></span>${T.label}</button>`).join('');
+  // The swatches carry no words: the selected theme's name shows above them (#theme-name), the others' on hover.
+  const autoCard = `<button class="theme-card" data-key="auto" aria-pressed="${sceneKey === 'auto'}" aria-label="${AUTO_THEME}" title="${AUTO_THEME}. Follows your clock: daylight from 8 to 17, golden hour at dawn and dusk, night from 20"><span class="sw">${['loft', 'golden', 'night'].map(k => `<i style="background:${SCENES[k].skyTop}"></i>`).join('')}</span></button>`;
+  $('#themes').innerHTML = autoCard + Object.entries(SCENES).map(([k, T]) => `<button class="theme-card" data-key="${k}" aria-pressed="${k === sceneKey}" aria-label="${T.label}" title="${T.label}"><span class="sw"><i style="background:${T.floor}"></i><i style="background:${T.fabric}"></i><i style="background:${T.fabric2}"></i><i style="background:${T.felt1}"></i></span></button>`).join('');
   $('#themes').querySelectorAll('.theme-card').forEach(b => b.onclick = () => { applyScene(b.dataset.key); uiPrefs.theme = b.dataset.key; saveUi(); });
   buildCityChoices();
   const mains = agents.filter(a => a.kind === 'main'), box$ = $('#cust-agents');

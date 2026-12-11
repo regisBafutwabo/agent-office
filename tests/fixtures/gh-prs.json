@@ -1,0 +1,499 @@
+{
+ "cases": [
+  {
+   "name": "an open pull request with a failed check and changes requested",
+   "head": "a1a1",
+   "gh": [
+    {
+     "number": 112,
+     "title": "Keep the cart total when a coupon expires",
+     "url": "https://github.com/acme/shop/pull/112",
+     "state": "OPEN",
+     "isDraft": false,
+     "reviewDecision": "CHANGES_REQUESTED",
+     "statusCheckRollup": [
+      {
+       "__typename": "CheckRun",
+       "status": "COMPLETED",
+       "conclusion": "SUCCESS"
+      },
+      {
+       "__typename": "CheckRun",
+       "status": "COMPLETED",
+       "conclusion": "FAILURE"
+      }
+     ],
+     "headRefOid": "a1a1",
+     "updatedAt": "2026-12-10T09:00:00Z"
+    }
+   ],
+   "pr": {
+    "number": 112,
+    "title": "Keep the cart total when a coupon expires",
+    "url": "https://github.com/acme/shop/pull/112",
+    "state": "open",
+    "draft": false,
+    "checks": "fail",
+    "review": "changes"
+   }
+  },
+  {
+   "name": "no pull request yet",
+   "head": "a1a1",
+   "gh": [],
+   "pr": null
+  },
+  {
+   "name": "merged while the checkout is still on its commit",
+   "head": "b2b2",
+   "gh": [
+    {
+     "number": 98,
+     "title": "Keep the cart total when a coupon expires",
+     "url": "https://github.com/acme/shop/pull/98",
+     "state": "MERGED",
+     "isDraft": false,
+     "reviewDecision": "APPROVED",
+     "statusCheckRollup": [
+      {
+       "__typename": "StatusContext",
+       "state": "SUCCESS"
+      }
+     ],
+     "headRefOid": "b2b2",
+     "updatedAt": "2026-12-09T17:30:00Z"
+    }
+   ],
+   "pr": {
+    "number": 98,
+    "title": "Keep the cart total when a coupon expires",
+    "url": "https://github.com/acme/shop/pull/98",
+    "state": "merged",
+    "draft": false,
+    "checks": "pass",
+    "review": "approved"
+   }
+  },
+  {
+   "name": "the branch name used again for new work after the merge",
+   "head": "c3c3",
+   "gh": [
+    {
+     "number": 98,
+     "title": "Keep the cart total when a coupon expires",
+     "url": "https://github.com/acme/shop/pull/98",
+     "state": "MERGED",
+     "isDraft": false,
+     "reviewDecision": "APPROVED",
+     "statusCheckRollup": [
+      {
+       "__typename": "StatusContext",
+       "state": "SUCCESS"
+      }
+     ],
+     "headRefOid": "b2b2",
+     "updatedAt": "2026-12-09T17:30:00Z"
+    }
+   ],
+   "pr": null
+  },
+  {
+   "name": "the open one wins over a newer closed one",
+   "head": "e5e5",
+   "gh": [
+    {
+     "number": 120,
+     "title": "Keep the cart total when a coupon expires",
+     "url": "https://github.com/acme/shop/pull/120",
+     "state": "CLOSED",
+     "isDraft": false,
+     "reviewDecision": "",
+     "statusCheckRollup": [],
+     "headRefOid": "e5e5",
+     "updatedAt": "2026-12-10T11:00:00Z"
+    },
+    {
+     "number": 118,
+     "title": "Keep the cart total when a coupon expires",
+     "url": "https://github.com/acme/shop/pull/118",
+     "state": "OPEN",
+     "isDraft": false,
+     "reviewDecision": "",
+     "statusCheckRollup": [
+      {
+       "__typename": "CheckRun",
+       "status": "QUEUED",
+       "conclusion": ""
+      }
+     ],
+     "headRefOid": "d4d4",
+     "updatedAt": "2026-12-10T08:00:00Z"
+    }
+   ],
+   "pr": {
+    "number": 118,
+    "title": "Keep the cart total when a coupon expires",
+    "url": "https://github.com/acme/shop/pull/118",
+    "state": "open",
+    "draft": false,
+    "checks": "running",
+    "review": "none"
+   }
+  },
+  {
+   "name": "of the merged and closed ones, the one updated last",
+   "head": "f6f6",
+   "gh": [
+    {
+     "number": 90,
+     "title": "Keep the cart total when a coupon expires",
+     "url": "https://github.com/acme/shop/pull/90",
+     "state": "CLOSED",
+     "isDraft": false,
+     "reviewDecision": "",
+     "statusCheckRollup": [],
+     "headRefOid": "f6f6",
+     "updatedAt": "2026-12-01T10:00:00Z"
+    },
+    {
+     "number": 91,
+     "title": "Keep the cart total when a coupon expires",
+     "url": "https://github.com/acme/shop/pull/91",
+     "state": "MERGED",
+     "isDraft": false,
+     "reviewDecision": "",
+     "statusCheckRollup": [],
+     "headRefOid": "f6f6",
+     "updatedAt": "2026-12-05T10:00:00Z"
+    }
+   ],
+   "pr": {
+    "number": 91,
+    "title": "Keep the cart total when a coupon expires",
+    "url": "https://github.com/acme/shop/pull/91",
+    "state": "merged",
+    "draft": false,
+    "checks": "none",
+    "review": "none"
+   }
+  },
+  {
+   "name": "a draft with a check running and a review required",
+   "head": "a1a1",
+   "gh": [
+    {
+     "number": 130,
+     "title": "Keep the cart total when a coupon expires",
+     "url": "https://github.com/acme/shop/pull/130",
+     "state": "OPEN",
+     "isDraft": true,
+     "reviewDecision": "REVIEW_REQUIRED",
+     "statusCheckRollup": [
+      {
+       "__typename": "CheckRun",
+       "status": "COMPLETED",
+       "conclusion": "SUCCESS"
+      },
+      {
+       "__typename": "CheckRun",
+       "status": "IN_PROGRESS",
+       "conclusion": ""
+      }
+     ],
+     "headRefOid": "a1a1",
+     "updatedAt": "2026-12-10T09:00:00Z"
+    }
+   ],
+   "pr": {
+    "number": 130,
+    "title": "Keep the cart total when a coupon expires",
+    "url": "https://github.com/acme/shop/pull/130",
+    "state": "open",
+    "draft": true,
+    "checks": "running",
+    "review": "waiting"
+   }
+  },
+  {
+   "name": "a link that is not a page on github.com is dropped",
+   "head": "a1a1",
+   "gh": [
+    {
+     "number": 131,
+     "title": "Keep the cart total when a coupon expires",
+     "url": "https://github.com.evil.test/acme/shop/pull/131",
+     "state": "OPEN",
+     "isDraft": false,
+     "reviewDecision": "",
+     "statusCheckRollup": [],
+     "headRefOid": "a1a1",
+     "updatedAt": "2026-12-10T09:00:00Z"
+    }
+   ],
+   "pr": {
+    "number": 131,
+    "title": "Keep the cart total when a coupon expires",
+    "url": "",
+    "state": "open",
+    "draft": false,
+    "checks": "none",
+    "review": "none"
+   }
+  },
+  {
+   "name": "a long title is cut to 120 characters",
+   "head": "a1a1",
+   "gh": [
+    {
+     "number": 132,
+     "title": "Keep the cart total when a coupon expires in the middle of checkout, and tell the shopper why the total changed before they pay, with a test for each currency",
+     "url": "https://github.com/acme/shop/pull/132",
+     "state": "OPEN",
+     "isDraft": false,
+     "reviewDecision": "",
+     "statusCheckRollup": [],
+     "headRefOid": "a1a1",
+     "updatedAt": "2026-12-10T09:00:00Z"
+    }
+   ],
+   "pr": {
+    "number": 132,
+    "title": "Keep the cart total when a coupon expires in the middle of checkout, and tell the shopper why the total changed before …",
+    "url": "https://github.com/acme/shop/pull/132",
+    "state": "open",
+    "draft": false,
+    "checks": "none",
+    "review": "none"
+   }
+  },
+  {
+   "name": "entries GitHub could not have sent are skipped",
+   "head": "a1a1",
+   "gh": [
+    {
+     "number": "133",
+     "state": "OPEN"
+    },
+    {
+     "number": 134,
+     "state": "DRAFTED"
+    },
+    null,
+    {
+     "number": 0,
+     "state": "OPEN"
+    },
+    {
+     "number": 135,
+     "title": "Keep the cart total when a coupon expires",
+     "url": "https://github.com/acme/shop/pull/135",
+     "state": "OPEN",
+     "isDraft": false,
+     "reviewDecision": "",
+     "statusCheckRollup": [],
+     "headRefOid": "a1a1",
+     "updatedAt": "2026-12-10T09:00:00Z"
+    }
+   ],
+   "pr": {
+    "number": 135,
+    "title": "Keep the cart total when a coupon expires",
+    "url": "https://github.com/acme/shop/pull/135",
+    "state": "open",
+    "draft": false,
+    "checks": "none",
+    "review": "none"
+   }
+  }
+ ],
+ "checks": [
+  {
+   "rollup": [],
+   "checks": "none"
+  },
+  {
+   "rollup": null,
+   "checks": "none"
+  },
+  {
+   "rollup": [
+    {
+     "__typename": "CheckRun",
+     "status": "COMPLETED",
+     "conclusion": "SUCCESS"
+    },
+    {
+     "__typename": "CheckRun",
+     "status": "COMPLETED",
+     "conclusion": "SKIPPED"
+    },
+    {
+     "__typename": "StatusContext",
+     "state": "SUCCESS"
+    }
+   ],
+   "checks": "pass"
+  },
+  {
+   "rollup": [
+    {
+     "__typename": "CheckRun",
+     "status": "COMPLETED",
+     "conclusion": "SUCCESS"
+    },
+    {
+     "__typename": "CheckRun",
+     "status": "QUEUED",
+     "conclusion": ""
+    }
+   ],
+   "checks": "running"
+  },
+  {
+   "rollup": [
+    {
+     "__typename": "CheckRun",
+     "status": "IN_PROGRESS",
+     "conclusion": ""
+    },
+    {
+     "__typename": "CheckRun",
+     "status": "COMPLETED",
+     "conclusion": "TIMED_OUT"
+    }
+   ],
+   "checks": "fail"
+  },
+  {
+   "rollup": [
+    {
+     "__typename": "StatusContext",
+     "state": "PENDING"
+    }
+   ],
+   "checks": "running"
+  },
+  {
+   "rollup": [
+    {
+     "__typename": "StatusContext",
+     "state": "ERROR"
+    },
+    {
+     "__typename": "CheckRun",
+     "status": "COMPLETED",
+     "conclusion": "SUCCESS"
+    }
+   ],
+   "checks": "fail"
+  },
+  {
+   "rollup": [
+    {
+     "__typename": "CheckRun",
+     "status": "COMPLETED",
+     "conclusion": "SOMETHING_NEW"
+    }
+   ],
+   "checks": "pass"
+  }
+ ],
+ "remotes": [
+  [
+   "https://github.com/acme/shop.git",
+   "acme/shop"
+  ],
+  [
+   "https://github.com/acme/shop",
+   "acme/shop"
+  ],
+  [
+   "https://github.com/acme/shop/",
+   "acme/shop"
+  ],
+  [
+   "http://www.github.com/acme/shop.git/",
+   "acme/shop"
+  ],
+  [
+   "https://me@github.com:443/acme/shop.git",
+   "acme/shop"
+  ],
+  [
+   "git@github.com:acme/shop.git",
+   "acme/shop"
+  ],
+  [
+   "github.com:acme/shop",
+   "acme/shop"
+  ],
+  [
+   "ssh://git@github.com/acme/shop",
+   "acme/shop"
+  ],
+  [
+   "ssh://git@GitHub.com:22/acme/shop.git",
+   "acme/shop"
+  ],
+  [
+   "git://github.com/acme/shop.git",
+   "acme/shop"
+  ],
+  [
+   " git+ssh://git@github.com/acme/shop.git\n",
+   "acme/shop"
+  ],
+  [
+   "git@github.com:My-Org/web.app.git",
+   "My-Org/web.app"
+  ],
+  [
+   "git@gitlab.com:acme/shop.git",
+   null
+  ],
+  [
+   "https://github.example.com/acme/shop.git",
+   null
+  ],
+  [
+   "https://github.com.evil.test/acme/shop",
+   null
+  ],
+  [
+   "https://notgithub.com/acme/shop",
+   null
+  ],
+  [
+   "file:///srv/git/shop.git",
+   null
+  ],
+  [
+   "/srv/git/shop.git",
+   null
+  ],
+  [
+   "../shop",
+   null
+  ],
+  [
+   "https://github.com/acme",
+   null
+  ],
+  [
+   "https://github.com/acme/shop/pulls",
+   null
+  ],
+  [
+   "https://github.com/acme/shop;rm",
+   null
+  ],
+  [
+   "git@github.com:/acme/shop",
+   null
+  ],
+  [
+   "",
+   null
+  ]
+ ]
+}

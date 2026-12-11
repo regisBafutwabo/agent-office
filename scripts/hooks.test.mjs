@@ -43,8 +43,18 @@ for (const hook of ['send', 'permission']) {
   });
 }
 
+test('the Codex permission hook asks the office with the Codex identity and prints its answer', () => {
+  const result = runHook('../adapters/permission.sh', { CODEX_THREAD_ID: 'codex-thread' }, ['codex']);
+  assert.ok(result.args.includes('http://127.0.0.1:4747/permission'));
+  assert.match(result.args, /X-Agent-Office-Agent: codex/);
+  assert.equal(result.payload, result.original);
+  assert.equal(result.stdout, '{"decision":"test"}');
+});
+
+const HOOKS = [['../plugin/hooks/send.sh', []], ['../plugin/hooks/permission.sh', []], ['../adapters/hook.sh', ['codex']], ['../adapters/permission.sh', ['codex']]];
+
 test('every hook passes on the T3 Code thread', () => {
-  for (const [hook, args] of [['../plugin/hooks/send.sh', []], ['../plugin/hooks/permission.sh', []], ['../adapters/hook.sh', ['codex']]])
+  for (const [hook, args] of HOOKS)
     assert.match(runHook(hook, { T3CODE_THREAD_ID: 'fceae35e-a7d0-4d26-b667-aa2413567acf' }, args).args, /X-Agent-Office-T3-Thread: fceae35e-a7d0-4d26-b667-aa2413567acf/);
 });
 
@@ -56,7 +66,7 @@ test('the dedicated Codex adapter still reports once with the Codex identity', (
 });
 
 test('every hook sends the hook key from its file, never on the command line', () => {
-  for (const [hook, args] of [['../plugin/hooks/send.sh', []], ['../plugin/hooks/permission.sh', []], ['../adapters/hook.sh', ['codex']]]) {
+  for (const [hook, args] of HOOKS) {
     const result = runHook(hook, {}, args);
     assert.match(result.args, /^@.*\/hook-token$/m);
     assert.ok(!result.args.includes(KEY));
@@ -64,7 +74,7 @@ test('every hook sends the hook key from its file, never on the command line', (
 });
 
 test('with no hook key (the office never ran) hooks stay silent and Claude Code asks as usual', () => {
-  for (const [hook, args, stdout] of [['../plugin/hooks/send.sh', [], ''], ['../plugin/hooks/permission.sh', [], ''], ['../adapters/hook.sh', ['cursor'], '{}\n'],
+  for (const [hook, args, stdout] of [['../plugin/hooks/send.sh', [], ''], ['../plugin/hooks/permission.sh', [], ''], ['../adapters/permission.sh', ['codex'], ''], ['../adapters/hook.sh', ['cursor'], '{}\n'],
       ['../adapters/hook.sh', ['antigravity', 'PostToolUse'], '{}\n'], ['../adapters/hook.sh', ['antigravity', 'Stop'], '{"decision":""}\n']]) {   // Antigravity's Stop needs a decision
     const result = runHook(hook, {}, args, { key: false });
     assert.equal(result.args, null);

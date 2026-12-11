@@ -34,9 +34,16 @@ const files = await page.evaluate(async gain => {
     running: [3, () => [...steps(RUN, 10, { pace: 'run', surface: 'wood' }), [.3 + 10 * RUN, 'skid', {}]]],
     reading: [6, () => [[.3, 'pageTurn', {}], [3.2, 'pageTurn', {}]]],
     cup: [3, () => [[.3, 'cupSetDown', {}], [1.6, 'cupSetDown', {}]]],
+    door: [2.6, () => [[.3, 'doorOpen', {}], [1.8, 'doorClose', {}]]],
+    coffee: [6, () => [[.3, 'coffeeMachine', {}], [5.3, 'cupPickUp', {}]]],             // the cup comes out BREW_MS later (motion.js)
+    ...Object.fromEntries(['sofa', 'beanbag', 'pouf', 'armchair'].map(seat => [seat, [2.4, () => [[.3, 'cushionSit', { seat }], [1.8, 'cushionRise', { seat }]]]])),
     hoops: [6.2, () => [...shot(0, 'swish'), ...shot(SHOT, 'rim'), ...shot(2 * SHOT, 'board')]],
     arcade: [7, () => [...Array.from({ length: 26 }, (_, i) => [.3 + i * TAP, 'arcadeButton', {}]),
       ...Array.from({ length: 28 }, (_, i) => [.3 + i * FOLEY.TUNE_STEP, 'chiptune', { step: i }]), [3.2, 'coinBlip', {}]]],
+    waiting: [8, () => [[.3, 'throatClear', {}], [3, 'knuckleTap', {}], [6, 'knuckleTap', {}]]],
+    stuck: [5, () => [[.3, 'sigh', {}], [2.8, 'sigh', {}]]],
+    cheer: [4, () => [[.3, 'cheer', {}], [2, 'cheer', { big: true }]]],
+    sip: [3, () => [[.3, 'sip', {}], [1.6, 'sip', {}]]],
     'arcade-tune': [7.6, () => [...Array.from({ length: 32 }, (_, i) => [.3 + i * FOLEY.TUNE_STEP, 'chiptune', { step: i }]), [3.2, 'coinBlip', {}]]],
   };
   const wav = data => {

@@ -1,9 +1,10 @@
+import crypto from 'node:crypto';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { secret, credentials, hostOk, originOk, parsePublicUrl, publicUrl, savePublicUrl, publicOk, visitorHttps, same, wsToken, CODES, codeKind, codeFile, issueCode, redeemCode, forgetCodes, wrongCodes, pairingClient } from './auth.js';
+import { secret, credentials, hostOk, originOk, parsePublicUrl, publicUrl, savePublicUrl, publicOk, visitorHttps, same, wsToken, CODES, codeKind, codeFile, issueCode, redeemCode, forgetCodes, wrongCodes, pairingClient, inlineScriptHashes } from './auth.js';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'office-auth-'));
 
@@ -242,4 +243,12 @@ test('a pairing client is this computer, or a visitor through the tunnel by the 
   assert.equal(pairingClient('public', { 'cf-connecting-ip': ' 2001:DB8::1 ' }), 'tunnel:2001:db8::1');
   for (const bad of [undefined, '', 'evil', 'x'.repeat(100), '1.2.3.4, 5.6.7.8', '1'.repeat(46)])
     assert.equal(pairingClient('public', { 'cf-connecting-ip': bad }), 'tunnel', String(bad));
+});
+
+test("the page's policy names each inline script by its hash, and no script that loads a file", () => {
+  const hash = text => `'sha256-${crypto.createHash('sha256').update(text).digest('base64')}'`;
+  const page = '<head><script>window.a = 1;</script><script src="js/app.js"></script></head>\n<body><script>\nif (1 < 2) go("</p>");\n</script></body>';
+  assert.deepEqual(inlineScriptHashes(page), [hash('window.a = 1;'), hash('\nif (1 < 2) go("</p>");\n')]);
+  assert.deepEqual(inlineScriptHashes('<script src="x.js"></script><p>no inline script</p>'), []);
+  assert.deepEqual(inlineScriptHashes('<script>never closed'), []);
 });

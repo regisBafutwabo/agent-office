@@ -112,74 +112,82 @@
       <h3>Agents</h3>
       <div class="seg" id="crew-setting" role="group" aria-label="Agent characters"><button data-crew="pets">Pets</button><button data-crew="robots">Robots</button></div>
       <div id="cust-agents"></div>
-      <p class="note" id="cust-empty" hidden>Your agents appear here when a coding session starts. Name them and pick their look.</p>
-      <h3>Office theme</h3>
-      <div class="themes" id="themes"></div>
-      <h3>City</h3>
-      <div class="themes" id="cities"></div>
+      <p class="note" id="cust-empty" hidden>Your agents appear here when a session starts.</p>
+      <h3>Office</h3>
+      <div class="set-row"><span id="themes-title">Theme</span><span class="set-val" id="theme-name"></span></div>
+      <div class="themes" id="themes" role="group" aria-labelledby="themes-title"></div>
+      <div class="set-row"><span id="cities-title">City</span></div>
+      <div class="seg" id="cities" role="group" aria-labelledby="cities-title"></div>
       <div class="city-views">
-        <button class="btn sm" id="gangnam-skyline" hidden>View Seoul skyline</button>
-        <button class="btn sm" id="sf-skyline" hidden>View SF skyline</button>
-        <button class="btn sm" id="sf-bridge" hidden>View Golden Gate</button>
+        <button class="btn sm ghost" id="gangnam-skyline" hidden>View Seoul skyline</button>
+        <button class="btn sm ghost" id="sf-skyline" hidden>View SF skyline</button>
+        <button class="btn sm ghost" id="sf-bridge" hidden>View Golden Gate</button>
       </div>
-      <div id="pack-setting">
-        <h3>Your own models</h3>
-        <p class="pack-intro">Swap the furniture, or the agents themselves, for your own 3D models (.glb or .gltf).</p>
-        <label class="field pack-field">Model pack <select id="pack-select"><option value="">Built-in</option></select></label>
-        <p class="pack-where">Put each pack in its own folder in <code id="pack-dir">your packs folder</code>then click <b>Look again</b>.</p>
-        <div class="pack-actions">
-          <button type="button" class="btn sm" id="pack-open" hidden>Open packs folder</button>
-          <button type="button" class="btn sm" id="pack-copy" hidden>Copy path</button>
-          <button type="button" class="btn sm" id="pack-reload">Look again</button>
-          <a class="btn sm ghost" href="https://github.com/regisBafutwabo/agent-office/blob/main/docs/features.md#model-packs" target="_blank" rel="noopener">How to make a pack ↗</a>
+      <div class="toggles">
+        <label><input type="checkbox" role="switch" id="opt-labels" checked> Name tags</label>
+        <label><input type="checkbox" role="switch" id="opt-grid"> Floor grid</label>
+        <label><input type="checkbox" role="switch" id="opt-follow"> Camera follows the selected agent</label>
+      </div>
+      <h3>Sounds and alerts</h3>
+      <div class="toggles">
+        <label><input type="checkbox" role="switch" id="opt-sound" checked> Chime when an agent finishes or needs you</label>
+        <label><input type="checkbox" role="switch" id="opt-hear" checked> Hear the selected agent at work</label>
+        <label><input type="checkbox" role="switch" id="opt-quiet" checked> Tell me when a working agent goes quiet</label>
+      </div>
+      <details class="cust-more">
+        <summary id="try-sounds-title">Try the sounds</summary>
+        <div class="try-sounds" role="group" aria-labelledby="try-sounds-title">
+          <button type="button" class="btn sm" data-try="typing">Typing</button>
+          <button type="button" class="btn sm" data-try="walking">Walking</button>
+          <button type="button" class="btn sm" data-try="rug">On a rug</button>
+          <button type="button" class="btn sm" data-try="running">Running</button>
+          <button type="button" class="btn sm" data-try="page">Page turn</button>
+          <button type="button" class="btn sm" data-try="cup">Cup</button>
+          <button type="button" class="btn sm" data-try="door">Door</button>
+          <button type="button" class="btn sm" data-try="coffee">Coffee</button>
+          <button type="button" class="btn sm" data-try="sofa">Sofa</button>
+          <button type="button" class="btn sm" data-try="beanbag">Beanbag</button>
+          <button type="button" class="btn sm" data-try="basketball">Basketball</button>
+          <button type="button" class="btn sm" data-try="arcade">Arcade</button>
+          <button type="button" class="btn sm" data-try="waiting">Waiting</button>
+          <button type="button" class="btn sm" data-try="stuck">Stuck</button>
+          <button type="button" class="btn sm" data-try="cheer">Cheer</button>
+          <button type="button" class="btn sm" data-try="sip">Sip</button>
+          <button type="button" class="btn sm" data-try="chime">Chime</button>
         </div>
-      </div>
-      <h3>Display</h3>
-      <div class="toggles">
-        <label><input type="checkbox" id="opt-labels" checked> Show name tags</label>
-        <label><input type="checkbox" id="opt-grid"> Show floor grid</label>
-        <label><input type="checkbox" id="opt-follow"> Camera follows the selected agent</label>
-      </div>
-      <h3>Sounds</h3>
-      <div class="toggles">
-        <label><input type="checkbox" id="opt-sound" checked> Chime when an agent finishes or needs you</label>
-        <label><input type="checkbox" id="opt-hear" checked> Hear the selected agent at work</label>
-      </div>
-      <div class="try-sounds" role="group" aria-labelledby="try-sounds-title">
-        <span id="try-sounds-title">Try the sounds</span>
-        <button type="button" class="btn sm" data-try="typing">Typing</button>
-        <button type="button" class="btn sm" data-try="walking">Walking</button>
-        <button type="button" class="btn sm" data-try="rug">On a rug</button>
-        <button type="button" class="btn sm" data-try="running">Running</button>
-        <button type="button" class="btn sm" data-try="page">Page turn</button>
-        <button type="button" class="btn sm" data-try="cup">Cup</button>
-        <button type="button" class="btn sm" data-try="basketball">Basketball</button>
-        <button type="button" class="btn sm" data-try="arcade">Arcade</button>
-        <button type="button" class="btn sm" data-try="chime">Chime</button>
-      </div>
+      </details>
       <p class="note" id="try-muted" hidden>Sounds are muted. Use the speaker button at the top to hear them again.</p>
-      <p class="note">Every agent hums its own little tune when it's done, so you can tell who finished without looking. When one needs you, it knocks. Pick an agent to hear it at work: keys as it types, steps as it walks.</p>
-      <h3>Privacy</h3>
-      <div class="toggles">
-        <label title="Off: the office keeps and shows file names only, never the lines an agent changed."><input type="checkbox" id="opt-code" checked> Show code in agent cards and reviews</label>
-      </div>
-      <h3 class="live-only" id="devices-title" hidden>Other devices</h3>
-      <div class="devices live-only" id="devices" hidden>
-        <p>See this office on your phone, tablet or TV, from anywhere.</p>
-        <button class="btn sm" id="pair-open">Connect a device</button>
-      </div>
-      <h3 id="connect-title" hidden>Connect agents</h3>
+      <h3>Connections and privacy</h3>
       <div class="connect-list" id="connect-list" hidden></div>
-      <h3>Getting started</h3>
-      <button class="btn" id="replay-guide">Replay the office tour</button>
-      <h3 class="demo-only">Demo speed</h3>
-      <div class="seg demo-only" role="group" aria-label="Demo speed">
-        <button data-speed="0" aria-pressed="false">Pause</button>
-        <button data-speed="1" aria-pressed="true">1×</button>
-        <button data-speed="3" aria-pressed="false">3×</button>
+      <div class="set-row live-only" id="devices" hidden><span>Phone, tablet or TV</span><button class="btn sm" id="pair-open">Connect a device</button></div>
+      <div class="toggles">
+        <label class="live-only" id="prs-opt" title="On: the office asks GitHub, through the GitHub CLI (gh) on this computer, about the branches your agents pushed. Off: it asks GitHub nothing."><input type="checkbox" role="switch" id="opt-prs" aria-labelledby="prs-name" aria-describedby="prs-about prs-problem"> <span><span id="prs-name">Show each agent's pull request and checks</span><span class="set-hint" id="prs-about">Asks GitHub through gh.</span><span class="set-hint" id="prs-problem" hidden></span></span></label>
+        <label title="Off: the office keeps and shows file names only, never the lines an agent changed."><input type="checkbox" role="switch" id="opt-code" checked> Show code in agent cards and reviews</label>
       </div>
-      <h3>Mode</h3>
-      <div class="cust-row"><a class="btn sm" id="mode-switch" href="?demo">Switch to demo</a></div>
+      <details class="cust-more">
+        <summary>More</summary>
+        <div class="cust-more-body">
+          <div id="pack-setting">
+            <label class="field pack-field">Model pack <select id="pack-select"><option value="">Built-in</option></select></label>
+            <p class="pack-where">Put each pack in its own folder in <code id="pack-dir">your packs folder</code></p>
+            <div class="pack-actions">
+              <button type="button" class="btn sm" id="pack-open" hidden>Open packs folder</button>
+              <button type="button" class="btn sm" id="pack-copy" hidden>Copy path</button>
+              <button type="button" class="btn sm" id="pack-reload">Look again</button>
+              <a class="btn sm ghost" href="https://github.com/regisBafutwabo/agent-office/blob/main/docs/features.md#model-packs" target="_blank" rel="noopener">How to make a pack ↗</a>
+            </div>
+          </div>
+          <div class="set-row"><span>Office tour</span><button class="btn sm" id="replay-guide" aria-label="Replay the office tour">Replay</button></div>
+          <div class="set-row"><span>Sample team</span><a class="btn sm" id="mode-switch" href="?demo">Switch to demo</a></div>
+          <div class="set-row demo-only"><span id="speed-title">Demo speed</span>
+            <div class="seg" role="group" aria-labelledby="speed-title">
+              <button data-speed="0" aria-pressed="false">Pause</button>
+              <button data-speed="1" aria-pressed="true">1×</button>
+              <button data-speed="3" aria-pressed="false">3×</button>
+            </div>
+          </div>
+        </div>
+      </details>
     </div>
   </aside>
 
@@ -199,6 +207,7 @@
         <div class="chg-edit" id="chg-edit" hidden><header id="chg-edit-head"></header><div class="code" id="chg-edit-code" hidden></div></div>
         <div class="chg-warn" id="chg-warn" hidden></div>
       </div>
+      <div class="d-pr" id="d-pr" hidden></div>
       <details class="d-mem" id="d-mem" hidden><summary id="d-mem-sum"></summary><ol id="d-mem-list"></ol></details>
       <div class="perm" id="d-perm" hidden>
         <div class="perm-head">Wants to run <b id="d-perm-tool"></b></div>
@@ -206,7 +215,7 @@
         <div class="perm-actions">
           <button class="btn primary" id="d-allow">Allow</button>
           <button class="btn" id="d-deny">Deny</button>
-          <button class="btn ghost" id="d-defer" hidden>Answer in Claude Code</button>
+          <button class="btn ghost" id="d-defer" hidden>Answer in its app</button>
           <small id="d-perm-timer"></small>
         </div>
       </div>
@@ -346,6 +355,7 @@
 <script src="js/update.js"></script>
 <script src="vendor/qrcode.js"></script>
 <script src="js/devices.js"></script>
+<script src="js/prs.js"></script>
 <script src="js/tour.js"></script>
 <script src="js/connection.js"></script>
 <script src="js/boot.js"></script>

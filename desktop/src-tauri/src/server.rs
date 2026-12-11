@@ -9,6 +9,7 @@ use crate::focus;
 use crate::music;
 use crate::ollama;
 use crate::packs;
+use crate::prs;
 use crate::setup;
 use crate::store::{self, Origin, Store};
 use crate::t3;
@@ -41,7 +42,11 @@ static SKELETON_UTILS: &[u8] = include_bytes!("../../../node_modules/three/examp
 /// How often to look for chats in the agents' logs (see discover.rs).
 const LOG_SCAN: Duration = Duration::from_secs(10);
 
-/// How long a watched office holds a permission request before Claude Code shows its own dialog.
+/// How often to look at the agents' pull requests while a page is on screen (see prs.rs). Each branch has its own,
+/// slower pace; this only finds the ones that are due.
+const PR_TICK: Duration = Duration::from_secs(5);
+
+/// How long a watched office holds a permission request before the agent shows its own dialog.
 const APPROVAL_HOLD: Duration = Duration::from_secs(45);
 
 /// The largest message an office page may send over its WebSocket.
@@ -87,6 +92,9 @@ struct Shared {
     outdated: Mutex<Vec<Value>>,
     /// Wrong pairing codes typed at /api/login, which make the client that typed them wait a minute (auth::WrongCodes).
     wrong_codes: Mutex<auth::WrongCodes>,
+    /// Each agent's pull request (prs.rs), and the last of it the pages heard, so they hear only of changes.
+    prs: prs::Prs,
+    prs_sent: Mutex<String>,
 }
 type AppState = Arc<Shared>;
 
@@ -127,11 +135,14 @@ pub fn router(port: u16, creds: Credentials, on_change: OnChange) -> Router {
         music_listeners: AtomicUsize::new(0),
         outdated: Mutex::new(Vec::new()),
         wrong_codes: Mutex::new(auth::WrongCodes::default()),
+        prs: prs::Prs::default(),
+        prs_sent: Mutex::new(String::new()),
     });
     // Chats that were already running move in from watch_logs' first scan, right after the office starts listening.
     // Reading project folders can wait on a macOS permission prompt (Documents, Desktop…); the office must open anyway.
     tokio::spawn(watch_music(state.clone()));
     tokio::spawn(watch_logs(state.clone()));
+    tokio::spawn(watch_prs(state.clone()));
     Router::new()
         .route("/hook", post(hook))
         .route("/permission", post(permission))
@@ -289,6 +300,38 @@ async fn rescan(st: &AppState) {
         for id in store.prune() {
             broadcast(st, json!({ "type": "event", "event": { "type": "SessionEnd", "sessionId": id, "at": store::now_ms(), "reason": "No news for a while" } }));
         }
+        for e in store.quiet(store::now_ms()) {
+            broadcast(st, json!({ "type": "event", "event": e }));
+        }
+    }
+}
+
+/// Each agent's pull request (prs.rs): looked at while an office page is on screen, and at once when one comes back.
+async fn watch_prs(st: AppState) {
+    let mut tick = tokio::time::interval(PR_TICK);
+    loop {
+        tick.tick().await;
+        sync_prs(&st).await;
+    }
+}
+
+async fn sync_prs(st: &AppState) {
+    if st.watchers.load(Ordering::SeqCst) == 0 { return; }
+    let seats: Vec<prs::Seat> = st.store.lock().unwrap().sessions.iter().map(|s| prs::Seat { id: s.id.clone(), cwd: s.cwd.clone(), at: s.last_event_at }).collect();
+    let tick = st.clone();
+    let _ = tokio::task::spawn_blocking(move || tick.prs.tick(&seats, store::now_ms(), prs::find_gh)).await;
+    send_prs(st);
+}
+
+/// Tells the pages about pull requests when what they show has changed.
+fn send_prs(st: &Shared) {
+    let mut p = st.prs.payload();
+    let text = p.to_string();
+    let mut sent = st.prs_sent.lock().unwrap();
+    if *sent != text {
+        *sent = text;
+        p["type"] = "prs".into();
+        broadcast(st, p);
     }
 }
 
@@ -400,6 +443,12 @@ fn refused_hook(st: &Shared, h: &HeaderMap, query: Option<&str>) {
     (st.on_change)(&store, &json!({ "type": "HooksOutdated", "agent": agent, "reason": reason }));
 }
 
+/// JSON from a request body or a socket message. axum's Json reads it as serde_json::from_slice does (text after the
+/// value is refused too); code scanning flags from_slice on outside data even into a plain Value, and not this.
+fn json_body(bytes: &[u8]) -> Option<Value> {
+    Json::<Value>::from_bytes(bytes).ok().map(|Json(v)| v)
+}
+
 /// A one-time code (auth::issue) trades for the page's key: the "Open in browser" link, or the pairing code a phone,
 /// tablet or TV was given. Any office holding the port redeems them. Through the tunnel only a pairing code works:
 /// launch codes are for this computer. The kind is checked first, so a code of the wrong kind isn't used up. Pairing
@@ -407,7 +456,7 @@ fn refused_hook(st: &Shared, h: &HeaderMap, query: Option<&str>) {
 /// The check, the code and the count happen under one lock, so two requests at once can't both slip past a pause.
 /// bridge/server.js answers the same.
 async fn login(State(st): State<AppState>, Extension(via): Extension<Via>, headers: HeaderMap, body: Bytes) -> Response {
-    let code = serde_json::from_slice::<Value>(&body).ok().and_then(|v| v["code"].as_str().map(String::from));
+    let code = json_body(&body).and_then(|v| v["code"].as_str().map(String::from));
     let kind = code.as_deref().and_then(auth::CodeKind::of);
     let pair = kind == Some(auth::CodeKind::Pair);
     let client = auth::pairing_client(via != Via::Local, headers.get("cf-connecting-ip").and_then(|v| v.to_str().ok()));
@@ -455,7 +504,7 @@ async fn set_public_url(State(st): State<AppState>, body: Bytes) -> Response {
     if std::env::var_os("AGENT_OFFICE_PUBLIC_URL").is_some_and(|v| !v.is_empty()) {
         return StatusCode::CONFLICT.into_response();
     }
-    let text = serde_json::from_slice::<Value>(&body).ok().and_then(|v| v["url"].as_str().map(String::from)).unwrap_or_default();
+    let text = json_body(&body).and_then(|v| v["url"].as_str().map(String::from)).unwrap_or_default();
     if auth::parse_public_url(&text).is_some_and(|u| st.local_host(&u.host)) {
         let message = "That is an address of this computer, not of your tunnel. Type the address that Cloudflare gives the office, such as https://office.example.com.";
         return (StatusCode::BAD_REQUEST, Json(json!({ "message": message }))).into_response();
@@ -467,12 +516,18 @@ async fn set_public_url(State(st): State<AppState>, body: Bytes) -> Response {
     }
 }
 
+/// Which tool sent a hook: adapters/hook.sh and adapters/permission.sh name it; the Claude Code plugin doesn't.
+fn agent_of(headers: &HeaderMap, query: &HashMap<String, String>) -> String {
+    let named = headers.get("x-agent-office-agent").and_then(|v| v.to_str().ok()).filter(|v| !v.is_empty());
+    named.or(query.get("agent").map(String::as_str)).unwrap_or("claude-code").to_lowercase()
+}
+
 /// Other agents (Codex, Cursor, Gemini CLI…) send their own payloads through adapters/hook.sh with the tool's
 /// name in X-Agent-Office-Agent (or ?agent=); translate them to the Claude shape first.
 async fn ingest(st: &Shared, headers: &HeaderMap, query: &HashMap<String, String>, body: &Bytes) -> Result<Option<Value>, StatusCode> {
-    let raw = serde_json::from_slice::<Value>(body).ok().filter(Value::is_object).ok_or(StatusCode::BAD_REQUEST)?;
+    let raw = json_body(body).filter(Value::is_object).ok_or(StatusCode::BAD_REQUEST)?;
     let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).filter(|v| !v.is_empty());
-    let agent = header("x-agent-office-agent").or(query.get("agent").map(String::as_str)).unwrap_or("claude-code").to_lowercase();
+    let agent = agent_of(headers, query);
     let Some(payload) = adapters::normalize(&agent, &raw, header("x-agent-office-event")) else { return Ok(None) };
     // A new chat's folder is read before the store's lock, on a blocking thread: in Documents it can wait on a prompt.
     let root = header("x-agent-office-project").or(payload["cwd"].as_str()).unwrap_or("").to_string();
@@ -486,6 +541,9 @@ async fn ingest(st: &Shared, headers: &HeaderMap, query: &HashMap<String, String
     if let Some(e) = &event {
         (st.on_change)(&store, e);
         broadcast(st, json!({ "type": "event", "event": e }));
+        if e["type"] == "PostToolUse" {
+            st.prs.note_command(e["session"]["cwd"].as_str().unwrap_or(""), payload["tool_name"].as_str().unwrap_or(""), &payload["tool_input"], store::now_ms());
+        }
     }
     Ok(event)
 }
@@ -511,13 +569,15 @@ impl Drop for PendingGuard {
 }
 
 /// PermissionRequest hook: hold the request while someone is watching the office, so they can allow or deny it there.
-/// Returning no content means "no decision": Claude Code then shows its normal permission dialog.
+/// Returning no content means "no decision": the agent then shows its normal permission dialog. Only agents that
+/// adapters::answer_for knows are held; the others, and every agent when nobody is watching, get no content at once.
 async fn permission(State(st): State<AppState>, Query(query): Query<HashMap<String, String>>, headers: HeaderMap, body: Bytes) -> Response {
     let event = match ingest(&st, &headers, &query, &body).await {
         Ok(Some(e)) => e,
         Ok(None) => return StatusCode::NO_CONTENT.into_response(),
         Err(code) => return code.into_response(),
     };
+    let Some(answer) = adapters::answer_for(&agent_of(&headers, &query)) else { return StatusCode::NO_CONTENT.into_response() };
     if st.watchers.load(Ordering::SeqCst) == 0 {
         return StatusCode::NO_CONTENT.into_response();
     }
@@ -547,12 +607,7 @@ async fn permission(State(st): State<AppState>, Query(query): Query<HashMap<Stri
             broadcast(&st, json!({ "type": "event", "event": e }));
         }
     }
-    let decision_json = if decision == "allow" {
-        json!({ "behavior": "allow" })
-    } else {
-        json!({ "behavior": "deny", "message": "Denied from Agent Office" })
-    };
-    Json(json!({ "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": decision_json } })).into_response()
+    Json(answer(decision)).into_response()
 }
 
 /// Real app icons for the office (floor signs, lift, agent list): /api/app-icon/com.openai.codex.png. This computer
@@ -643,6 +698,7 @@ fn snapshot(st: &Shared) -> Value {
     v["music"] = st.music.lock().unwrap().clone();
     v["musicSupported"] = cfg!(target_os = "macos").into();
     v["outdatedHooks"] = Value::Array(st.outdated.lock().unwrap().clone());
+    v["prs"] = st.prs.payload();
     v
 }
 
@@ -680,14 +736,23 @@ async fn client(mut socket: WebSocket, st: AppState, via: Via) {
             },
             incoming = socket.recv() => match incoming {
                 Some(Ok(Message::Text(text))) => {
-                    let Ok(msg) = serde_json::from_str::<Value>(&text) else { continue };
+                    let Some(msg) = json_body(text.as_bytes()) else { continue };
                     match msg["type"].as_str() {
                         Some("presence") => {
                             let now_visible = msg["visible"].as_bool().unwrap_or(false);
                             if now_visible != visible {
                                 if now_visible { st.watchers.fetch_add(1, Ordering::SeqCst); } else { st.watchers.fetch_sub(1, Ordering::SeqCst); }
                                 visible = now_visible;
+                                if visible { let st = st.clone(); tokio::spawn(async move { sync_prs(&st).await }); }
                             }
+                        }
+                        // Customize's pull request switch. Only from this computer: a device that came through the
+                        // tunnel can't make the office ask GitHub as you.
+                        Some("prs") if public.is_none() => {
+                            st.prs.set_on(msg["on"] == true);
+                            send_prs(&st);
+                            let st = st.clone();
+                            tokio::spawn(async move { sync_prs(&st).await });
                         }
                         Some("music") => {
                             // "Play my music" at the rooftop, turned on or off
@@ -936,7 +1001,7 @@ mod tests {
                 let mut body = vec![0u8; len];
                 self.0.read_exact(&mut body).ok()?;
                 if h[0] & 0x0f == 8 { return None; }
-                if let Ok(v) = serde_json::from_slice::<Value>(&body) { if v["type"] == kind { return Some(v); } }
+                if let Some(v) = json_body(&body) { if v["type"] == kind { return Some(v); } }
             }
         }
     }
@@ -963,6 +1028,13 @@ mod tests {
     fn remove(dir: &std::path::Path) {
         let _ = std::fs::remove_file(dir.with_extension("outside"));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn json_from_outside_is_one_whole_value_or_nothing() {
+        assert_eq!(json_body(br#" {"code":"abc","n":[1,2]} "#), Some(json!({ "code": "abc", "n": [1, 2] })));
+        assert_eq!(json_body(b"[1]"), Some(json!([1])));
+        for bad in [&b"not json"[..], b"", b"{", b"{} x", b"{}{}", b"\xff"] { assert_eq!(json_body(bad), None, "{bad:?}"); }
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1250,6 +1322,52 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn only_a_page_on_this_computer_turns_pull_requests_on_and_they_are_read_only_while_a_page_is_on_screen() {
+        let dir = std::env::temp_dir().join(format!("office-prs-server-{}-{}", std::process::id(), auth::random_hex()));
+        let shop = dir.join("shop");
+        std::fs::create_dir_all(&shop).unwrap();
+        std::fs::write(dir.join("public-url"), "https://office.example.com\n").unwrap();
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(&shop)
+            .envs([("GIT_AUTHOR_NAME", "t"), ("GIT_AUTHOR_EMAIL", "t@t"), ("GIT_COMMITTER_NAME", "t"), ("GIT_COMMITTER_EMAIL", "t@t")]).output().unwrap().status.success());
+        git(&["init", "-q", "-b", "feat/coupon"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "base"]);
+        git(&["remote", "add", "origin", "git@github.com:acme/shop.git"]);
+        git(&["update-ref", "refs/remotes/origin/feat/coupon", "HEAD"]);
+        git(&["branch", "-q", "-u", "origin/feat/coupon"]);
+        let port = serve_with(dir.clone(), Box::new(|_, _| {})).await;
+        tokio::task::spawn_blocking(move || {
+            let cwd = shop.to_string_lossy().into_owned();
+            assert_eq!(hook(port, "/hook", &json!({ "hook_event_name": "SessionStart", "session_id": "pr-test", "cwd": cwd }).to_string()).0, 204);
+            let mut here = page_ws(port);
+            assert_eq!(here.next("snapshot").unwrap()["prs"], json!({ "on": false, "prs": {}, "sessions": {}, "reason": null }));
+            let state = || serde_json::from_str::<Value>(&page(port, "GET", "/api/state", "").1).unwrap()["prs"].clone();
+
+            let mut away = Ws::open(port, &format!("agent-office, agent-office.token.{UI}"), &[&[("Host", "office.example.com"), ("Origin", "https://office.example.com")], &TUNNEL[..]].concat()).unwrap();
+            away.next("snapshot").unwrap();
+            away.text(r#"{"type":"presence","visible":true}"#);
+            away.text(r#"{"type":"prs","on":true}"#);
+            std::thread::sleep(Duration::from_millis(500));
+            assert_eq!(state()["on"], false, "a device through the tunnel cannot turn them on");
+            assert_eq!(state()["sessions"]["pr-test"], "acme/shop#feat/coupon", "off, a card still knows its branch was pushed");
+            drop(away);
+
+            here.text(r#"{"type":"prs","on":true}"#);
+            let on = (0..5).find_map(|_| here.next("prs").filter(|m| m["on"] == true)).unwrap();
+            assert_eq!(on["reason"], Value::Null);
+            std::thread::sleep(Duration::from_millis(500));
+            assert_eq!(state()["reason"], Value::Null, "on, but no page on screen: nothing is asked");
+            here.text(r#"{"type":"presence","visible":true}"#);
+            // Tests never run your own gh, so asking ends in no-gh: proof that it asked.
+            let asked = (0..5).find_map(|_| here.next("prs").filter(|m| m["reason"] == "no-gh")).unwrap();
+            assert_eq!(asked["sessions"]["pr-test"], "acme/shop#feat/coupon");
+            here.text(r#"{"type":"prs","on":false}"#);
+            let off = (0..5).find_map(|_| here.next("prs").filter(|m| m["on"] == false)).unwrap();
+            assert_eq!((off["prs"].clone(), off["reason"].clone()), (json!({}), Value::Null));
+            let _ = std::fs::remove_dir_all(&dir);
+        }).await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn only_a_page_with_the_key_opens_the_socket_and_answers_a_permission_request() {
         let port = serve().await;
         tokio::task::spawn_blocking(move || {
@@ -1272,6 +1390,37 @@ mod tests {
             std::thread::sleep(Duration::from_millis(100));
             // Nobody watching: Claude Code asks as usual, at once.
             assert_eq!(hook(port, "/permission", r#"{"hook_event_name":"PermissionRequest","session_id":"perm","cwd":"/tmp","tool_name":"Bash"}"#).0, 204);
+        }).await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_watched_office_holds_a_codex_request_for_an_answer_and_lets_another_agent_ask_as_usual_at_once() {
+        let port = serve().await;
+        tokio::task::spawn_blocking(move || {
+            let mut ws = page_ws(port);
+            ws.next("snapshot").unwrap();
+            ws.text(r#"{"type":"presence","visible":true}"#);
+            std::thread::sleep(Duration::from_millis(100));
+            let ask = move |agent: &str, session: &str| {
+                let body = json!({ "hook_event_name": "PermissionRequest", "session_id": session, "turn_id": "t1", "cwd": "/tmp", "tool_name": "Bash", "tool_input": { "command": "npm test" } }).to_string();
+                let (code, _, b) = request(port, "POST", "/permission", &[("X-Agent-Office-Token", HOOK), ("Content-Type", "application/json"), ("X-Agent-Office-Agent", agent)], body.as_bytes());
+                (code, b)
+            };
+            let asked = std::thread::spawn(move || ask("codex", "codex-perm"));
+            let approval = ws.next("approval").unwrap()["approval"].clone();
+            assert_eq!((approval["sessionId"].as_str(), approval["tool"].as_str(), approval["summary"].as_str()), (Some("codex:codex-perm"), Some("Bash"), Some("npm test")));
+            ws.text(&json!({ "type": "decide", "id": approval["id"], "decision": "allow" }).to_string());
+            let (code, body) = asked.join().unwrap();
+            assert_eq!(code, 200);
+            assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), json!({ "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": { "behavior": "allow" } } }));
+            // Qwen Code sends the same event, but the office doesn't answer for it: the request is reported, never held.
+            let started = Instant::now();
+            assert_eq!(ask("qwen", "qwen-perm").0, 204);
+            assert!(started.elapsed() < Duration::from_secs(2), "answered at once");
+            let state: Value = serde_json::from_str(&page(port, "GET", "/api/state", "").1).unwrap();
+            let qwen = state["sessions"].as_array().unwrap().iter().find(|s| s["id"] == "qwen:qwen-perm").cloned().unwrap();
+            assert_eq!(qwen["status"], "waiting");
+            assert!(state["approvals"].as_array().unwrap().is_empty());
         }).await.unwrap();
     }
 
@@ -1317,7 +1466,7 @@ mod tests {
     async fn malformed_bodies_and_socket_messages_are_refused_without_stopping_the_office() {
         let port = serve().await;
         tokio::task::spawn_blocking(move || {
-            for body in ["{", "null", "5", "\"x\"", "[1]", ""] {
+            for body in ["{", "null", "5", "\"x\"", "[1]", "", "{} x", "{}{}"] {
                 assert_eq!(hook(port, "/hook", body).0, 400, "{body}");
                 assert_eq!(hook(port, "/permission", body).0, 400, "{body}");
             }

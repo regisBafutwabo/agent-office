@@ -4,9 +4,10 @@ let seq = 0, simTime = 0, speed = 1, toolCalls = 0, uiDirty = true, selected = n
 function createAgent(o) {
   const a = Object.assign({ id: 'a' + (++seq), state:'idle', activity:'Starting up', where:'', log:[], pending:[], path:[], yaw:0, pose:'idle', animT: Math.random() * 10,
     approval:null, appear:1, leaving:false, spot:null, busy:false, floor:curFloor, labelDirty:true, arms:{ l:0, r:0, rz:0 }, tilt:0, pref:'anywhere' }, o);
-  a.scale = a.kind === 'sub' ? .78 : .9;
+  a.scale = a.kind === 'sub' ? .78 : AGENT_SCALE;
   buildAvatar(a); agents.push(a); uiDirty = true; return a;
 }
+const AGENT_SCALE = .9;   // a main agent's size: the seats' heights (spot.y) are set for it
 /* ---------- characters (from the Character Lab) ---------- */
 // Screen-face robots: the face shows the agent's status, and every part of the look is customizable.
 const BODIES = { round: { label: 'Round', R: .40, h: .78, taper: .72 }, tall: { label: 'Tall', R: .31, h: 1.0, taper: .8 }, compact: { label: 'Compact', R: .46, h: .62, taper: .7 } };
@@ -31,6 +32,15 @@ const WORKER_EYE = { size: .42, tilt: .2 };
 // and height. The peak reaches `peak` further out at the front and bends down by `droop` per unit forward; `thick` is the
 // brim's thickness. workerEyeTop and workerPeakUnder let the unit test check that the peak never covers the eye.
 const WORKER_HAT = { base: .87, width: .84, height: .62, peak: .13, droop: .45, thick: .028 };
+// How far a worker reaches from its middle in a swivel chair. Behind, in shares of R: its hard hat, tipped back to look up.
+// In front, below a table's top: the rim of its eye, which looks up (shares of R); its arms held straight out to type or
+// stretch (body units, as the arms are the same on every build); and a coffee in its hand, swung toward the table as the
+// chair turns or lifted to sip.
+const WORKER_REACH = { back: 1.15, eye: 1.2, hands: .5, cup: .67 };
+// How far a worker's swivel chair goes up at a desk and at the meeting table, per build (world units). Measured: the
+// least lift that keeps all but its legs above the table's top past the table's edge, in every pose, plus .005 or so.
+// What sets it is the front of the lower body (the pocket and the belly), leaning in to type at a desk.
+const WORKER_PERCH = { round: { desk: .345, meeting: .32 }, compact: { desk: .36, meeting: .315 }, tall: { desk: .335, meeting: .205 } };
 const workerEyeTop = R => { const e = R * WORKER_EYE.size + .03, c = Math.cos(WORKER_EYE.tilt), s = Math.sin(WORKER_EYE.tilt);
   return { y: e * c + (R + .012) * s, z: (R + .012) * c - e * s }; };   // the top edge of the eye's bezel, in the head's frame
 const workerPeakUnder = (R, z) => { const rb = R * WORKER_HAT.width;   // the underside of the brim at depth z
@@ -62,6 +72,20 @@ const internLook = (parent, color) => ({ ...parent.look, color, intern: true, ac
 const CUP = { x: .09, z: .1, lid: .16 };
 // How big the body really is: the agent's size times its rig's (interns' rigs are smaller).
 const bodyScale = a => a.scale * a.rig.scale.y;
+// Where the hips go on a seat, and where a swivel chair goes (body frame). A smaller body is lifted to the same height, so
+// it sits on the cushion, not in it. An agent is deep enough that a swivel chair's backrest disappears inside it; a worker
+// is not, so it sits forward until its back and hard hat are clear of the backrest. A worker is also deeper than the room
+// between the backrest and the table, so its chair goes up (`up`, world units) until it leans over the table instead of
+// into it. A model pack's chair has no gas lift: there the worker rolls the chair back (`chair`) until its front clears
+// the table's edge. `cup`: it holds a coffee.
+function seatAt(a, sp, cup = false) {
+  const b = bodyScale(a), y = (sp.y + .29) * (AGENT_SCALE / b), C = a.clear;
+  if (!sp.chair) return { y, z: 0, chair: 0, up: 0 };
+  const z = Math.max(0, C.back - CHAIR_BACK / b), up = sp.chair.userData.canRise() && C.up[sp.type] || 0;
+  if (up) return { y: y + up / b, z, chair: 0, up };
+  const chair = Math.min(0, sp.table.d / b - z - Math.max(C.front, cup ? C.cup : 0));
+  return { y, z: z + chair, chair, up: 0 };
+}
 const UPPER = .2, FORE = .2;   // shoulder to elbow, elbow to hand
 // Puts the left hand on a target (shoulder at (-sx, sy, 0) in the body's frame): the shoulder's rotation.x and .z, and
 // the elbow's bend e (negative folds the forearm forward). The right arm mirrors it (z flips, e stays). Only a target
@@ -79,25 +103,28 @@ function armReach(sx, sy, tx, ty, tz, most = 1.3) {
 const LEAN = .2;
 // Hands resting on the swivel chair's armrests (body frame), for leaning back to think.
 function armrestAt(a, sp) {
-  const b = bodyScale(a);
-  return armReach(a.shoulder.sx, a.shoulder.sy, -ARMREST.x / b, ARMREST.y / b - (sp.y + .29) + .06, ARMREST.z / b, 1.2);
+  const b = bodyScale(a), S = seatAt(a, sp);
+  return armReach(a.shoulder.sx, a.shoulder.sy, -ARMREST.x / b, (ARMREST.y + S.up) / b - S.y + .06, ARMREST.z / b + S.chair - S.z, 1.2);
 }
+// A worker reaches the keyboard only from a raised chair. From a rolled-back one its own face is in the way, so it types
+// as at a table without one (null).
 function keysAt(a, sp) {
-  const K = sp.keys, y = K.y / bodyScale(a) - (sp.y + .29) + .06, z = K.d / bodyScale(a) - .03, c = Math.cos(LEAN), s = Math.sin(LEAN);
+  const K = sp.keys, S = seatAt(a, sp); if (a.worker && !S.up) return null;
+  const y = K.y / bodyScale(a) - S.y + .06, z = K.d / bodyScale(a) - .03 - S.z, c = Math.cos(LEAN), s = Math.sin(LEAN);
   return armReach(a.shoulder.sx, a.shoulder.sy, -.12, y * c + z * s, z * c - y * s, 1.4);
 }
 // Where a coffee is set down (body frame): on the seat's table to the left, or on the seat's own rest.
 function cupDownAt(a, sp) {
-  const T = sp.table;
-  if (T) return { x: -.45, y: T.y / bodyScale(a) - (sp.y + .29), z: T.d / bodyScale(a) + .12 };
+  const T = sp.table, S = seatAt(a, sp);
+  if (T) return { x: -.45, y: T.y / bodyScale(a) - S.y, z: T.d / bodyScale(a) + .12 - S.z };
   const R = sp.rest;
-  return R ? { x: R.x / bodyScale(a), y: R.y / bodyScale(a) - (sp.y + .29), z: 0 } : null;   // nowhere to put it: it stays out of sight
+  return R ? { x: R.x / bodyScale(a), y: R.y / bodyScale(a) - S.y, z: -S.z } : null;   // nowhere to put it: it stays out of sight
 }
 // Where the laptop sits (body frame) and where the hands reach to type: on the seat's table if it has one, else on the lap.
 // Its keys can overhang the table's edge a little, but never sink into the belly.
 function laptopAt(a, sp) {
   const T = sp && sp.table, L = a.lap0;
-  const y = T ? T.y / bodyScale(a) - (sp.y + .29) + .011 : L.y, z = T ? Math.max(L.z, T.d / bodyScale(a) + .045) : L.z;
+  const S = T ? seatAt(a, sp) : null, y = T ? T.y / bodyScale(a) - S.y + .011 : L.y, z = T ? Math.max(L.z, T.d / bodyScale(a) + .045 - S.z) : L.z;
   return { y, z, type: armReach(a.shoulder.sx, a.shoulder.sy, -.2, y + .07, z - .1) };
 }
 function bodyRadius(S, t) {                      // rounded bottom, gentle taper, rounded shoulders
@@ -122,21 +149,40 @@ function buildAvatar(a) {
   hit.position.y = 1; hit.userData.agentId = a.id; g.add(hit); pickables.push(hit); a.hit = hit;
   const fc = document.createElement('canvas'); fc.width = 256; fc.height = 200; a.faceCtx = fc.getContext('2d');
   a.faceTex = new THREE.CanvasTexture(fc); a.faceTex.anisotropy = 4; a.faceT = 1;
-  a.blink = 0; a.blinkIn = rand(1.5, 4); a.pelvisY = LEG; a.legs = { l: 0, r: 0 };
+  a.blink = 0; a.blinkIn = rand(1.5, 4); a.pelvisY = LEG; a.pelvisZ = 0; a.legs = { l: 0, r: 0 };
   if (!a.look) a.look = a.kind === 'sub' && a.parent ? internLook(a.parent, a.color) : lookFor(a.name + (a.cwd || ''), a.color, TOOL_ACCESSORY[a.agentName]);
   buildRig(a);
   g.scale.setScalar(a.scale); scene.add(g);
 }
 
+// Frees what an agent owns in `root`: every geometry, and each material that is not one all agents share (JOINT, mats).
+// withMaps also frees those materials' textures (name tag, face screen, bubble): only when the agent is gone for good,
+// because a new look keeps them.
+function freeParts(root, withMaps) {
+  const shared = new Set([JOINT, ...Object.values(mats)]), owned = new Set();
+  root.traverse(o => { if (o.geometry) o.geometry.dispose(); [].concat(o.material || []).forEach(m => shared.has(m) || owned.add(m)); });
+  owned.forEach(m => { if (withMaps && m.map) m.map.dispose(); m.dispose(); });
+}
+// A pack character is a clone that shares the pack's geometry, materials and textures with every other agent,
+// so only its tinted materials and its skeleton's bone texture are the agent's own.
+function freeCharacter(a) {
+  a.g.remove(a.char.root);
+  a.char.root.traverse(o => { if (o.isSkinnedMesh) o.skeleton.dispose(); });
+  a.char.owned.forEach(m => m.dispose()); a.char = null;
+}
+// An agent that left: free its GPU memory, or each visit leaves dozens of geometries and 2 textures behind.
+function freeAgent(a) {
+  if (a.char) freeCharacter(a);
+  freeParts(a.g, true);
+  a.faceTex.dispose(); if (a.B) a.B.t.dispose();   // also when they are not on a mesh now (pets have no face screen)
+  for (const id of faceCache.keys()) if (id.startsWith(a.id + '|')) faceCache.delete(id);
+}
+
 // The body itself, rebuilt whenever the look changes.
 function buildRig(a) {
   const L = a.look = { ...a.look, color: a.color, accessories: [...(a.look.accessories || [])] };
-  if (a.char) { a.g.remove(a.char.root); a.char = null; }
-  if (a.rig) {
-    a.g.remove(a.rig); const owned = new Set(), shared = new Set([JOINT, ...Object.values(mats)]);
-    a.rig.traverse(o => { if (o.geometry) o.geometry.dispose(); if (o.material && !shared.has(o.material)) owned.add(o.material); });
-    owned.forEach(m => m.dispose());
-  }
+  if (a.char) freeCharacter(a);
+  if (a.rig) { a.g.remove(a.rig); freeParts(a.rig, false); }
   const worker = a.worker = a.kind === 'sub';   // every subagent, in any crew
   const owner = worker ? M((a.parent && a.parent.color) || a.color, { roughness: .6 }) : null;   // the parent's color on its worker
   const S = (worker ? WORKER_BODIES : BODIES)[L.body] || (worker ? WORKER_BODIES : BODIES).round, rig = a.rig = new THREE.Group(); a.g.add(rig);
@@ -146,7 +192,9 @@ function buildRig(a) {
   a.animalEyes = null; a.ears = []; a.tail = null; a.animalMouth = null; a.hat = null;
   if (L.intern) rig.scale.setScalar(.9);
   const mBody = M(L.color, { roughness: .5 }), mTrim = M(L.trim, { roughness: .45 }), mAcc = M(L.accent, { roughness: .75 });
-  const pelvis = a.pivot = new THREE.Group(); pelvis.position.y = a.pelvisY; rig.add(pelvis);
+  const pelvis = a.pivot = new THREE.Group(); pelvis.position.set(0, a.pelvisY, a.pelvisZ); rig.add(pelvis);
+  const RE = WORKER_REACH;   // what a swivel chair's backrest and table must clear (seatAt), in body units
+  a.clear = worker ? { back: S.R * RE.back, front: Math.max(S.R * RE.eye, RE.hands), cup: RE.cup, up: WORKER_PERCH[L.body] || WORKER_PERCH.round } : { back: 0, front: 0, cup: 0, up: {} };
   // A worker's lathe stops where its round top begins: the top is a sphere in the head, so the head turns without a seam.
   const top = worker ? (S.h - S.R) / S.h : 1;
   const pts = []; for (let i = 0; i <= 24; i++) { const t = top * i / 24; pts.push(new THREE.Vector2(Math.max(bodyRadius(S, t), .001), t * S.h)); }
@@ -359,6 +407,7 @@ function drawWorkerEye(a) {
   if (st === 'idle') { open = .4 + .06 * Math.sin(t * .8); look.y = 10; }
   if (st === 'error') { open = .78; look = { x: -6, y: 6 }; }
   if (lost) { look = { x: -24, y: -14 }; open = .9; }
+  if (a.pose === 'frozen') { look = { x: 0, y: 0 }; open = 1; }   // gone quiet: staring straight ahead
   if (a.blink > 0 && !happy) open = .08;
   x.save(); x.fillStyle = '#0C1216'; x.fillRect(0, 0, 256, 200); x.scale(1, 200 / 256);
   const g = x.createRadialGradient(128, 128, 40, 128, 128, 128); g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, hexA(glow, st === 'waiting' ? .3 + .15 * Math.sin(t * 6) : .22));
@@ -403,6 +452,7 @@ function drawFace(a) {
   if (st === 'idle') { open = .32 + .06 * Math.sin(t * .8); look.y = 6; }
   if (st === 'error') { open = .85; look = { x: -4, y: 2 }; }
   if (lost) { look = { x: -12, y: -8 }; open = .9; }
+  if (a.pose === 'frozen') { look = { x: 0, y: 0 }; open = 1; }   // gone quiet: staring straight ahead
   if (a.blink > 0 && !happy) open = .08;
   x.fillStyle = col; x.strokeStyle = col; x.lineCap = 'round'; x.lineJoin = 'round';
   [[96, 92], [160, 92]].forEach(([ex, ey], i) => {
@@ -524,7 +574,7 @@ const stamp = e => e.at ? wallClock(e.at) : clock(e.t);
 // Hook names are for developers; the feed says what happened in plain words (the hook name stays on hover).
 const HOOK_WORDS = { SessionStart: 'Joined', SessionFound: 'Joined', SessionEnd: 'Left', UserPromptSubmit: 'Got a prompt', PreToolUse: 'Started',
   PostToolUse: 'Finished', PostToolUseFailure: 'Failed', PermissionRequest: 'Asked to run', PermissionResolved: 'Answered', Notification: 'Needs you',
-  Stop: 'Done', SubagentStart: 'Subagent in', SubagentStop: 'Subagent out', PreCompact: 'Compacting', GoingInCircles: 'Going in circles',
+  Stop: 'Done', SubagentStart: 'Subagent in', SubagentStop: 'Subagent out', PreCompact: 'Compacting', GoingInCircles: 'Going in circles', Quiet: 'Gone quiet',
   SameFile: 'Same file', Merged: 'Merged', Unstuck: 'Unstuck', Passed: 'Passed' };
 const hookTag = (hook, warn) => `<code class="hook${warn ? ' warn' : ''}" title="${esc(hook)}">${esc(HOOK_WORDS[hook] || hook)}</code>`;
 function emit(a, hook, detail, at) {

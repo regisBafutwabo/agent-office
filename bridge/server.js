@@ -1,20 +1,20 @@
 #!/usr/bin/env node
 // Agent Office bridge: receives Claude Code hook events, serves the 3D office, and streams live state over WebSocket.
 import http from 'node:http';
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { Store } from './store.js';
-import { normalize } from './adapters.js';
+import { normalize, answerFor } from './adapters.js';
 import { focus, appIcon } from './focus.js';
 import { watchMusic } from './music.js';
 import { scan, archivedChats } from './discover.js';
 import { pollOllama } from './ollama.js';
 import { listPacks, packFile, packsFolder, openPacksFolder, PACK_HEADERS } from './packs.js';
 import { changes, fileDiff, rootOf } from './changes.js';
-import { credentials, dataDir, same, hostOk, originOk, parsePublicUrl, publicUrl, savePublicUrl, publicOk, visitorHttps, bearer, hookToken, wsToken, CODES, codeKind, issueCode, redeemCode, wrongCodes, pairingClient, WS_PROTOCOL } from './auth.js';
+import { PullRequests } from './prs.js';
+import { credentials, dataDir, same, hostOk, originOk, parsePublicUrl, publicUrl, savePublicUrl, publicOk, visitorHttps, bearer, hookToken, wsToken, CODES, codeKind, issueCode, redeemCode, wrongCodes, pairingClient, WS_PROTOCOL, inlineScriptHashes } from './auth.js';
 import { outdatedPlugin } from './upgrade.js';
 import { threadsGone } from './t3.js';
 
@@ -27,7 +27,7 @@ const VENDOR = { '/vendor/GLTFLoader.js': path.join(THREE_EXAMPLES, 'loaders', '
 const PORT = Number(process.env.AGENT_OFFICE_PORT || 4747);
 const HOST = process.env.AGENT_OFFICE_HOST || '127.0.0.1';
 const MAX_BODY = 1024 * 1024;
-const APPROVAL_HOLD_MS = 45_000;   // how long a watched office holds a permission request before Claude Code shows its own dialog
+const APPROVAL_HOLD_MS = 45_000;   // how long a watched office holds a permission request before the agent shows its own dialog
 
 const MAX_WS_MESSAGE = 64 * 1024;
 // The office's keys travel in plain HTTP, so it only listens on this machine. To reach it from another device, use an
@@ -65,6 +65,8 @@ const isHook = req => same(hookToken(req), CREDS.hook);
 const utf8Header = v => v ? Buffer.from(String(v), 'latin1').toString('utf8') : '';
 const originOf = req => ({ app: req.headers['x-agent-office-app'], term: req.headers['x-agent-office-term'], tty: req.headers['x-agent-office-tty'], chat: req.headers['x-agent-office-chat'], t3Thread: req.headers['x-agent-office-t3-thread'],
                            multicaAgent: utf8Header(req.headers['x-agent-office-multica-agent']) });
+// Which tool sent a hook: adapters/hook.sh and adapters/permission.sh name it; the Claude Code plugin doesn't.
+const agentOf = (req, url) => String(req.headers['x-agent-office-agent'] || url.searchParams.get('agent') || 'claude-code').toLowerCase();
 
 const store = new Store();
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json',
@@ -75,7 +77,6 @@ const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.
 // the inline ones it shipped with (by hash) and files from this office, so markup that slips into the page can't run
 // code or read its key. desktop/src-tauri/src/server.rs sends the same policy. Its socket is wss:// through the
 // tunnel: Safari doesn't count wss:// as 'self' for an https page.
-const inlineScriptHashes = html => [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => `'sha256-${crypto.createHash('sha256').update(m[1]).digest('base64')}'`);
 const pagePolicy = (html, socket) => [
   "default-src 'self'", `script-src 'self' ${inlineScriptHashes(html).join(' ')}`,
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com", "font-src 'self' https://fonts.gstatic.com",
@@ -99,7 +100,7 @@ const deny = (req, res, code) => { req.resume(); res.writeHead(code); res.end();
 // agent it named.
 const outdatedHooks = new Map();
 function refusedHook(req, url) {
-  const named = String(req.headers['x-agent-office-agent'] || url.searchParams.get('agent') || 'claude-code').toLowerCase();
+  const named = agentOf(req, url);
   const agent = /^[a-z0-9-]{1,32}$/.test(named) ? named : 'unknown', reason = hookToken(req) ? 'wrong-key' : 'no-key', k = `${agent}|${reason}`;
   const seen = outdatedHooks.get(k);
   if (seen) { seen.count++; seen.at = Date.now(); return; }
@@ -127,17 +128,17 @@ const pairing = wrongCodes();
 // Pending permission requests, keyed by id: { approval, resolve }.
 const pending = new Map();
 let seq = 0;
-const decisionJson = behavior => JSON.stringify({ hookSpecificOutput: { hookEventName: 'PermissionRequest',
-  decision: behavior === 'allow' ? { behavior: 'allow' } : { behavior: 'deny', message: 'Denied from Agent Office' } } });
 
 // PermissionRequest hook: hold the request while someone is watching the office, so they can allow or deny it there.
+// Only agents in APPROVALS are held; for the others, and when nobody is watching, the agent asks as usual at once.
 async function handlePermission(req, res, url) {
-  let body;
-  try { body = JSON.parse(await readBody(req)); } catch { res.writeHead(400); res.end(); return; }
-  if (!isObject(body)) { res.writeHead(400); res.end(); return; }
-  const event = store.ingest(body, req.headers['x-agent-office-entrypoint'], req.headers['x-agent-office-project'], 'claude-code', originOf(req));
+  let raw;
+  try { raw = JSON.parse(await readBody(req)); } catch { res.writeHead(400); res.end(); return; }
+  if (!isObject(raw)) { res.writeHead(400); res.end(); return; }
+  const agent = agentOf(req, url), payload = normalize(agent, raw), answer = answerFor(agent);
+  const event = payload && store.ingest(payload, req.headers['x-agent-office-entrypoint'], req.headers['x-agent-office-project'], agent, originOf(req));
   if (event) broadcast({ type: 'event', event });
-  if (!event || watchers() === 0) { res.writeHead(204); res.end(); return; }   // nobody watching: Claude Code asks as usual
+  if (!event || !answer || watchers() === 0) { res.writeHead(204); res.end(); return; }
   const id = `a${Date.now().toString(36)}${(++seq).toString(36)}`;
   const approval = { id, sessionId: event.sessionId, agentId: event.agentId, tool: event.tool, summary: event.summary, expiresAt: Date.now() + APPROVAL_HOLD_MS };
   const decision = await new Promise(resolve => {
@@ -152,7 +153,7 @@ async function handlePermission(req, res, url) {
     if (e) broadcast({ type: 'event', event: e });
   }
   broadcast({ type: 'approval-resolved', id, decision });
-  if (decision === 'allow' || decision === 'deny') { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(decisionJson(decision)); }
+  if (decision === 'allow' || decision === 'deny') { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(answer(decision))); }
   else { res.writeHead(204); res.end(); }
 }
 
@@ -174,12 +175,13 @@ async function handle(req, res) {
   if (req.method === 'POST' && url.pathname === '/hook') {
     try {
       // Other agents (Codex, Cursor, Gemini CLI…) send their own payloads through adapters/hook.sh; translate them to the Claude shape.
-      const agent = String(req.headers['x-agent-office-agent'] || url.searchParams.get('agent') || 'claude-code').toLowerCase();
+      const agent = agentOf(req, url);
       const raw = JSON.parse(await readBody(req));
       if (!isObject(raw)) throw new Error('not an object');
       const payload = normalize(agent, raw, req.headers['x-agent-office-event']);
       const event = payload && store.ingest(payload, req.headers['x-agent-office-entrypoint'], req.headers['x-agent-office-project'], agent, originOf(req));
       if (event) broadcast({ type: 'event', event });
+      if (event?.type === 'PostToolUse') prs.noteCommand(event.session.cwd, payload.tool_name, payload.tool_input);
       res.writeHead(204); res.end();
     } catch { res.writeHead(400); res.end(); }
     return;
@@ -274,7 +276,8 @@ const wss = new WebSocketServer({ server, path: '/ws', maxPayload: MAX_WS_MESSAG
   verifyClient: ({ req }) => reached(req) && same(wsToken(req), CREDS.ui),
   handleProtocols: protocols => protocols.has(WS_PROTOCOL) ? WS_PROTOCOL : false });
 let music = null;                                               // what the rooftop DJ plays: your Spotify or Apple Music song
-const snapshot = () => ({ ...store.snapshot(), showCode: store.showCode, approvals: [...pending.values()].map(p => p.approval), music, musicSupported: process.platform === 'darwin', outdatedHooks: [...outdatedHooks.values()] });
+const snapshot = () => ({ ...store.snapshot(), showCode: store.showCode, approvals: [...pending.values()].map(p => p.approval), music, musicSupported: process.platform === 'darwin', outdatedHooks: [...outdatedHooks.values()],
+  prs: prs.payload() });
 // Office pages report whether they're visible; requests are only held while at least one is.
 const watchers = () => [...wss.clients].filter(c => c.readyState === 1 && c.visible).length;
 // A page that can't keep up (a slow phone through the tunnel) would make the office hold every message for it, without
@@ -296,7 +299,10 @@ wss.on('connection', (ws, req) => {
   ws.on('message', (raw, binary) => {
     let msg; try { msg = binary ? null : JSON.parse(raw); } catch { return; }
     if (!isObject(msg) || typeof msg.type !== 'string') return;
-    if (msg.type === 'presence') ws.visible = !!msg.visible;
+    if (msg.type === 'presence') { ws.visible = !!msg.visible; if (ws.visible) syncPrs(); }
+    // Customize's pull request switch. Only from this computer: a device that came through the tunnel can't make the
+    // office ask GitHub as you.
+    if (msg.type === 'prs' && ws.via === 'local') { prs.setOn(msg.on === true); sendPrs(); syncPrs(); }
     if (msg.type === 'code') {                                     // "Show code" in Customize: off drops what was kept, too
       store.showCode = !!msg.show; if (!store.showCode) for (const e of store.recent) delete e.edit;
       broadcast({ type: 'code', show: store.showCode });
@@ -336,9 +342,25 @@ function rescan() {
   for (const id of store.dropSettled(threadsGone(threads))) broadcast({ type: 'event', event: { type: 'SessionEnd', sessionId: id, at: Date.now(), reason: 'Settled in T3 Code' } });
   syncOllama();
   for (const id of store.prune()) broadcast({ type: 'event', event: { type: 'SessionEnd', sessionId: id, at: Date.now(), reason: 'No news for a while' } });
+  for (const e of store.quiet()) broadcast({ type: 'event', event: e });
 }
-// AGENT_OFFICE_SCAN_MS only exists so browser tests can keep this timer out of their way.
+// AGENT_OFFICE_SCAN_MS only exists so browser tests can keep this timer out of their way, and AGENT_OFFICE_QUIET_MS so
+// they needn't wait minutes for an agent to go quiet.
+store.quietMs = Number(process.env.AGENT_OFFICE_QUIET_MS) || null;
 setInterval(rescan, Number(process.env.AGENT_OFFICE_SCAN_MS) || 10_000).unref();
+// Each agent's pull request (prs.js): looked at while an office page is on screen, and at once when one comes back.
+// The pages hear only when what they show changes. AGENT_OFFICE_PR_MS only exists so tests needn't wait 5 s.
+const prs = new PullRequests();
+let prsSent = '';
+function sendPrs() {
+  const p = prs.payload(), text = JSON.stringify(p);
+  if (text !== prsSent) { prsSent = text; broadcast({ type: 'prs', ...p }); }
+}
+function syncPrs() {
+  if (watchers() === 0) return;
+  prs.tick([...store.sessions.values()].map(s => ({ id: s.id, cwd: s.cwd, at: s.lastEventAt }))).then(sendPrs, err => console.error('[office] pull requests:', err.message));
+}
+setInterval(syncPrs, Number(process.env.AGENT_OFFICE_PR_MS) || 5000).unref();
 watchMusic(m => { music = m; broadcast({ type: 'music', music }); }, () => [...wss.clients].some(c => c.readyState === 1 && c.music));
 
 server.on('error', err => {

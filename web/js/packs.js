@@ -42,6 +42,8 @@ function partsBox(parts) {
   for (const o of parts) { if (!o.geometry) continue; o.updateMatrix(); if (!o.geometry.boundingBox) o.geometry.computeBoundingBox(); b.union(t.copy(o.geometry.boundingBox).applyMatrix4(o.matrix)); }
   return b;
 }
+// Measured once, while every piece is as built: a swivel chair may be raised by the time a pack is picked.
+for (const s of SLOTS) s.room = partsBox(s.parts);
 function fitModel(src, room, opt) {
   const model = src.clone(true); model.rotation.y = (opt.rotate || 0) * Math.PI / 180;
   const lights = [];                                                // a model's own lights would be copied into every seat
@@ -126,11 +128,11 @@ function attachCharacter(a) {
   if (!bones.upperArmL || !bones.upperArmR || !bones.upLegL || !bones.upLegR) { console.warn('[packs] character: no arms or legs found in its bones'); return; }
   const box = skinnedBox(root), H = (opt.height || 1.55) * a.rig.scale.y, k = H / (box.max.y - box.min.y || 1);
   root.scale.multiplyScalar(k); root.position.y = -box.min.y * k;
-  const tint = new Set([].concat(opt.tint || []));
+  const tint = new Set([].concat(opt.tint || [])), owned = [];
   root.traverse(o => {
     if (!o.isMesh) return;
     o.castShadow = o.receiveShadow = true; o.frustumCulled = false;   // skinned meshes move away from their bind-pose bounds
-    const own = m => tint.has(m.name) ? Object.assign(m.clone(), { color: new THREE.Color(a.color) }) : m;
+    const own = m => tint.has(m.name) ? (owned.push(m = Object.assign(m.clone(), { color: new THREE.Color(a.color) })), m) : m;
     if (tint.size) o.material = Array.isArray(o.material) ? o.material.map(own) : own(o.material);
   });
   const wrap = new THREE.Group(); wrap.add(root); a.g.add(wrap); wrap.updateMatrixWorld(true);
@@ -139,7 +141,7 @@ function attachCharacter(a) {
   // the robot's own parts disappear; what it holds stays, and is moved to the model's hands each frame
   const keep = new Set(); [a.coffee, a.cupDown, a.laptop, a.carry, a.beacon].forEach(p => p && p.traverse(o => keep.add(o)));
   a.rig.traverse(o => { if (o.isMesh && !keep.has(o)) o.visible = false; });
-  a.char = { root: wrap, bones, rest, hipY };
+  a.char = { root: wrap, bones, rest, hipY, owned };
   a.beaconY = H - LEG + .3; a.beacon.position.y = a.beaconY; a.topY = H + .04; a.label.position.y = a.topY + .5;
 }
 const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _v3 = new THREE.Vector3(), _q1 = new THREE.Quaternion(), _q2 = new THREE.Quaternion(), DOWN = new THREE.Vector3(0, -1, 0);

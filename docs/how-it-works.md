@@ -18,7 +18,8 @@ web/              ── the 3D office (Three.js): index.html, office.css and th
 
 ## Privacy
 
-- The office listens only on `127.0.0.1`, so nothing leaves your machine.
+- The office listens only on `127.0.0.1`. Nothing leaves your machine, unless you open the office through a tunnel or turn on pull requests. See below.
+- If you turn on **Customize → Show each agent's pull request and checks**, the office asks GitHub about the branches that your agents pushed. It uses the GitHub CLI (`gh`) on your computer, with your `gh` sign-in. It sends the repository name and the branch name. It keeps the answers in memory only, never on disk. This feature is off by default. See [Pull requests and checks](features.md#pull-requests-and-checks).
 - If you open the office through a tunnel, the tunnel's provider can see the traffic. See [Other devices](remote-access.md#before-you-start-privacy).
 - Prompts and file names are shown in the office, so treat it like your terminal.
 - To keep code out of the office, turn off **Customize → Show code in agent cards and reviews**.
