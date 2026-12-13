@@ -1,6 +1,6 @@
 {
   "name": "agent-office",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "license": "MIT",
   "description": "A 3D command center for Claude Code, Codex, Cursor, Antigravity and T3 Code.",
   "type": "module",
