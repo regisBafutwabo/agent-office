@@ -67,7 +67,11 @@ function setModeLine() {
   const el = $('#mode-line'), mains = agents.filter(a => a.kind === 'main').length;
   if (MODE === 'demo') el.textContent = !STATIC_WEB && live.demoStarted && !params.has('demo') ? 'Demo · start the bridge to see your sessions' : 'Demo · simulated agents';
   else if (!live.connected) el.textContent = live.everConnected ? 'Bridge offline · reconnecting…' : 'Connecting to the bridge…';
-  else { const fl = new Set(agents.filter(a => a.kind === 'main').map(a => a.floor)).size; el.textContent = `Live · ${mains} session${mains === 1 ? '' : 's'} on ${fl} floor${fl === 1 ? '' : 's'}`; }
+  else {
+    const fl = new Set(agents.filter(a => a.kind === 'main').map(a => a.floor)).size;
+    // The session count is already in the statistics on wide screens.
+    el.innerHTML = `Live · <span>${mains} session${mains === 1 ? '' : 's'} on </span>${fl} floor${fl === 1 ? '' : 's'}`;
+  }
   const sw = $('#mode-switch');
   if (STATIC_WEB) { sw.textContent = 'Run with your agents ↗'; sw.href = 'https://github.com/regisBafutwabo/agent-office#quick-start'; sw.target = '_blank'; sw.rel = 'noopener'; }
   else { sw.textContent = MODE === 'demo' ? 'Switch to live' : 'Switch to demo'; sw.href = MODE === 'demo' ? location.pathname : '?demo'; sw.removeAttribute('target'); sw.removeAttribute('rel'); }

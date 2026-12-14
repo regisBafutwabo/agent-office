@@ -65,7 +65,7 @@ function layout() {
     if (detail.hidden) oy = Math.max(0, pr.height / 2 - 24);
     else oy = h / 2 - (detail.getBoundingClientRect().bottom + pr.top) / 2 + st.top;   // centre the view in the gap between card and list
   }
-  else { ox = appEl.classList.contains('panel-off') ? 0 : (panel.offsetWidth + 16) / 2; const hb = $('#panel-hide'); hb.setAttribute('aria-label', 'Hide panel'); hb.title = 'Hide panel  ]'; }
+  else { ox = appEl.classList.contains('panel-off') ? 0 : panel.offsetWidth / 2; const hb = $('#panel-hide'); hb.setAttribute('aria-label', 'Hide panel'); hb.title = 'Hide panel  ]'; }
   vo.zoomed = viewMode === 'screen'; if (vo.zoomed) ({ ox, oy } = screenFrame(w, h));
   Object.assign(vo, { tx: ox, ty: oy, w, h });
   if (!vo.init || reduced) { vo.x = ox; vo.y = oy; vo.init = true; }

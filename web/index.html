@@ -21,45 +21,43 @@
   <div id="tag-tip" class="glass" role="tooltip" hidden></div>
 
   <header class="topbar">
-    <div class="brand glass">
-      <svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true">
-        <rect x="1" y="1" width="28" height="28" rx="8" fill="var(--ink)"/>
-        <rect x="7" y="7" width="6.5" height="6.5" rx="1.8" fill="#3FA7D6"/>
-        <rect x="16.5" y="7" width="6.5" height="6.5" rx="1.8" fill="#F25F5C"/>
-        <rect x="7" y="16.5" width="6.5" height="6.5" rx="1.8" fill="#59CD90"/>
-        <rect x="16.5" y="16.5" width="6.5" height="6.5" rx="1.8" fill="#FAC05E"/>
+    <div class="brand">
+      <svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true" fill="currentColor">
+        <rect width="30" height="30" rx="7" fill="var(--brand)"/>
+        <path d="M6 8h8v8H6zm10 0h8v8h-8zM6 18h8v4H6z"/>
+        <path d="M16 18h8v4h-8z" opacity=".55"/>
       </svg>
       <div><h1>Agent Office</h1><p id="mode-line">Starting…</p></div>
     </div>
-    <div class="stats glass" id="stats"></div>
+    <div class="stats" id="stats"></div>
     <div class="spacer wall-keep"></div>
-    <div class="seg glass" role="group" aria-label="View">
-      <button id="view-3d" aria-pressed="true">3D</button>
-      <button id="view-plan" aria-pressed="false">Plan</button>
+    <div class="seg" role="group" aria-label="View">
+      <button id="view-3d" aria-pressed="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 5v10"/></svg>3D</button>
+      <button id="view-plan" aria-pressed="false"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M3 3h18v18H3zM3 13h9V3m0 10h5m-5 4v4"/></svg>Plan</button>
     </div>
-    <button class="btn music-btn glass" id="music-btn" hidden aria-pressed="false" aria-label="Play my music">
+    <button class="btn music-btn" id="music-btn" hidden aria-pressed="false" aria-label="Play my music">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
       <span id="music-label">Play my music</span>
     </button>
-    <div class="seg glass speed-top" role="group" aria-label="Demo speed">
+    <div class="seg speed-top" role="group" aria-label="Demo speed">
       <button data-speed="0" aria-pressed="false">Pause</button>
       <button data-speed="1" aria-pressed="true">1×</button>
       <button data-speed="3" aria-pressed="false">3×</button>
     </div>
-    <button class="btn glass bell-btn" id="recap-bell" hidden aria-expanded="false" aria-controls="recap" aria-label="What you missed" title="What you missed while away">
+    <button class="btn bell-btn" id="recap-bell" hidden aria-expanded="false" aria-controls="recap" aria-label="What you missed" title="What you missed while away">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
       <span class="bell-count" id="recap-count">0</span>
     </button>
-    <button class="btn glass mute-btn wall-keep" id="mute-btn" aria-pressed="false" aria-label="Mute sounds" title="Mute sounds  M">
+    <button class="btn mute-btn wall-keep" id="mute-btn" aria-pressed="false" aria-label="Mute sounds" title="Mute sounds  M">
       <svg class="snd-on" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 5a10 10 0 0 1 0 14"/></svg>
       <svg class="snd-off" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="m22 9-6 6"/><path d="m16 9 6 6"/></svg>
     </button>
-    <button class="btn glass wall-btn" id="wall-btn" aria-pressed="false" title="Wall mode: full screen, big status lights">Wall</button>
-    <button class="btn vr-btn glass" id="vr-btn" aria-label="Enter VR (experimental)" title="Enter VR. Experimental: not yet tried on a real headset.">
+    <button class="btn wall-btn" id="wall-btn" aria-pressed="false" title="Wall mode: full screen, big status lights" aria-label="Wall"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M2 4h20v13H2zM12 17v4m-5 0h10"/></svg><span>Wall</span></button>
+    <button class="btn vr-btn" id="vr-btn" aria-label="Enter VR (experimental)" title="Enter VR. Experimental: not yet tried on a real headset.">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 8.5A2.5 2.5 0 0 1 5.5 6h13A2.5 2.5 0 0 1 21 8.5v6a2.5 2.5 0 0 1-2.5 2.5h-3l-2-2.5h-3L8.5 17h-3A2.5 2.5 0 0 1 3 14.5z"/><circle cx="8" cy="11.5" r="1.5"/><circle cx="16" cy="11.5" r="1.5"/></svg>
       <span>Enter VR <small>beta</small></span>
     </button>
-    <button class="btn glass wall-exit wall-keep" id="wall-exit" hidden>Exit wall mode</button>
+    <button class="btn wall-exit wall-keep" id="wall-exit" hidden>Exit wall mode</button>
   </header>
 
   <div class="tops" id="tops">
@@ -100,7 +98,7 @@
     <button class="icon-btn sm" id="panel-hide" aria-label="Hide panel" title="Hide panel  ]"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>
     </div>
     <div class="tabpane" id="tab-agents">
-      <div class="roster-location" role="status"><span>Viewing</span><b id="roster-location"></b></div>
+      <div class="roster-location" role="status"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M19 10c0 5-7 12-7 12S5 15 5 10a7 7 0 0 1 14 0ZM14.5 10a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0Z"/></svg><span>Viewing</span><b id="roster-location"></b></div>
       <div class="roster-bar">
         <div class="seg roster-group" id="roster-group" role="group" aria-label="Group agents"><button data-group="project">By project</button><button data-group="tool">By tool</button></div>
         <button class="btn sm attn-btn" id="roster-attention" aria-pressed="false" hidden>Attention <span class="count" id="attn-count">0</span></button>

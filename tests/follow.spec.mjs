@@ -38,14 +38,18 @@ test('a scene click closes the agent card even when leaving a screen view', asyn
   const detail = page.locator('#detail');
   await expect(detail).toBeVisible();
 
-  await page.mouse.move(8, 4);
+  // The toolbar spans the whole window. Start in the strip of scene just below it.
+  const bar = await page.locator('.topbar').boundingBox();
+  const y = bar.y + bar.height + 4;
+  expect(await page.evaluate(y => document.elementFromPoint(8, y) === canvas, y)).toBe(true);
+  await page.mouse.move(8, y);
   await page.mouse.down();
-  await page.mouse.move(60, 4, { steps: 5 });
+  await page.mouse.move(60, y, { steps: 5 });
   await page.mouse.up();
   await expect(detail).toBeVisible();
 
   await page.evaluate(() => zoomTo(board));
-  await page.mouse.click(8, 4);
+  await page.mouse.click(8, y);
   await expect(detail).toBeHidden();
   await expect.poll(() => where(page)).toMatchObject({ view: 'floor' });
 });

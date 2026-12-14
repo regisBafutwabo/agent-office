@@ -472,7 +472,7 @@ let zoom = null;                                 // { on, back, theta } while vi
 function screenFrame(w, h) {
   if (isMobile()) return { ox: vo.tx, oy: vo.ty, gw: w, gh: h * .5 };
   const L = liftEl.classList.contains('collapsed') ? 16 : liftEl.getBoundingClientRect().right - stage.getBoundingClientRect().left + 16;
-  const R = w - (appEl.classList.contains('panel-off') ? 0 : panel.offsetWidth + 16) - 16, T = 72, B = h - 24;
+  const R = w - (appEl.classList.contains('panel-off') ? 0 : panel.offsetWidth) - 16, T = 72, B = h - 24;
   return { ox: w / 2 - (L + R) / 2, oy: h / 2 - (T + B) / 2, gw: Math.max(200, R - L), gh: B - T };
 }
 function zoomTo(s) {
