@@ -145,6 +145,8 @@ function buildAvatar(a) {
   a.L = canvasTex(512, 128);
   a.label = new THREE.Sprite(new THREE.SpriteMaterial({ map: a.L.t, depthTest: false, transparent: true }));
   a.label.scale.set(2.8, .7, 1); a.label.renderOrder = 10; a.label.visible = showLabels; g.add(a.label);
+  a.tagStem = new THREE.Sprite(new THREE.SpriteMaterial({ depthTest: false, transparent: true, opacity: .9 }));
+  a.tagStem.renderOrder = 9; a.tagStem.visible = false; g.add(a.tagStem);
   const hit = new THREE.Mesh(new THREE.CylinderGeometry(.55, .55, 2.1, 8), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false }));
   hit.position.y = 1; hit.userData.agentId = a.id; g.add(hit); pickables.push(hit); a.hit = hit;
   const fc = document.createElement('canvas'); fc.width = 256; fc.height = 200; a.faceCtx = fc.getContext('2d');
@@ -526,16 +528,108 @@ function sendFaces(a) {
   }
 }
 
+// A sprite always faces the camera. Measure its space in screen pixels too: in Plan, moving
+// a tag higher in the room hardly moves it on the screen at all.
+const tagPoint = new THREE.Vector3();
+function tagScreen(obj) {
+  const p = obj.getWorldPosition(tagPoint).applyMatrix4(camera.matrixWorldInverse);
+  const px = vo.h * camera.projectionMatrix.elements[5] / (-2 * p.z);
+  p.applyMatrix4(camera.projectionMatrix);
+  return { x: (1 + p.x) * vo.w / 2, y: (1 - p.y) * vo.h / 2, px };
+}
+function layoutAgentTags() {
+  camera.updateWorldMatrix(true, false);
+  const taken = [], tags = [];
+  for (const a of agents) {
+    a.tagRect = null; a.tagStem.visible = false;
+    if (!a.g.visible || (!a.label.visible && !a.bub?.visible)) continue;
+    const anchor = tagScreen(a.label), head = tagScreen(a.head), feet = tagScreen(a.g);
+    if (anchor.px <= 0 || head.px <= 0 || a.appear <= 0 || anchor.x < 0 || anchor.x > vo.w) { a.label.visible = false; continue; }
+    const unit = anchor.px * a.g.scale.y, r = head.px * a.g.scale.y * .5;
+    // topY includes ears, hard hats and antennas. Their height matters most side-on.
+    const crown = a.topY - (LEG + a.head.position.y) * a.rig.scale.y;
+    const top = Math.min(head.y - r, a.beacon.visible ? tagScreen(a.beacon).y - .18 * unit
+      : head.y - (crown + .08) * unit * Math.sin(cam.phi));
+    const bottom = Math.max(head.y, feet.y) + r;
+    taken.push({ left: head.x - r, right: head.x + r, top, bottom });
+    const priority = a === selected ? 3 : a.state === 'waiting' || a.bub?.visible ? 2 : a.kind === 'main' ? 1 : 0;
+    tags.push({ a, anchor, unit, top, bottom, priority });
+  }
+  if (!tags.length) return;
+  const panels = [liftEl, detail, panel].filter(el => !el.hidden).map(el => el.getBoundingClientRect());
+  // Give the selected bot and anyone asking for help first choice of space.
+  tags.sort((a, b) => b.priority - a.priority);
+  for (const tag of tags) {
+    const { a, top } = tag;
+    if (a.label.visible) {
+      a.tagRect = placeAgentTag(tag, taken, panels);
+      a.label.visible = !!a.tagRect;
+      if (a.tagRect) taken.push(a.tagRect);
+    }
+    // Keep reactions above the name even when looking straight down.
+    const bubble = a.bub;
+    if (bubble?.visible) {
+      const above = Math.min(top - 2, a.tagRect?.top ?? Infinity);
+      const p = tagScreen(bubble), bh = p.px * a.g.scale.y * bubble.scale.y;
+      if (bh > 0) {
+        bubble.center.y = Math.min(.5, (above - p.y) / bh);
+        const edge = p.y + bubble.center.y * bh;
+        taken.push({ left: p.x - bh, right: p.x + bh, top: edge - bh, bottom: edge });
+      }
+    }
+  }
+}
+
+function placeAgentTag({ a, anchor, unit, top, bottom }, taken, panels) {
+  const compact = unit * 2.8 < 136;
+  if (a.tagCompact !== compact) { a.tagCompact = compact; a.labelDirty = true; }
+  const w = compact ? Math.min(92 * a.appear, unit * 5) : clamp(unit * 2.8, 152, 168) * a.appear, h = w / 4;
+  const near = taken.filter(b => anchor.x - w / 2 < b.right && anchor.x + w / 2 > b.left);
+  // Try a second row, then the space below the chair. In a crowd leave the
+  // remaining names in the Agents list instead of covering another face.
+  for (const up of [true, false]) {
+    const start = up ? top - h - 2 : bottom + 2;
+    let y = start, hit;
+    while ((hit = near.find(b => y < b.bottom && y + h > b.top))) {
+      y = up ? hit.top - h - 1 : hit.bottom + 1;
+      if (Math.abs(y - start) > 1.7 * h) break;
+    }
+    if (hit || y < 0 || y + h > vo.h) continue;
+    // Slide the tag clear of a panel edge only if it still points to this bot.
+    let left = clamp(anchor.x - w / 2, 0, vo.w - w);
+    for (const b of panels) {
+      if (y >= b.bottom || y + h <= b.top || left >= b.right || left + w <= b.left) continue;
+      if (up && anchor.x >= b.left && anchor.x <= b.right && b.bottom + h <= top) y = b.bottom;
+      else left = anchor.x > b.right ? b.right + 3 : b.left - w - 3;
+    }
+    const right = left + w;
+    if (anchor.x < left + 4 || anchor.x > right - 4 || taken.some(b => left < b.right && right > b.left && y < b.bottom && y + h > b.top)) continue;
+    a.label.scale.set(w / unit, h / unit, 1);
+    a.label.center.set((anchor.x - left) / w, (y + h - anchor.y) / h);
+    // A short stem ties a staggered tag to the right head or chair.
+    const length = Math.abs(y - start) + 4, stem = a.tagStem;
+    stem.visible = true; stem.position.copy(a.label.position);
+    stem.scale.set(1.5 / unit, length / unit, 1);
+    stem.center.y = ((up ? top : y + 2) - anchor.y) / length;
+    stem.material.color.set(sceneT.dark ? '#253238' : '#FFFFFF');
+    return { left, right, top: y, bottom: y + h };
+  }
+  return null;
+}
+
 function drawLabel(a) {
   const x = a.L.x; x.clearRect(0, 0, 512, 128);
   x.fillStyle = sceneT.dark ? 'rgba(18,26,30,.9)' : 'rgba(255,255,255,.94)'; rrect(x, 6, 10, 500, 108, 30); x.fill();
   x.strokeStyle = sceneT.dark ? '#253238' : '#DCE3E6'; x.lineWidth = 3; x.stroke();
-  x.fillStyle = STATUS[a.state].hex; x.beginPath(); x.arc(46, 64, 15, 0, 7); x.fill();
+  const compact = a.tagCompact;
+  x.fillStyle = STATUS[a.state].hex; x.beginPath(); x.arc(46, 64, compact ? 19 : 15, 0, 7); x.fill();
   const cup = a.kind === 'main' && a.context, tw = cup ? 352 : 410;
-  x.fillStyle = sceneT.dark ? '#E2EAED' : '#15212A'; x.font = '700 38px "Bricolage Grotesque", sans-serif';
-  x.fillText(fitText(x, a.name, tw), 76, 58);
-  x.fillStyle = sceneT.dark ? '#8C9DA5' : '#5B6A72'; x.font = '400 27px "IBM Plex Sans", sans-serif';
-  x.fillText(fitText(x, a.activity, tw), 76, 96);
+  x.fillStyle = sceneT.dark ? '#E2EAED' : '#15212A'; x.font = `700 ${compact ? 62 : 40}px "Bricolage Grotesque", sans-serif`;
+  x.fillText(fitText(x, a.name, tw), 76, compact ? 85 : 58);
+  if (!compact) {
+    x.fillStyle = sceneT.dark ? '#AEBFC6' : '#475862'; x.font = '400 32px "IBM Plex Sans", sans-serif';
+    x.fillText(fitText(x, a.activity, tw), 76, 98);
+  }
   // Memory as a coffee cup: full when the chat is fresh, draining as the context window fills.
   if (cup) { const left = 1 - ctxShare(a.context), X = 440, Y = 30, Wc = 40, Hc = 66, ink = sceneT.dark ? '#8C9DA5' : '#5B6A72';
     x.save(); rrect(x, X, Y, Wc, Hc, 8); x.clip(); x.fillStyle = ctxColor(a.context); x.fillRect(X, Y + Hc * (1 - left), Wc, Hc * left); x.restore();

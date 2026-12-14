@@ -9,6 +9,10 @@ function screenAt(cx, cy) {
 }
 function agentAt(cx, cy) {
   const r = canvas.getBoundingClientRect(); ndc.set(((cx - r.left) / r.width) * 2 - 1, -((cy - r.top) / r.height) * 2 + 1);
+  for (const a of agents) {
+    const b = a.tagRect;
+    if (b && cx - r.left >= b.left && cx - r.left <= b.right && cy - r.top >= b.top && cy - r.top <= b.bottom) return a;
+  }
   ray.setFromCamera(ndc, camera); const h = ray.intersectObjects(pickables, false);
   for (const x of h) { const a = agents.find(y => y.id === x.object.userData.agentId); if (a && (a.onRoof ? roofGroup.visible : a.floor === curFloor)) return a; }
   return null;
