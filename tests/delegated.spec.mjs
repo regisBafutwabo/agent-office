@@ -48,10 +48,13 @@ test('a task handed on again joins the same team', async ({ page, office }) => {
 });
 
 test("a tool with no app of its own keeps its letter badge under T3 Code, not T3 Code's logo", async ({ page, office }) => {
+  // The test Mac may have Antigravity installed. Exercise the missing-icon fallback.
+  await page.route('**/api/app-icon/com.google.antigravity.png', route => route.fulfill({ status: 404 }));
   const t3 = { 'X-Agent-Office-Agent': 'antigravity', 'X-Agent-Office-App': 'com.t3tools.t3code' };
   await office.hook({ conversationId: 'g1', cwd, hookEventName: 'SessionStart', lastUserInput: 'Count' }, t3);
   await office.hook({ conversationId: 'g1', cwd, hookEventName: 'PreInvocation', invocationNum: 0, lastUserInput: 'Count the lines' }, t3);
   await open(page, office);
+  await expect.poll(() => page.evaluate(() => iconState['com.google.antigravity'])).toBe('missing');
   await expect(row(page, 'Count the lines').locator('.av-app')).toHaveText('Ag');
 });
 
