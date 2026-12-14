@@ -59,6 +59,7 @@ button{font:inherit;color:inherit}
 #app{position:relative;height:100%;overflow:hidden}
 #stage{position:absolute;inset:0}
 #stage canvas{display:block;width:100%;height:100%;touch-action:none;outline:none}
+#tag-tip{position:absolute;z-index:7;pointer-events:none;width:max-content;max-width:min(38ch,calc(100% - var(--sp-4)));padding:var(--sp-1) var(--sp-2);border-radius:var(--r-sm);font:600 var(--fs-body-lg)/1.4 var(--font-b);overflow-wrap:anywhere}
 .fail{padding:80px 16px;text-align:center;color:var(--muted)}
 .glass{background:var(--glass);-webkit-backdrop-filter:blur(16px) saturate(1.2);backdrop-filter:blur(16px) saturate(1.2);border:1px solid var(--line);box-shadow:var(--e-1)}
 

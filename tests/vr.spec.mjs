@@ -173,6 +173,11 @@ test('name tags show in VR even when they are turned off, and far tags grow so t
     return { shown: a.label.visible, w: a.label.scale.x };
   }, d);
   expect(await size(2)).toEqual({ shown: true, w: 2.8 });
+  // A headset has its own placement and always shows the activity line.
+  expect(await page.evaluate(() => {
+    const a = agents.find(a => a.kind === 'main');
+    return { center: a.label.center.toArray(), stem: a.tagStem.visible, compact: !!a.tagCompact };
+  })).toEqual({ center: [.5, .5], stem: false, compact: false });
   const far = await size(12);
   expect(far.shown).toBe(true); expect(far.w).toBeCloseTo(5.6, 5);
   expect((await size(40)).w).toBeCloseTo(7, 5);   // no bigger than 2.5 times

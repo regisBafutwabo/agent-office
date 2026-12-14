@@ -18,9 +18,14 @@ const saveUi = () => {
   try { localStorage.setItem('agent-office:ui', JSON.stringify(stored)); uiChanged.clear(); } catch (_) {}
 };
 const panelOpen = () => isMobile() ? !panel.classList.contains('collapsed') : !appEl.classList.contains('panel-off');
+function syncPanelMode(open) {
+  // A hidden desktop panel is inert. The folded phone panel still needs its buttons.
+  const phone = isMobile(), hidden = !phone && !open;
+  appEl.classList.toggle('panel-off', hidden); $('#panel-show').hidden = !hidden; panel.inert = hidden;
+  panel.classList.toggle('collapsed', phone && !open); cardFolded = false;
+}
 function setPanelOpen(open) {
-  if (isMobile()) { panel.classList.toggle('collapsed', !open); cardFolded = false; }
-  else { appEl.classList.toggle('panel-off', !open); $('#panel-show').hidden = open; panel.inert = !open; }
+  syncPanelMode(open);
   uiPrefs.panel = open; saveUi(); layout();
 }
 function setLiftOpen(open) {
@@ -37,16 +42,21 @@ $('#panel-show').onclick = () => setPanelOpen(true);
 const vo = { x: 0, y: 0, tx: 0, ty: 0, w: 1, h: 1, init: false };
 function applyViewOffset() { camera.setViewOffset(vo.w, vo.h, vo.x, vo.y, vo.w, vo.h); camera.updateProjectionMatrix(); }
 // On a phone the card (top) and the agent list (bottom) would cover the whole scene, so the list folds away while a card is open.
-let cardFolded = false;
-function fitCardOnPhone() {
+let cardFolded = false, phoneLayout = isMobile();
+function foldForCard() {
   if (isMobile()) {
     if (selected && !panel.classList.contains('collapsed')) { panel.classList.add('collapsed'); cardFolded = true; }
     else if (!selected && cardFolded) { panel.classList.remove('collapsed'); cardFolded = false; }
   }
-  layout();
 }
+function fitCardOnPhone() { foldForCard(); layout(); }
 function layout() {
   const w = stage.clientWidth, h = stage.clientHeight; if (!w || !h) return;
+  if (phoneLayout !== isMobile()) {
+    phoneLayout = isMobile();
+    syncPanelMode(uiPrefs.panel !== false);
+    foldForCard();
+  }
   renderer.setSize(w, h, false); camera.aspect = w / h;
   let ox = 0, oy = 0;
   if (isMobile()) {
