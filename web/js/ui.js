@@ -19,16 +19,41 @@ function agentAt(cx, cy) {
 }
 const hint = $('#hint'); let hintGone = false;
 const hideHint = () => { if (!hintGone) { hintGone = true; hint.classList.add('gone'); } };
+const tagTip = $('#tag-tip');
+let tagPointer = null, hoverT = 0;
+function clearTagHover() { tagPointer = null; tagTip.hidden = true; canvas.style.cursor = 'grab'; }
+function updateTagHover() {
+  if (!tagPointer) return;
+  if (renderer.xr.isPresenting) { clearTagHover(); return; }
+  tagPointer.pending = false;
+  hoverT = performance.now();
+  const { x, y } = tagPointer, a = viewMode === 'screen' ? null : agentAt(x, y);
+  canvas.style.cursor = a || screenAt(x, y) ? 'pointer' : 'grab';
+  if (!a) { tagTip.hidden = true; return; }
+  const name = fullName(a);
+  if (tagTip.textContent !== name) tagTip.textContent = name;
+  tagTip.hidden = false;
+  const w = tagTip.offsetWidth, h = tagTip.offsetHeight;
+  tagTip.style.left = clamp(x - w / 2, 8, vo.w - w - 8) + 'px';
+  tagTip.style.top = clamp(y > h + 20 ? y - h - 16 : y + 16, 8, vo.h - h - 8) + 'px';
+}
+canvas.addEventListener('pointerleave', clearTagHover);
 canvas.addEventListener('pointerdown', e => {
+  clearTagHover();
   try { canvas.setPointerCapture(e.pointerId); } catch (_) {} ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (ptrs.size === 1) { moved = 0; panMode = e.button === 2 || e.shiftKey || view === 'plan'; }
   if (ptrs.size === 2) { const [p, q] = [...ptrs.values()]; pinch = { d: Math.hypot(p.x - q.x, p.y - q.y), mx: (p.x + q.x) / 2, my: (p.y + q.y) / 2 }; }
   hideHint();
 });
-let hoverT = 0;
 canvas.addEventListener('pointermove', e => {
   const p = ptrs.get(e.pointerId);
-  if (!p) { const now = performance.now(); if (e.pointerType === 'mouse' && now - hoverT > 80) { hoverT = now; canvas.style.cursor = agentAt(e.clientX, e.clientY) || screenAt(e.clientX, e.clientY) ? 'pointer' : 'grab'; } return; }
+  if (!p) {
+    if (e.pointerType === 'mouse') {
+      if (!tagPointer?.pending) requestAnimationFrame(updateTagHover);
+      tagPointer = { x: e.clientX, y: e.clientY, pending: true };
+    }
+    return;
+  }
   // the pointerup can be lost when focus moves to another window or monitor mid-drag
   if (e.pointerType === 'mouse' && e.buttons === 0) { dropPtrs(); return; }
   const dx = e.clientX - p.x, dy = e.clientY - p.y; p.x = e.clientX; p.y = e.clientY; moved += Math.abs(dx) + Math.abs(dy);
@@ -53,7 +78,7 @@ function endPtr(e) {
   }
   ptrs.delete(e.pointerId); if (ptrs.size < 2) pinch = null;
 }
-function dropPtrs() { ptrs.clear(); pinch = null; }
+function dropPtrs() { ptrs.clear(); pinch = null; clearTagHover(); }
 canvas.addEventListener('pointerup', endPtr); canvas.addEventListener('pointercancel', endPtr);
 addEventListener('blur', dropPtrs); document.addEventListener('visibilitychange', dropPtrs);
 canvas.addEventListener('contextmenu', e => e.preventDefault());
@@ -62,6 +87,7 @@ const keys = new Set();
 addEventListener('keydown', e => {
   if (e.target.closest('input,textarea,select,dialog')) return;
   if (e.key === 'Escape') {
+    if (!tagTip.hidden) { clearTagHover(); return; }
     if (appEl.classList.contains('wall')) setWall(false);
     if (viewMode === 'screen') unzoom(); else select(null);
   }

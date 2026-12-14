@@ -86,9 +86,11 @@ function stepView(dt) {
     lift.l.position.z = -1.8 - .275 - lift.open * .5; lift.r.position.z = -1.8 + .275 + lift.open * .5;
     lift.lamp.color.set(want ? '#59CD90' : '#2A3238'); }
   screenT += dt; if (screensDirty || screenT > .5) { drawScreens(screensDirty); screensDirty = false; screenT = 0; }
-  if (!renderer.xr.isPresenting) { keyPan(dt); updateCam(dt); updateShell(); layoutAgentTags(); }
+  if (!renderer.xr.isPresenting) { keyPan(dt); updateCam(dt); updateShell(); layoutAgentTags(dt); }
   else vrStep();
-  let n = 0; for (const a of agents) if (a.labelDirty && n < 4) { drawLabel(a); n++; }
+  // An agent can walk out from under a stationary pointer.
+  if (tagPointer && performance.now() - hoverT > 80) updateTagHover();
+  let n = 0; for (const a of agents) if (n < 4 && (a.labelDirty || a.tagSelected !== (a === selected))) { drawLabel(a); n++; }
   uiT += dt;
   if (uiT > .15) { uiT = 0; if (uiDirty) renderUI(); if (detailDirty) renderDetail(); }
   if (selected && selected.approval) { const ap = selected.approval, tEl = $('#d-perm-timer');

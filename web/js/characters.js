@@ -537,53 +537,84 @@ function tagScreen(obj) {
   p.applyMatrix4(camera.projectionMatrix);
   return { x: (1 + p.x) * vo.w / 2, y: (1 - p.y) * vo.h / 2, px };
 }
-function layoutAgentTags() {
+const tagOverlap = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+function layoutAgentTags(dt) {
   camera.updateWorldMatrix(true, false);
   const taken = [], tags = [];
   for (const a of agents) {
-    a.tagRect = null; a.tagStem.visible = false;
-    if (!a.g.visible || (!a.label.visible && !a.bub?.visible)) continue;
+    a.tagStem.visible = false;
+    if (!a.g.visible) { a.tagRect = null; continue; }
     const anchor = tagScreen(a.label), head = tagScreen(a.head), feet = tagScreen(a.g);
-    if (anchor.px <= 0 || head.px <= 0 || a.appear <= 0 || anchor.x < 0 || anchor.x > vo.w) { a.label.visible = false; continue; }
+    if (anchor.px <= 0 || head.px <= 0 || a.appear <= 0 || anchor.x < 0 || anchor.x > vo.w) {
+      a.tagRect = null; a.label.visible = false;
+      if (a.bub) a.bub.visible = false;
+      continue;
+    }
     const unit = anchor.px * a.g.scale.y, r = head.px * a.g.scale.y * .5;
     // topY includes ears, hard hats and antennas. Their height matters most side-on.
     const crown = a.topY - (LEG + a.head.position.y) * a.rig.scale.y;
     const top = Math.min(head.y - r, a.beacon.visible ? tagScreen(a.beacon).y - .18 * unit
       : head.y - (crown + .08) * unit * Math.sin(cam.phi));
     const bottom = Math.max(head.y, feet.y) + r;
-    taken.push({ left: head.x - r, right: head.x + r, top, bottom });
+    const body = { left: head.x - r, right: head.x + r, top, bottom };
+    taken.push(body);
+    // Reactions still need to avoid heads when the user turns the name tags off.
+    if (!a.label.visible && !a.bub?.visible) { a.tagRect = null; continue; }
     const priority = a === selected ? 3 : a.state === 'waiting' || a.bub?.visible ? 2 : a.kind === 'main' ? 1 : 0;
-    tags.push({ a, anchor, unit, top, bottom, priority });
+    tags.push({ a, anchor, unit, body, priority });
   }
   if (!tags.length) return;
-  const panels = [liftEl, detail, panel].filter(el => !el.hidden).map(el => el.getBoundingClientRect());
+  const panels = [liftEl, detail, panel, $('.topbar'), needsEl, headsupEl].filter(el => !el.hidden).map(el => el.getBoundingClientRect());
   // Give the selected bot and anyone asking for help first choice of space.
   tags.sort((a, b) => b.priority - a.priority);
   for (const tag of tags) {
-    const { a, top } = tag;
-    if (a.label.visible) {
-      a.tagRect = placeAgentTag(tag, taken, panels);
-      a.label.visible = !!a.tagRect;
-      if (a.tagRect) taken.push(a.tagRect);
-    }
-    // Keep reactions above the name even when looking straight down.
-    const bubble = a.bub;
-    if (bubble?.visible) {
-      const above = Math.min(top - 2, a.tagRect?.top ?? Infinity);
-      const p = tagScreen(bubble), bh = p.px * a.g.scale.y * bubble.scale.y;
-      if (bh > 0) {
-        bubble.center.y = Math.min(.5, (above - p.y) / bh);
-        const edge = p.y + bubble.center.y * bh;
-        taken.push({ left: p.x - bh, right: p.x + bh, top: edge - bh, bottom: edge });
-      }
-    }
+    const { a } = tag;
+    a.tagRect = a.label.visible ? placeAgentTag(tag, taken, panels, dt) : null;
+    a.label.visible = !!a.tagRect;
+    if (a.tagRect) taken.push(a.tagRect);
   }
+  // Reserve all names before adding reactions. A burst must not displace another bot's tag.
+  taken.push(...panels);
+  for (const tag of tags) if (tag.a.bub?.visible) placeReaction(tag, taken);
 }
 
-function placeAgentTag({ a, anchor, unit, top, bottom }, taken, panels) {
-  const compact = unit * 2.8 < 136;
+function placeReaction({ a, anchor, body }, taken) {
+  const b = a.bub, p = tagScreen(b), unit = p.px * a.g.scale.y;
+  // Reserve the settled size throughout the pop so it doesn't switch sides mid-animation.
+  const size = 1.45 * (BUB[a.bubKind].scale || 1), pop = Math.min(1, b.scale.y / size);
+  const maxH = Math.min(84, size * unit), angle = b.material.rotation;
+  const above = Math.min(body.top, a.tagRect?.top ?? Infinity) - 2;
+  const below = Math.max(body.bottom, a.tagRect?.bottom ?? 0) + 2;
+  // Prefer a slightly smaller burst above the name. On a phone the card can
+  // occupy that whole area, so also try beside the head and below the chair.
+  for (const overhead of [true, false]) for (const k of [1, .8, .65]) {
+    const h = maxH * k;
+    if (h <= 0 || pop <= 0) break;
+    const pad = h * (a.bubKind === 'heard' ? .11 : a.bubKind === 'fail' ? .06 : 0);
+    const rx = h + pad, ry = h / 2 + pad;
+    const x = clamp(anchor.x, rx, vo.w - rx);
+    const spots = overhead ? [[x, above - ry], [x, above - 3 * ry - 2]] :
+      [[body.left - rx - 2, body.top + ry], [body.right + rx + 2, body.top + ry],
+       [x, below + ry], [x - rx - 12, above - ry], [x + rx + 12, above - ry]];
+    for (const [cx, cy] of spots) {
+      const rect = { left: cx - rx, right: cx + rx, top: cy - ry, bottom: cy + ry };
+      if (rect.left < 0 || rect.right > vo.w || rect.top < 0 || rect.bottom > vo.h || taken.some(t => tagOverlap(t, rect))) continue;
+      // Three rotates the offset around the sprite origin. Undo that rotation to keep the
+      // centre of a shaking reaction inside its reserved space.
+      const dx = cx - p.x, dy = cy - p.y, c = Math.cos(angle), s = Math.sin(angle), height = h * pop;
+      b.scale.set(2 * height / unit, height / unit, 1);
+      b.center.set(.5 - (c * dx - s * dy) / (2 * height), .5 + (s * dx + c * dy) / height);
+      taken.push(rect);
+      return;
+    }
+  }
+  b.visible = false;
+}
+
+function placeAgentTag({ a, anchor, unit, body: { top, bottom } }, taken, panels, dt) {
+  const w = Math.min(unit * 5, clamp(unit * 2.8, 92 * a.appear, 168 * a.appear)), h = w / 4;
+  const compact = w < 136 * a.appear;
   if (a.tagCompact !== compact) { a.tagCompact = compact; a.labelDirty = true; }
-  const w = compact ? Math.min(92 * a.appear, unit * 5) : clamp(unit * 2.8, 152, 168) * a.appear, h = w / 4;
   const near = taken.filter(b => anchor.x - w / 2 < b.right && anchor.x + w / 2 > b.left);
   // Try a second row, then the space below the chair. In a crowd leave the
   // remaining names in the Agents list instead of covering another face.
@@ -602,25 +633,36 @@ function placeAgentTag({ a, anchor, unit, top, bottom }, taken, panels) {
       if (up && anchor.x >= b.left && anchor.x <= b.right && b.bottom + h <= top) y = b.bottom;
       else left = anchor.x > b.right ? b.right + 3 : b.left - w - 3;
     }
-    const right = left + w;
-    if (anchor.x < left + 4 || anchor.x > right - 4 || taken.some(b => left < b.right && right > b.left && y < b.bottom && y + h > b.top)) continue;
+    const fits = r => r.left + 4 <= anchor.x && anchor.x <= r.right - 4 &&
+      !taken.some(b => tagOverlap(r, b)) && !panels.some(b => tagOverlap(r, b));
+    if (!fits({ left, right: left + w, top: y, bottom: y + h })) continue;
+    // Ease back into a free space, but never slide through a head or another tag.
+    const prev = a.tagRect;
+    if (!reduced && dt > 0 && prev?.up === up) {
+      const keep = Math.exp(-dt * 14);
+      const x = left + (prev.left - left) * keep, t = y + (prev.top - y) * keep;
+      const next = { left: x, right: x + w, top: t, bottom: t + h };
+      if (next.right <= vo.w && next.bottom <= vo.h && fits(next)) { left = x; y = t; }
+    }
     a.label.scale.set(w / unit, h / unit, 1);
     a.label.center.set((anchor.x - left) / w, (y + h - anchor.y) / h);
     // A short stem ties a staggered tag to the right head or chair.
-    const length = Math.abs(y - start) + 4, stem = a.tagStem;
+    const length = Math.max(2, up ? top - y - h + 2 : y - bottom + 2), stem = a.tagStem;
     stem.visible = true; stem.position.copy(a.label.position);
     stem.scale.set(1.5 / unit, length / unit, 1);
     stem.center.y = ((up ? top : y + 2) - anchor.y) / length;
     stem.material.color.set(sceneT.dark ? '#253238' : '#FFFFFF');
-    return { left, right, top: y, bottom: y + h };
+    return { left, right: left + w, top: y, bottom: y + h, up };
   }
   return null;
 }
 
 function drawLabel(a) {
+  a.tagSelected = a === selected;
   const x = a.L.x; x.clearRect(0, 0, 512, 128);
   x.fillStyle = sceneT.dark ? 'rgba(18,26,30,.9)' : 'rgba(255,255,255,.94)'; rrect(x, 6, 10, 500, 108, 30); x.fill();
-  x.strokeStyle = sceneT.dark ? '#253238' : '#DCE3E6'; x.lineWidth = 3; x.stroke();
+  x.strokeStyle = a.tagSelected ? (sceneT.dark ? '#7D9BFF' : '#3D63DD') : (sceneT.dark ? '#253238' : '#DCE3E6');
+  x.lineWidth = a.tagSelected ? 11 : 3; x.stroke();
   const compact = a.tagCompact;
   x.fillStyle = STATUS[a.state].hex; x.beginPath(); x.arc(46, 64, compact ? 19 : 15, 0, 7); x.fill();
   const cup = a.kind === 'main' && a.context, tw = cup ? 352 : 410;

@@ -277,7 +277,7 @@ function vrLabels() {
   camera.getWorldPosition(vrV);
   for (const a of agents) {
     a.label.center.set(.5, .5); a.tagStem.visible = false; a.tagRect = null;
-    if (a.bub) a.bub.center.y = .5;
+    if (a.bub) a.bub.center.set(.5, .5);
     if (a.tagCompact) { a.tagCompact = false; a.labelDirty = true; }
     if (!a.label.visible) continue;
     a.label.getWorldPosition(vrDir);
