@@ -573,25 +573,22 @@ function layoutAgentTags(dt) {
     a.label.visible = !!a.tagRect;
     if (a.tagRect) taken.push(a.tagRect);
   }
-  // Reserve all names before adding reactions. A burst must not displace another bot's tag.
+  // Reserve all names before adding reactions. A reaction must not displace another bot's tag.
   taken.push(...panels);
   for (const tag of tags) if (tag.a.bub?.visible) placeReaction(tag, taken);
 }
 
 function placeReaction({ a, anchor, body }, taken) {
   const b = a.bub, p = tagScreen(b), unit = p.px * a.g.scale.y;
-  // Reserve the settled size throughout the pop so it doesn't switch sides mid-animation.
-  const size = 1.45 * (BUB[a.bubKind].scale || 1), pop = Math.min(1, b.scale.y / size);
-  const maxH = Math.min(84, size * unit), angle = b.material.rotation;
+  const maxH = Math.min(84, b.scale.y * unit);
   const above = Math.min(body.top, a.tagRect?.top ?? Infinity) - 2;
   const below = Math.max(body.bottom, a.tagRect?.bottom ?? 0) + 2;
-  // Prefer a slightly smaller burst above the name. On a phone the card can
+  // Prefer a slightly smaller reaction above the name. On a phone the card can
   // occupy that whole area, so also try beside the head and below the chair.
   for (const overhead of [true, false]) for (const k of [1, .8, .65]) {
     const h = maxH * k;
-    if (h <= 0 || pop <= 0) break;
-    const pad = h * (a.bubKind === 'heard' ? .11 : a.bubKind === 'fail' ? .06 : 0);
-    const rx = h + pad, ry = h / 2 + pad;
+    if (h <= 0) break;
+    const rx = h, ry = h / 2;
     const x = clamp(anchor.x, rx, vo.w - rx);
     const spots = overhead ? [[x, above - ry], [x, above - 3 * ry - 2]] :
       [[body.left - rx - 2, body.top + ry], [body.right + rx + 2, body.top + ry],
@@ -599,11 +596,8 @@ function placeReaction({ a, anchor, body }, taken) {
     for (const [cx, cy] of spots) {
       const rect = { left: cx - rx, right: cx + rx, top: cy - ry, bottom: cy + ry };
       if (rect.left < 0 || rect.right > vo.w || rect.top < 0 || rect.bottom > vo.h || taken.some(t => tagOverlap(t, rect))) continue;
-      // Three rotates the offset around the sprite origin. Undo that rotation to keep the
-      // centre of a shaking reaction inside its reserved space.
-      const dx = cx - p.x, dy = cy - p.y, c = Math.cos(angle), s = Math.sin(angle), height = h * pop;
-      b.scale.set(2 * height / unit, height / unit, 1);
-      b.center.set(.5 - (c * dx - s * dy) / (2 * height), .5 + (s * dx + c * dy) / height);
+      b.scale.set(2 * h / unit, h / unit, 1);
+      b.center.set(.5 - (cx - p.x) / (2 * h), .5 + (cy - p.y) / h);
       taken.push(rect);
       return;
     }
@@ -660,13 +654,13 @@ function placeAgentTag({ a, anchor, unit, body: { top, bottom } }, taken, panels
 function drawLabel(a) {
   a.tagSelected = a === selected;
   const x = a.L.x; x.clearRect(0, 0, 512, 128);
-  x.fillStyle = sceneT.dark ? 'rgba(18,26,30,.9)' : 'rgba(255,255,255,.94)'; rrect(x, 6, 10, 500, 108, 30); x.fill();
+  x.fillStyle = sceneT.dark ? 'rgba(18,26,30,.9)' : 'rgba(255,255,255,.94)'; rrect(x, 6, 10, 500, 108, 17); x.fill();
   x.strokeStyle = a.tagSelected ? (sceneT.dark ? '#7D9BFF' : '#3D63DD') : (sceneT.dark ? '#253238' : '#DCE3E6');
-  x.lineWidth = a.tagSelected ? 11 : 3; x.stroke();
+  x.lineWidth = a.tagSelected ? 8 : 3; x.stroke();
   const compact = a.tagCompact;
   x.fillStyle = STATUS[a.state].hex; x.beginPath(); x.arc(46, 64, compact ? 19 : 15, 0, 7); x.fill();
   const cup = a.kind === 'main' && a.context, tw = cup ? 352 : 410;
-  x.fillStyle = sceneT.dark ? '#E2EAED' : '#15212A'; x.font = `700 ${compact ? 62 : 40}px "Bricolage Grotesque", sans-serif`;
+  x.fillStyle = sceneT.dark ? '#E2EAED' : '#15212A'; x.font = `600 ${compact ? 60 : 40}px "IBM Plex Sans", sans-serif`;
   x.fillText(fitText(x, a.name, tw), 76, compact ? 85 : 58);
   if (!compact) {
     x.fillStyle = sceneT.dark ? '#AEBFC6' : '#475862'; x.font = '400 32px "IBM Plex Sans", sans-serif';

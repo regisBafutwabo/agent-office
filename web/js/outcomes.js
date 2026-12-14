@@ -115,11 +115,11 @@ function updateFx(dt) {
     const on = !!a.run && now - a.run.at > RUN_GEAR_MS && a.state !== 'waiting';
     if (on && !a.gear) a.gear = part(FX_GEO.gear, mats.brass, a.g, .36, 1.02, .1, false);
     if (a.gear) { a.gear.visible = on; if (on) { a.gear.rotation.z += dt * 3; a.gear.position.y = 1.02 + Math.sin(now / 45) * .006; } }
-    if (on && (!a.bubKind || a.bubKind === 'run')) {          // still running: a thought bubble counts the seconds, with a sweat drop after 30 s
+    if (on && (!a.bubKind || a.bubKind === 'run')) {
       const secs = Math.floor((now - a.run.at) / 1000);
-      if (a.bubKind !== 'run' || secs !== a.bubSecs) { a.bubSecs = secs; say(a, 'run', '', `…  ${fmtDur(secs * 1000)}`, secs >= 30 ? secs % 2 : -1); }
+      if (a.bubKind !== 'run' || secs !== a.bubSecs) { a.bubSecs = secs; say(a, 'run', '', fmtDur(secs * 1000)); }
     } else if (!on && a.bubKind === 'run') a.bubKind = null;
-    const hushed = !on && !!a.quiet && a.busy;                 // gone quiet: a thought bubble with nothing in it
+    const hushed = !on && !!a.quiet && a.busy;
     if (hushed && !a.bubKind) say(a, 'quiet'); else if (!hushed && a.bubKind === 'quiet') a.bubKind = null;
     const panic = reduced ? 0 : panicOf(a);
     if (panic && inView(a) && (a.sweatIn = (a.sweatIn || 0) - dt) <= 0) { a.sweatIn = panic > 1 ? rand(.25, .4) : rand(.6, .9); sweat(a); }
@@ -130,74 +130,65 @@ function react(who, o, at, command, ms) {
   if (!o) return;
   const now = performance.now(), cmd = cmdShort(command), tries = n => `${n} failed ${n > 1 ? 'tries' : 'try'}`;
   if (o.kind === 'soot') { if (now - (who.sootAt || -1e9) > 3000) { who.sootAt = now; burst(who, 'soot'); const n = who.stuck ? who.stuck.n : 0;
-    say(who, 'fail', `${cmd ? cmd + ' failed' : 'command failed'}${n ? ` · try ${n}` : ''}`, n >= PACE_AFTER ? 'NOT AGAIN…' : n ? 'AGAIN?!' : ''); } return; }
+    say(who, 'fail', `${cmd || 'Command'}${n ? ` · try ${n}` : ''}`); } return; }
   if (o.kind === 'parcel') { emit(who, 'Passed', `${cmd || 'Command'} passed after ${fmtDur(ms)}`, at); burst(who, 'parcel'); say(who, 'pass', `${cmd ? cmd + ' · ' : ''}${fmtDur(ms)}`); return; }
   const big = o.kind === 'unstuck';
   if (big) { emit(who, 'Unstuck', `Worked after ${o.fails} failed tries`, at); changeDesk(who, d => remember(d, 'unstuck', at, o.fails)); }
   else { emit(who, 'Passed', `${cmd || 'Command'} passed after ${tries(o.fails)}`, at); if (now - (who.cheeredAt || -1e9) < CHEER_GAP_MS) return; }
   who.cheeredAt = now; who.cheerUntil = now + (big ? 4500 : 2200); burst(who, big ? 'big' : 'small');
-  say(who, big ? 'finally' : 'yes', big ? `worked after ${tries(o.fails)}` : cmd ? `${cmd} passed` : '');
+  say(who, big ? 'finally' : 'yes', big ? `After ${tries(o.fails)}` : cmd);
 }
 
-/* ---------- manga bubbles: each reaction says in words what just happened ---------- */
-// One sprite per agent, made on first use, above its name tag. A reaction replaces the "still running" thought bubble.
+/* ---------- command results and short messages above the agents ---------- */
 const BUB = {
-  pass:    { text: 'PASSED!',   ink: '#FFB400', shape: 'burst',  life: 3,   sparkle: true },
-  fail:    { text: 'FAIL…',     ink: '#E5534B', shape: 'jag',    life: 2.6, vein: true },
-  yes:     { text: 'YES!',      ink: '#06D6A0', shape: 'oval',   life: 2.4, speed: true },
-  finally: { text: 'FINALLY!!', ink: '#EF476F', shape: 'burst2', life: 4.5 },
-  run:     { ink: '#4CC9F0', shape: 'cloud', life: Infinity },
-  quiet:   { text: '…',         ink: '#4CC9F0', shape: 'cloud',  life: Infinity },
-  heard:   { text: '!',         ink: '#E5534B', shape: 'bang',   life: 1.1, size: 170 },   // called back from a break
-  chat:    { ink: '#15212A', shape: 'oval', life: 2.2, size: 96, scale: .6, y: 1.3 },   // small talk at the café counter
+  pass:    { text: 'Passed', life: 3 },
+  fail:    { text: 'Failed', life: 2.6 },
+  yes:     { text: 'Passed', life: 2.4 },
+  finally: { text: 'Resolved', life: 4.5 },
+  run:     { life: Infinity },
+  quiet:   { text: 'No activity', life: Infinity },
+  heard:   { text: 'On my way', life: 1.1 },
+  chat:    { life: 2.2, scale: .6, y: 1.3 },
 };
-const BUB_FONT = n => `${n}px Bangers, Impact, "Arial Black", sans-serif`;
-function starPath(x, cx, cy, rx, ry, n, inner, jitter = 0) {
-  x.beginPath();
-  for (let i = 0; i < n * 2; i++) { const a = Math.PI * i / n - Math.PI / 2, k = i % 2 ? inner * (1 - jitter * ((i * 37) % 7) / 7) : 1; x.lineTo(cx + Math.cos(a) * rx * k, cy + Math.sin(a) * ry * k); }
-  x.closePath();
-}
-function sparkle(x, cx, cy, r) { x.beginPath(); x.moveTo(cx, cy - r); x.quadraticCurveTo(cx, cy, cx + r, cy); x.quadraticCurveTo(cx, cy, cx, cy + r); x.quadraticCurveTo(cx, cy, cx - r, cy); x.quadraticCurveTo(cx, cy, cx, cy - r); x.fillStyle = '#FFD166'; x.fill(); x.lineWidth = 3; x.strokeStyle = '#111'; x.stroke(); }
-function drawBubble(a, kind, tag, text, drop = -1) {
-  const B = BUB[kind], x = a.B.x, ink = '#111';
-  x.clearRect(0, 0, 512, 256); x.lineJoin = 'round'; x.lineCap = 'round';
-  if (B.speed) { x.strokeStyle = sceneT.dark ? 'rgba(240,244,246,.55)' : 'rgba(20,26,30,.45)'; for (let i = 0; i < 30; i++) { const t = Math.PI * 2 * i / 30; x.lineWidth = i % 2 ? 2 : 4; x.beginPath(); x.moveTo(256 + Math.cos(t) * 180, 92 + Math.sin(t) * 76); x.lineTo(256 + Math.cos(t) * 260, 92 + Math.sin(t) * 110); x.stroke(); } }
-  x.lineWidth = 6; x.strokeStyle = ink;
-  if (B.shape === 'burst') { starPath(x, 256, 92, 232, 84, 14, .78); x.fillStyle = '#FFF7D6'; x.fill(); x.stroke(); }
-  else if (B.shape === 'jag') { starPath(x, 256, 92, 220, 80, 20, .84, .6); x.fillStyle = '#FFFFFF'; x.fill(); x.stroke(); }
-  else if (B.shape === 'burst2') { starPath(x, 256, 92, 246, 90, 20, .72); x.fillStyle = '#EF476F'; x.fill(); x.stroke(); starPath(x, 256, 92, 206, 72, 20, .8); x.fillStyle = '#FFF7D6'; x.fill(); }
-  else if (B.shape === 'bang') { starPath(x, 256, 104, 118, 100, 12, .72); x.fillStyle = '#FFD166'; x.fill(); x.stroke(); }
-  else if (B.shape === 'oval') {
-    x.beginPath(); x.ellipse(256, 88, 168, 70, 0, 0, 7); x.fillStyle = '#FFFFFF'; x.fill(); x.stroke();
-    x.beginPath(); x.moveTo(222, 150); x.lineTo(200, 190); x.lineTo(262, 154); x.fill(); x.stroke(); x.beginPath(); x.ellipse(256, 88, 165, 67, 0, 0, 7); x.fill();
-  } else {                                                    // a thought cloud: outline every puff first, then fill them all, so only the outer edge shows
-    const puffs = [[170, 96, 58], [240, 70, 64], [320, 80, 60], [370, 106, 48], [290, 122, 52], [210, 124, 50], [126, 166, 14], [100, 192, 9]];
-    x.lineWidth = 12; puffs.forEach(([cx, cy, r]) => { x.beginPath(); x.arc(cx, cy, r, 0, 7); x.stroke(); });
-    x.fillStyle = '#FFFFFF'; puffs.forEach(([cx, cy, r]) => { x.beginPath(); x.arc(cx, cy, r, 0, 7); x.fill(); });
+function drawBubble(a, kind, tag, text) {
+  const x = a.B.x, failed = kind === 'fail', timer = kind === 'run';
+  const result = failed || kind === 'pass' || kind === 'yes' || kind === 'finally';
+  const icon = result || timer, titleY = tag ? 89 : 128;
+  x.clearRect(0, 0, 512, 256);
+  // A dark surface keeps the same contrast over the sky, the desks and night scenes.
+  x.fillStyle = '#142238'; rrect(x, 8, tag ? 20 : 54, 496, tag ? 216 : 148, 22); x.fill();
+  x.strokeStyle = '#64748B'; x.lineWidth = 4; x.stroke();
+  x.font = '600 68px "IBM Plex Sans", sans-serif'; x.textBaseline = 'middle';
+  const title = fitText(x, text || BUB[kind].text, icon ? 342 : 450);
+  const left = (512 - x.measureText(title).width - (icon ? 92 : 0)) / 2;
+  if (icon) {
+    x.save(); x.translate(left + 35, titleY);
+    x.strokeStyle = failed ? '#FF9994' : timer ? (a.bubSecs >= 30 ? '#FFCB78' : '#92C5FF') : '#6EE1AF';
+    x.lineWidth = 8; x.lineCap = 'round'; x.lineJoin = 'round';
+    x.beginPath(); x.arc(0, 0, 31, 0, 2 * Math.PI); x.stroke();
+    x.beginPath();
+    if (failed) { x.moveTo(-10, -10); x.lineTo(10, 10); x.moveTo(10, -10); x.lineTo(-10, 10); }
+    else if (timer) { x.moveTo(0, -16); x.lineTo(0, 0); x.lineTo(12, 7); }
+    else { x.moveTo(-14, 0); x.lineTo(-4, 10); x.lineTo(14, -10); }
+    x.stroke(); x.restore();
   }
-  const words = text || B.text, size = B.size || (kind === 'run' ? 62 : 84);
-  x.font = BUB_FONT(size); x.textAlign = 'center'; x.textBaseline = 'middle';
-  const w = fitText(x, words, B.shape === 'oval' ? 300 : 360), ty = kind === 'run' ? 96 : kind === 'heard' ? 112 : 94;
-  x.lineWidth = 12; x.strokeStyle = ink; x.strokeText(w, 256, ty); x.fillStyle = B.ink; x.fillText(w, 256, ty);
-  if (B.sparkle) { sparkle(x, 30, 40, 18); sparkle(x, 486, 30, 15); sparkle(x, 494, 150, 12); }
-  if (B.vein) { x.strokeStyle = '#E5534B'; x.lineWidth = 8; for (const [dx, dy, ex, ey, cx2, cy2] of [[-22, -6, -8, -22, -12, -6], [6, -22, 22, -8, 6, -6], [22, 6, 8, 22, 12, 6], [-6, 22, -22, 8, -6, 6]]) { x.beginPath(); x.moveTo(450 + dx, 176 + dy); x.quadraticCurveTo(450 + cx2, 176 + cy2, 450 + ex, 176 + ey); x.stroke(); } }
-  if (drop >= 0) { const dy = 150 + drop * 14; x.beginPath(); x.moveTo(430, dy); x.quadraticCurveTo(446, dy + 22, 430, dy + 30); x.quadraticCurveTo(414, dy + 22, 430, dy); x.fillStyle = '#7CC7FF'; x.fill(); x.lineWidth = 3; x.strokeStyle = ink; x.stroke(); }
+  x.fillStyle = '#F8FAFF'; x.textAlign = 'left'; x.fillText(title, left + (icon ? 92 : 0), titleY);
   if (tag) {
-    x.font = '700 34px "IBM Plex Sans", sans-serif'; const t = fitText(x, tag, 440), tw = x.measureText(t).width + 40;
-    x.fillStyle = '#111'; rrect(x, 256 - tw / 2, 196, tw, 54, 27); x.fill(); x.fillStyle = '#FFFFFF'; x.fillText(t, 256, 224);
+    x.font = '500 46px "IBM Plex Sans", sans-serif'; x.fillStyle = '#BDCADF'; x.textAlign = 'center';
+    x.fillText(fitText(x, tag, 448), 256, 172);
   }
   a.B.t.needsUpdate = true;
 }
 // Bubbles ride in the agent's group, so unlike bursts they can show on the terrace too, whenever the roof is shown.
 const bubView = a => a.onRoof ? roofGroup.visible && a.g.visible && !document.hidden : inView(a);
-function say(a, kind, tag, text, drop) {
+function say(a, kind, tag, text) {
   if (!bubView(a)) return;
   if (!a.bub || a.bub.parent !== a.g) {
     a.B = a.B || canvasTex(512, 256);
     a.bub = new THREE.Sprite(new THREE.SpriteMaterial({ map: a.B.t, depthTest: false, transparent: true })); a.bub.renderOrder = 11; a.g.add(a.bub);
   }
   if (a.bubKind !== kind) a.bubAge = 0;
-  a.bubKind = kind; drawBubble(a, kind, tag, text, drop);
+  a.bubKind = kind; drawBubble(a, kind, tag, text);
 }
 function updateBubble(a, dt) {
   if (!a.bub) return;
@@ -205,9 +196,9 @@ function updateBubble(a, dt) {
   if (B && (a.bubAge += dt) >= B.life) a.bubKind = null;
   a.bub.visible = !!a.bubKind && bubView(a);
   if (!a.bub.visible) return;
-  const t = Math.min(1, a.bubAge / .22), pop = 1 + 2.7 * (t - 1) ** 3 + 1.7 * (t - 1) ** 2;   // ease-out-back: a little overshoot
-  const k = pop * (B.scale || 1); a.bub.scale.set(2.9 * k, 1.45 * k, 1);
-  a.bub.position.y = a.topY + (B.y || 1.6) + Math.min(a.bubAge, B.life) * (B.life < Infinity ? .05 : 0);
-  a.bub.material.opacity = B.life < Infinity ? Math.min(1, (B.life - a.bubAge) / .5) : 1;
-  a.bub.material.rotation = a.bubKind === 'fail' ? Math.sin(a.bubAge * 14) * .05 : a.bubKind === 'heard' ? Math.sin(a.bubAge * 30) * .1 * Math.max(0, 1 - a.bubAge * 2) : 0;
+  const k = B.scale || 1;
+  a.bub.scale.set(2.9 * k, 1.45 * k, 1);
+  a.bub.position.y = a.topY + (B.y || 1.6);
+  const fade = reduced ? 1 : Math.min(1, a.bubAge / .12, (B.life - a.bubAge) / .35);
+  a.bub.material.opacity = fade;
 }

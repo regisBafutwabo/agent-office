@@ -36,7 +36,7 @@ const SKID = 1.2;                                                 // the last th
 const IDLE_TYPES = ['coffee','hoops','arcade','beanbag','pouf','sofa'];
 function sprintBack(a, from) {
   if (!a.path.length || !from || !(a.onRoof || IDLE_TYPES.includes(from.type) || from === a.cafe)) return;   // a stool counts only as a break, not as a seat it worked at
-  say(a, 'heard');                                                 // "!": it heard you
+  say(a, 'heard');
   if (!reduced) a.sprint = { hold: .3, puffIn: 0, skid: false };    // a beat to turn and crouch, then off; reduced motion: it walks
 }
 const pathLeft = a => { const p = a.g.position; let d = 0, x = p.x, z = p.z; for (const v of a.path) { d += Math.hypot(v.x - x, v.y - z); x = v.x; z = v.y; } return d; };
