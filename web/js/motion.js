@@ -36,7 +36,7 @@ const SKID = 1.2;                                                 // the last th
 const IDLE_TYPES = ['coffee','hoops','arcade','beanbag','pouf','sofa'];
 function sprintBack(a, from) {
   if (!a.path.length || !from || !(a.onRoof || IDLE_TYPES.includes(from.type) || from === a.cafe)) return;   // a stool counts only as a break, not as a seat it worked at
-  say(a, 'heard');                                                 // "!": it heard you
+  say(a, 'heard');
   if (!reduced) a.sprint = { hold: .3, puffIn: 0, skid: false };    // a beat to turn and crouch, then off; reduced motion: it walks
 }
 const pathLeft = a => { const p = a.g.position; let d = 0, x = p.x, z = p.z; for (const v of a.path) { d += Math.hypot(v.x - x, v.y - z); x = v.x; z = v.y; } return d; };
@@ -472,7 +472,7 @@ let zoom = null;                                 // { on, back, theta } while vi
 function screenFrame(w, h) {
   if (isMobile()) return { ox: vo.tx, oy: vo.ty, gw: w, gh: h * .5 };
   const L = liftEl.classList.contains('collapsed') ? 16 : liftEl.getBoundingClientRect().right - stage.getBoundingClientRect().left + 16;
-  const R = w - (appEl.classList.contains('panel-off') ? 0 : panel.offsetWidth + 16) - 16, T = 72, B = h - 24;
+  const R = w - (appEl.classList.contains('panel-off') ? 0 : panel.offsetWidth) - 16, T = 72, B = h - 24;
   return { ox: w / 2 - (L + R) / 2, oy: h / 2 - (T + B) / 2, gw: Math.max(200, R - L), gh: B - T };
 }
 function zoomTo(s) {

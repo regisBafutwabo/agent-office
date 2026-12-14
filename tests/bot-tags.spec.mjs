@@ -200,3 +200,27 @@ test('zooming through the compact threshold grows the tag continuously', async (
   expect(widths.at(-1)).toBeCloseTo(168);
   expect(Math.max(...widths.slice(1).map((w, i) => Math.abs(w - widths[i])))).toBeLessThan(2);
 });
+
+test('command cards show the result, command and elapsed time without shaking', async ({ page, office }) => {
+  await office.hook({ hook_event_name: 'UserPromptSubmit', session_id: 'one', cwd: '/tmp/workspace', prompt: 'Run tests' });
+  await open(page, office);
+  await expect(page.locator('#roster .agent-row')).toHaveCount(1);
+  const cards = await page.evaluate(async () => {
+    agentOffice.held = true;
+    await agentOffice.advance(6);
+    const a = agents[0], lines = [];
+    say(a, 'quiet');
+    const x = a.B.x, draw = x.fillText.bind(x);
+    x.fillText = (s, ...args) => { lines.push(s); draw(s, ...args); };
+    react(a, { kind: 'soot' }, Date.now(), 'npm test', 0);
+    step(.1);
+    const flat = a.bub.material.rotation === 0 && a.bub.material.opacity === 1;
+    react(a, { kind: 'parcel' }, Date.now(), 'npm test', 22000);
+    a.run = { at: Date.now() - 35000 };
+    step(3.1); step(.1);
+    return { flat, lines };
+  });
+  expect(cards.flat).toBe(true);
+  expect(cards.lines.slice(0, 4)).toEqual(['Failed', 'npm test', 'Passed', 'npm test · 22s']);
+  expect(cards.lines.at(-1)).toMatch(/^3[56]s$/);
+});

@@ -96,7 +96,7 @@ The office points out four things before they bite:
 
 - **Same file:** two agents edited the same file within 5 minutes. A red bar joins them, and both cards say who else is editing it, since one may overwrite the other's work. The warning survives a reload until it is 5 minutes old.
 - **Going in circles:** the same tool call (say, `npm test`) failed 3 times without once working. The agent raises its hand with a red marker and a "?" on its face. A new prompt, a passing run or finishing clears it. Reloading the page forgets it.
-- **Gone quiet:** an agent shows as working, but sends no news for 5 minutes. For a command, the limit is 10 minutes, or the command's own time limit plus 1 minute. The command may wait for an answer in the agent's own window, or the agent stopped. The agent sits still with its hands over the keys and a "…" bubble. Its card tells you to open it and check. Its next news clears the heads-up. A main agent that waits for its subagents doesn't go quiet, because each subagent has its own clock. Agents from tools that report only whole turns never go quiet. To stop the alert, turn off **Tell me when a working agent goes quiet** in **Customize**. The heads-up stays.
+- **Gone quiet:** an agent shows as working, but sends no news for 5 minutes. For a command, the limit is 10 minutes, or the command's own time limit plus 1 minute. The command may wait for an answer in the agent's own window, or the agent stopped. The agent sits still with its hands over the keys. A small card shows **No activity**. Its card tells you to open it and check. Its next news clears the heads-up. A main agent that waits for its subagents doesn't go quiet, because each subagent has its own clock. Agents from tools that report only whole turns never go quiet. To stop the alert, turn off **Tell me when a working agent goes quiet** in **Customize**. The heads-up stays.
 - **Memory:** a cup on each Claude Code agent's name tag drains as its chat fills the context window, and the card shows the token count. At 80% you get a heads-up that Claude Code will compact it soon. Transcripts don't say how big the window is, so the office assumes 200k until a chat holds more, then 1M.
 
 The first three don't count toward the menu-bar badge.
@@ -112,7 +112,7 @@ Agents react to how a command went, not to finishing a reply:
 | A puff of soot | A command failed |
 | A cheer and confetti | A command that failed now passes. After 3 or more failures, the cheer is bigger and the desk remembers it. |
 
-Each reaction pops a manga-style bubble that says what happened (**PASSED!**, **FAIL…**, **YES!** or **FINALLY!!**), with the command and its run time underneath. A thought cloud counts the seconds while a command runs. Passes also get a line in the Activity feed.
+A small card near the agent shows **Passed**, **Failed** or **Resolved**. The second line shows the command, run time or number of failed attempts. A clock shows how long a command has been running. It turns amber after 30 seconds. Passes also get a line in the Activity feed.
 
 Each project's desk keeps what happened there:
 
