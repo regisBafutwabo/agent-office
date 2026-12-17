@@ -1,6 +1,7 @@
 /* ---------- watchdogs: two agents on one file, an agent going in circles, a filling memory ---------- */
 const CLASH_MS = 5 * 60 * 1000;                 // two agents edited the same file within this long: they may undo each other's work
 const STUCK_AFTER = 3;                          // the same call failed this many times without once working: going in circles
+const RATE_WINDOW = 10, RATE_FAILS = 6;         // this many of its last RATE_WINDOW calls failed, each a different way: flailing
 const PACE_AFTER = 5;                           // failed this often: too worked up to sit, it paces behind the chair
 const CTX_WARN = .8;                            // memory this full: warn once that Claude Code will compact it soon
 const edits = new Map();                        // file → Map(agent → when it last edited it)
@@ -44,24 +45,35 @@ function updateClashes() {
   clashMat.opacity = .55 + .3 * Math.sin(performance.now() / 260);
 }
 // The same tool call failing again and again (a test that keeps failing, a build that won't pass) means the agent may be stuck.
-// Counts reset when that call works, on a new prompt, and when the agent finishes. Returns how often it had failed before this result.
+// So does failing most calls, each a different way: one fix after another that doesn't work. Counts reset when that call
+// works, on a new prompt, and when the agent finishes. Returns how often it had failed before this result.
 function noteResult(who, e, replay) {
   const key = `${e.tool || ''}${e.summary ? ' ' + e.summary : ''}`, fails = who.fails || (who.fails = new Map()), before = fails.get(key) || 0;
-  if (!e.failed) { fails.delete(key); if (who.stuck && who.stuck.key === key) setStuck(who, null); return before; }
-  fails.set(key, before + 1);
-  if (before + 1 >= STUCK_AFTER) setStuck(who, { key, n: before + 1, label: e.tool === 'Bash' && e.summary || key }, replay);
+  const tries = who.tries || (who.tries = []); tries.push(!!e.failed); if (tries.length > RATE_WINDOW) tries.shift();
+  if (!e.failed) { fails.delete(key); if (who.stuck && who.stuck.key === key) setStuck(who, null); }
+  else {
+    fails.set(key, before + 1);
+    if (before + 1 >= STUCK_AFTER) setStuck(who, { key, n: before + 1, label: e.tool === 'Bash' && e.summary || key }, replay);
+  }
+  const n = failRate(who);
+  if (n >= RATE_FAILS && (!who.stuck || who.stuck.rate)) setStuck(who, { key: '', n, of: tries.length, rate: true }, replay);
+  else if (n < RATE_FAILS && who.stuck && who.stuck.rate) setStuck(who, null);   // most calls work again
   return before;
 }
+const failRate = a => a.tries ? a.tries.filter(Boolean).length : 0;
+// What a stuck agent is doing, in words, for the panels and the toast.
+const stuckNews = s => s.rate ? `${s.n} of its last ${s.of} calls failed` : `${s.label} failed ${s.n}× in a row`;
 function setStuck(a, v, replay) {
   const was = a.stuck; a.stuck = v; a.pose = poseFor(a); a.labelDirty = true; uiDirty = true; detailDirty = true;
-  if (!v || replay || (was && was.key === v.key)) return;
-  emit(a, 'GoingInCircles', `${v.label} failed ${v.n} times`);
-  toast({ title: `${v.label} failed ${v.n} times in a row`, detail: `${a.name} · may be going in circles` }, 'Find', () => select(a, true), a, 'waiting');
+  // One alert a spell: a new failing call, but not the count going up, nor a flailing agent that now repeats one call.
+  if (!v || replay || (was && (was.key === v.key || was.rate || v.rate))) return;
+  emit(a, 'GoingInCircles', stuckNews(v));
+  toast({ title: stuckNews(v), detail: `${a.name} · may be going in circles` }, 'Find', () => select(a, true), a, 'waiting');
   chime('needs', a.parent || a); nudgeTitle(`↻ ${a.name} is going in circles`);
 }
 // How worked up a stuck agent looks: 0 calm, 1 hands on its head, 2 pacing. Only the scene shows this; the panels keep saying it plainly.
-const panicOf = a => !a.stuck || !a.busy || a.state === 'waiting' ? 0 : a.stuck.n >= PACE_AFTER ? 2 : 1;
-function unstick(a) { if (a.fails) a.fails.clear(); if (a.stuck) setStuck(a, null); }
+const panicOf = a => !a.stuck || !a.busy || a.state === 'waiting' ? 0 : a.stuck.n >= (a.stuck.rate ? RATE_WINDOW - 2 : PACE_AFTER) ? 2 : 1;
+function unstick(a) { if (a.fails) a.fails.clear(); a.tries = null; if (a.stuck) setStuck(a, null); }
 // An agent that says it works but sent no news for a while: a command that hangs, or an agent that died. The office's
 // server decides (store.js quiet) and sends a Quiet event; the agent's next event ends it. Customize can mute the alert.
 const quietOn = () => uiPrefs.quiet !== false;

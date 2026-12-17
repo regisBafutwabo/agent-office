@@ -113,7 +113,7 @@ function onLiveEvent(e, replay) {
       break; }
     case 'UserPromptSubmit':
       // A Multica task sends no prompt, only that it began (store.js): its prompt is Multica's own, not yours.
-      emit(a, 'UserPromptSubmit', e.prompt ? `"${e.prompt}"` : e.message || '""', e.at); seeAgent(a); unstick(a); a.run = null;
+      emit(a, 'UserPromptSubmit', e.prompt ? `"${e.prompt}"` : e.message || '""', e.at); seeAgent(a); unstick(a); a.run = null; a.turnAt = e.at;
       if (!replay) changeDesk(a, d => workedOn(d, e.at));
       { const idleAt = !replay && !a.busy && (a.spot || a.dest);   // on a break when you called: it sprints back
         a.ws = chooseWorkspot(a); a.streak = 0;
@@ -150,7 +150,7 @@ function onLiveEvent(e, replay) {
         if (!replay) { toast({ title: 'Needs your permission', detail: `${a.name} · in the ${whereFrom(a).toLowerCase()}` }, 'Find', () => select(who, true), who, 'waiting'); chime('needs', a); nudgeTitle(`✋ ${a.name} needs you`); }
       } else if (e.notificationType === 'idle_prompt') applyStatus(a, 'idle', 'Waiting for your input');
       break; }
-    case 'Stop': emit(a, 'Stop', 'Finished responding', e.at); unstick(a); a.run = null; applyStatus(a, 'done', a.merged ? 'Finished · merged' : 'Finished');
+    case 'Stop': emit(a, 'Stop', 'Finished responding', e.at); unstick(a); a.run = null; a.turnAt = null; applyStatus(a, 'done', a.merged ? 'Finished · merged' : 'Finished');
       if (!replay) { chime('done', a); nudgeTitle(`✓ ${a.name} is done`); if (a.floor !== curFloor || viewMode !== 'floor') { unseenOf(a.floor).add(a.id); uiDirty = true; } }
       if (!replay) toast({ title: `Finished · ${a.project.key}`, detail: a.name }, openOrFind(a), null, a, 'done');
       break;
@@ -220,6 +220,7 @@ function onSnapshot(msg) {
     const detail = e.type === 'Quiet' ? quietNews(e, e.at) : e.prompt ? `"${e.prompt}"` : e.message || `${e.tool || ''}${e.summary ? ' ' + e.summary : ''}` || e.type;
     emit(who, e.type, detail, e.at);
     if (e.type === 'PostToolUse') noteWork(who, e);              // so a reopened office still knows each agent's last edit
+    if (who === a && (e.type === 'UserPromptSubmit' || e.type === 'Stop')) a.turnAt = e.type === 'Stop' ? null : e.at;   // and when its turn began
     // and which files two agents share; a subagent that has left can't be told from its parent, so its edits are skipped
     if (e.type === 'PreToolUse' && EDIT_TOOLS.has(e.tool) && (!e.agentId || a.subs.has(e.agentId))) noteEdit(who, e.summary, true, e.at);
   }
