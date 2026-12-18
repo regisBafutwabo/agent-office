@@ -141,7 +141,7 @@ const OPEN_ICON = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="
 const activityText = a => a.activity === STATUS[a.state].label ? '' : a.activity;
 function row(a) {
   const sub = a.kind === 'sub';
-  const cl = clashesOf(a)[0], flag = a.stuck && a.busy ? '↻ Going in circles · ' : a.quiet && a.busy ? '◌ Gone quiet · ' : cl ? `⚠ Same file as ${(cl.a === a ? cl.b : cl.a).name} · ` : '';
+  const cl = clashesOf(a)[0], flag = a.stuck && a.busy ? (a.stuck.rate ? '↻ Most calls failing · ' : '↻ Going in circles · ') : a.quiet && a.busy ? '◌ Gone quiet · ' : cl ? `⚠ Same file as ${(cl.a === a ? cl.b : cl.a).name} · ` : '';
   const act = flag + (a.where ? a.where + (activityText(a) ? ' · ' : '') : '') + activityText(a) + (a.pending.length ? ` · ${a.pending.length} queued` : '');
   // The group header already names the project; a subagent's type is only worth showing when it isn't its name.
   // Where a live session runs leads the second line, so a long name never pushes it out of sight.
@@ -215,7 +215,7 @@ function headsupItems() {
   for (const a of agents) {
     if (a.gone) continue;
     const s = a.parent || a, floor = (s.floor && s.floor.name) || '';
-    if (a.stuck && a.busy) items.push({ a, kind: 'stuck', title: `↻ ${a.name}`, meta: floor, detail: `${a.stuck.label} failed ${a.stuck.n}× in a row` });
+    if (a.stuck && a.busy) items.push({ a, kind: 'stuck', title: `↻ ${a.name}`, meta: floor, detail: stuckNews(a.stuck) });
     if (a.quiet && a.busy) items.push({ a, kind: 'quiet', title: `◌ ${a.name}`, meta: floor, detail: quietNews(a.quiet) });
     if (a.kind === 'main' && a.context && ctxShare(a.context) >= CTX_WARN && !a.ctxDismissed) {
       items.push({ a, kind: 'ctx', title: `◔ ${a.name}`, meta: floor, detail: `Memory ${Math.round(ctxShare(a.context) * 100)}% full · compacting soon`, dismiss: true });
@@ -255,7 +255,8 @@ needsList.addEventListener('click', e => {
   else { if (appEl.classList.contains('wall')) setWall(false); select(a, true); }
 });
 setInterval(() => { if (!needsEl.hidden) { needsList._html = null; renderNeeds(); }   // keep the wait times fresh
-  if (agents.some(a => a.quiet)) { uiDirty = true; detailDirty = true; } }, 15000);         // and how long the quiet ones have been quiet
+  if (agents.some(a => a.quiet)) { uiDirty = true; detailDirty = true; }                   // and how long the quiet ones have been quiet
+  if (selected && selected.busy && selected.turnAt) detailDirty = true; }, 15000);          // and how long the open one has worked
 
 /* Wall mode: nothing but the building, the "needs you" strip and a big status light per agent, full screen. */
 const WALL_ORDER = { waiting: 0, working: 1, thinking: 2, done: 3, idle: 4 };
@@ -345,9 +346,12 @@ function renderDetail() {
   $('#d-activity').hidden = !$('#d-activity').textContent;
   const perm = $('#d-perm'); perm.hidden = !a.approval; $('#d-activity').hidden = !!a.approval;
   const alerts = clashesOf(a).map(c => `<div>⚠ <b>${esc((c.a === a ? c.b : c.a).name)}</b> is also editing <code>${esc(c.file)}</code>. One may overwrite the other's work.</div>`);
-  if (a.stuck && a.busy) alerts.unshift(`<div>↻ <b>Going in circles:</b> <code>${esc(a.stuck.label)}</code> failed ${a.stuck.n} times without once working. It may need a hint from you.</div>`);
+  if (a.stuck && a.busy) alerts.unshift(a.stuck.rate
+    ? `<div>↻ <b>Most calls failing:</b> ${a.stuck.n} of its last ${a.stuck.of} calls failed, each a different way. It may be trying fixes that don't work. It may need a hint from you.</div>`
+    : `<div>↻ <b>Going in circles:</b> <code>${esc(a.stuck.label)}</code> failed ${a.stuck.n} times without once working. It may need a hint from you.</div>`);
   if (a.quiet && a.busy) alerts.unshift(`<div>◌ <b>Gone quiet:</b> no news for ${quietMin(a.quiet)} min. It may be waiting for something in its own window, or it has stopped. Open it to check.</div>`);
   const al = $('#d-alert'); al.hidden = !alerts.length; al.innerHTML = alerts.join('');
+  const pg = $('#d-progress'); pg.textContent = progressLine(a); pg.hidden = !pg.textContent;
   const ctx = a.kind === 'main' && a.context, cx = $('#d-ctx'); cx.hidden = !ctx;
   if (ctx) { const k = ctxShare(ctx); cx.style.setProperty('--c', ctxColor(ctx)); $('#d-ctx-bar').style.width = `${Math.round(k * 100)}%`;
     $('#d-ctx-text').textContent = `${kTok(ctx.used)} of ${kTok(ctx.max)} · ${Math.round(k * 100)}%`; }
@@ -370,6 +374,15 @@ function renderDetail() {
   const note = $('#d-note'); note.hidden = !a.live || !!(a.approval && a.approval.live);
   if (!note.hidden) { const w = a.state === 'waiting'; note.classList.toggle('warn', w);
     note.textContent = w ? `Answer this in ${answerApp(a)}.` : `Watching this session live. Reply to it in ${answerApp(a)}.`; }
+}
+// How a long turn goes, so a slow agent can be told from a stuck one: how long it has worked on this prompt, when it last
+// changed a file, and how many of its recent calls failed. A long run alone isn't a problem; no edits and many failures are.
+const PROGRESS_AFTER = 2 * 60 * 1000;           // a shorter turn needs no report
+function progressLine(a, now = serverNow()) {
+  if (a.kind !== 'main' || !a.busy || !a.turnAt || now - a.turnAt < PROGRESS_AFTER) return '';
+  const le = a.lastEdit && a.lastEdit.at >= a.turnAt ? a.lastEdit : null, n = failRate(a);
+  return [`Working ${ago(a.turnAt + clockSkew)}`, le ? `last edit ${ago(le.at + clockSkew)} ago` : 'no edits yet',
+    n && `${n} of last ${a.tries.length} calls failed`].filter(Boolean).join(' · ');
 }
 // The card shows the agent's chat; its hook events sit one tab over, under Activity.
 let detailTab = 'chat';
