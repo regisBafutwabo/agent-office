@@ -79,6 +79,12 @@ When Claude Code or Codex needs permission and the office is open on your screen
 
 Agents from other tools show that they need permission, but you answer them in their own app.
 
+## The agent card
+
+Click an agent to open its card. The card shows the state of the agent, its latest work, and what it needs from you.
+
+Click **Chat**, **Activity** or **Memory** to open that part. Click it again to close it. Only one part is open at a time. All parts are closed when you load the page.
+
 ## While you were away
 
 Open the office after a break, come back to its tab, or get your connection back after two minutes or more, and a card lists what happened meanwhile:
@@ -97,7 +103,7 @@ The office points out four things before they bite:
 - **Same file:** two agents edited the same file within 5 minutes. A red bar joins them, and both cards say who else is editing it, since one may overwrite the other's work. The warning survives a reload until it is 5 minutes old.
 - **Going in circles:** the same tool call (say, `npm test`) failed 3 times without once working. The agent raises its hand with a red marker and a "?" on its face. A new prompt, a passing run or finishing clears it. Reloading the page forgets it.
 - **Gone quiet:** an agent shows as working, but sends no news for 5 minutes. For a command, the limit is 10 minutes, or the command's own time limit plus 1 minute. The command may wait for an answer in the agent's own window, or the agent stopped. The agent sits still with its hands over the keys. A small card shows **No activity**. Its card tells you to open it and check. Its next news clears the heads-up. A main agent that waits for its subagents doesn't go quiet, because each subagent has its own clock. Agents from tools that report only whole turns never go quiet. To stop the alert, turn off **Tell me when a working agent goes quiet** in **Customize**. The heads-up stays.
-- **Memory:** a cup on each Claude Code agent's name tag drains as its chat fills the context window, and the card shows the token count. At 80% you get a heads-up that Claude Code will compact it soon. Transcripts don't say how big the window is, so the office assumes 200k until a chat holds more, then 1M.
+- **Memory:** a cup on each Claude Code agent's name tag drains as its chat fills the context window. **Memory** on the card shows the token count. At 80%, the card shows it without a click, and you get a heads-up that Claude Code will compact it soon. Transcripts don't say how big the window is, so the office assumes 200k until a chat holds more, then 1M.
 
 The first three don't count toward the menu-bar badge.
 
@@ -120,23 +126,22 @@ Each project's desk keeps what happened there:
 - **Gold cups:** one per merge, up to four. From the fifth merge on, the first cup becomes a big one.
 - **Steel knot:** marks the times an agent got itself unstuck.
 
-The agent's card lists the dated moments under **Desk memories**. They hold counts and dates only, never prompts, commands or file names, and are saved in this browser.
+To see the dated moments, click **Memory** on the agent's card. They hold counts and dates only, never prompts, commands or file names, and are saved in this browser.
 
 ## Reviewing what changed
 
-An agent's card shows what its checkout holds that you haven't reviewed:
+An agent's card shows how many files the agent touched, and the last one:
 
-- **Files to review:** changed files since the checkout's base branch (`origin/HEAD`, else `main`, `master` or `develop`), whether committed, uncommitted or untracked.
-- **Latest reported edit:** the file the agent last changed, with the lines it took out and put in.
-- **Review:** opens the file list beside one file's diff. The diff stays still while you read. If the file changes meanwhile, the window says so and lets you load the new version. A name shows which agents reported an edit to a file.
+- **See what it touched:** goes to the war room and shows the files of this agent on the large screen.
+- **Review:** opens the list of all changed files in the agent's folder beside one file's diff. The number on the button shows how many files you have not reviewed. The list starts from the base branch of the checkout (`origin/HEAD`, else `main`, `master` or `develop`). It includes committed, uncommitted and untracked files. The diff stays still while you read. If the file changes meanwhile, the window says so and lets you load the new version. A name shows which agents reported an edit to a file.
 - **Refresh:** reads the checkout again. The office also re-reads every checkout when you zoom onto a war room screen or come back to the window, so a commit or stash you made by hand shows up.
 - **Mark reviewed:** remembers the versions you saw, in this browser. A file comes back when it changes again.
 
 Good to know:
 
-- Agents working in one folder share one list, and the card says so.
+- Agents working in one folder share one **Review** list, and the window says so.
 - Claude Code reports the changed lines; other tools show the file name only.
-- To keep code out of the office, turn off **Customize → Show code in agent cards and reviews**. The office then keeps and shows file names only.
+- To keep code out of the office, turn off **Customize → Show code in the war room and in reviews**. The office then keeps and shows file names only.
 
 ### The war room screens
 

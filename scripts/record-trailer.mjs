@@ -82,7 +82,7 @@ function director(cut, clip) {
     .tr-end .line{font:700 68px/1.08 "Bricolage Grotesque",system-ui,sans-serif;letter-spacing:-.02em;color:#fff;text-align:center;max-width:90%;margin:6px 0 10px}
     .tr-end .line b{color:#FAC05E;font-weight:700}
     .detail{left:12px!important;top:12px!important;bottom:auto!important;max-height:none!important;zoom:1.45}
-    .detail .d-tabs,.detail #d-chat,.detail #d-log,.detail #d-mem,.detail #d-chg,.detail #d-note,.detail #d-close,.lift,.city-credit{display:none!important}
+    .detail .d-tabs,.detail #d-chat,.detail #d-log,.detail #d-memory,.detail #d-chat-note,.detail #d-chg,.detail #d-note,.detail #d-close,.lift,.city-credit{display:none!important}
     .panel{top:12px!important;right:12px!important;bottom:auto!important;height:330px;zoom:1.6}` : ''}
     ${fun ? `.toasts,.lift,.city-credit{display:none!important} .tr-cap{font-size:44px} .tops{zoom:1.6}` : ''}
     ${isClip ? `.lift,.city-credit{display:none!important} .tops{zoom:1.6} .toasts{zoom:1.9}

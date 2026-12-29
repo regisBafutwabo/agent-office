@@ -26,7 +26,7 @@ phone, tablet or TV ──https──> Cloudflare ──tunnel──> cloudflare
 Read these points before you set up a tunnel:
 
 - Cloudflare ends the encryption at its network. Thus Cloudflare can see the office traffic. This includes prompts, file names and the names of your projects.
-- If **Customize → Show code in agent cards and reviews** is on, Cloudflare can also see your code. To keep code out of the traffic, turn off this option.
+- If **Customize → Show code in the war room and in reviews** is on, Cloudflare can also see your code. To keep code out of the traffic, turn off this option.
 - A connected device can do all that the office on your computer can do. It can see the agents, and it can answer permission requests with **Allow** or **Deny**. Connect only devices that you own.
 - Hooks do not go through the tunnel. Only your computer can make a code or change the public address.
 - Do not share the debug logs of `cloudflared`, for example from `--loglevel debug`. These logs show the headers of each request, and the headers contain the office key. A person with the key can do all that a connected device can do.

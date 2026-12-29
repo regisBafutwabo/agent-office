@@ -110,26 +110,24 @@ function refreshBoard(all) {                     // you may have committed, stas
 }
 addEventListener('focus', () => refreshBoard(true));
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshBoard(true); });
-const codeLines = (del, add) => del.map(l => `<span class="ln del">${esc(l) || ' '}</span>`).join('') + add.map(l => `<span class="ln add">${esc(l) || ' '}</span>`).join('');
+// The card's one line about files: what this agent edited itself. The war room and the review window hold the rest.
 function renderGlance(a) {
-  const m = holderOf(a), el = $('#d-chg'), c = changesOf(m), le = m.lastEdit, has = c && c.ok && c.files.length > 0;
-  if (m.live && !c) loadChanges(m);
-  el.hidden = !le && !has; if (el.hidden) return;
-  el.style.setProperty('--c', le ? le.who.color : m.color);
-  const todo = has ? unreviewed(c) : [], seenAt = has && reviewedOf(c.root).at;
-  $('#chg-n').textContent = has ? todo.length : '';
-  $('#chg-what').textContent = has ? (todo.length ? `file${todo.length === 1 ? '' : 's'} to review` : 'files to review: all caught up') : !c ? 'Reading the checkout…' : c.ok ? 'Nothing changed in this checkout' : c.error;
-  $('#chg-since').textContent = !has ? '' : (seenAt ? `Since your review at ${hm(seenAt)}` : c.base ? `Since ${c.base}` : 'Not committed yet') + ` · ${c.files.length} changed in all`;
-  $('#chg-open').hidden = !has;
-  $('#chg-edit').hidden = !le;
-  if (le) {
-    const ed = codeOn && le.edit, by = le.who !== a ? ` · ${le.who.name}` : '';
-    $('#chg-edit-head').innerHTML = `Latest reported edit · ${hm(le.at)}${esc(by)} · <b title="${esc(le.file)}">${esc(fileName(le.file))}</b>`;
-    const code = $('#chg-edit-code'); code.hidden = !ed || !(ed.del.length + ed.add.length);
-    code.innerHTML = code.hidden ? '' : codeLines(ed.del, ed.add) + (ed.more ? `<span class="ln hunk">${ed.more} more line${ed.more === 1 ? '' : 's'}</span>` : '');
+  const h = holderOf(a), c = changesOf(h), files = agentFiles(h, idIn(h, a), c, new Map()), last = files[0], todo = c && c.ok ? unreviewed(c).length : 0;
+  if (h.live && !c) loadChanges(h);
+  $('#d-chg').hidden = !last;
+  if (last) {
+    $('#chg-what').textContent = `Touched ${files.length} file${files.length === 1 ? '' : 's'}`;
+    $('#chg-last').textContent = `${fileName(last.path)} · ${hm(last.at)}`; $('#chg-last').title = last.path;
   }
-  const warn = $('#chg-warn'), n = has ? c.shared.length : 0; warn.hidden = !n;
-  if (n) warn.textContent = `⚠ ${n} other agent${n === 1 ? ' shares' : 's share'} this checkout, so the list may include their work.`;
+  const open = $('#chg-open'); open.hidden = !(c && c.ok && c.files.length);
+  open.textContent = todo ? `Review ${todo} file${todo === 1 ? '' : 's'}` : 'Review';
+}
+// From the card to that agent's files on the large war room screen. The card closes, since it would cover the screen.
+function seeTouched(a) {
+  if (flight) { flight.then = () => seeTouched(a); return; }
+  if (view === 'plan') setView('3d');                               // the plan has no screens
+  const look = () => { select(null); zoomTo(term); pickOnBoard(a); };
+  if (a.floor === curFloor && onFloor()) look(); else flyToFloor(a.floor.i, look);
 }
 // The review window: the checkout's files on the left, one file's changes on the right. Nothing in the right pane moves while you read.
 const review = $('#review');
@@ -149,6 +147,7 @@ function reviewFiles(c, credits) {
 }
 $('#rv-close').onclick = () => review.close();
 $('#chg-open').onclick = () => selected && openReview(selected);
+$('#chg-see').onclick = () => selected && seeTouched(selected);
 function renderReview() {
   const m = reviewing; if (!m) return;
   const c = changesOf(m), ok = c && c.ok;

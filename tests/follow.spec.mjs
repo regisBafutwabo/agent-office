@@ -18,7 +18,7 @@ test('the agent card header stays in place while its activity scrolls', async ({
   }
   await open(page, office);
   await row(page, 'Read the examples').click();
-  await page.getByRole('tab', { name: 'Activity' }).click();
+  await page.locator('#d-tab-activity').click();
   const close = page.getByRole('button', { name: 'Close agent details' });
   const before = await close.boundingBox();
   const scroll = await page.locator('#detail .d-body').evaluate(el => {
