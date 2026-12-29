@@ -42,11 +42,11 @@ fn first<'a>(o: &'a Map<String, Value>, keys: &[&str]) -> Option<&'a Value> {
     keys.iter().filter_map(|k| o.get(*k)).find(|v| !v.is_null())
 }
 
-/// The file named in a Codex `apply_patch` body ("*** Update File: path").
-fn patched_file(text: &str) -> Option<String> {
-    ["*** Update File: ", "*** Add File: ", "*** Delete File: "].iter().find_map(|marker| {
-        text.find(marker).map(|i| text[i + marker.len()..].lines().next().unwrap_or("").trim().to_string())
-    }).filter(|s| !s.is_empty())
+/// The files named in a Codex `apply_patch` body ("*** Update File: path"), in the patch's order.
+fn patched_files(text: &str) -> Vec<String> {
+    text.lines().filter_map(|line| {
+        ["*** Update File: ", "*** Add File: ", "*** Delete File: "].iter().find_map(|marker| line.split_once(marker)).map(|(_, f)| f.trim().to_string())
+    }).filter(|f| !f.is_empty()).collect()
 }
 
 /// Map common argument names onto Claude's (command, file_path, pattern, url, query).
@@ -70,7 +70,8 @@ pub fn claude_input(tool: &str, input: &Value) -> Value {
     if tool == "Task" { fill("description", &["task_name"]); fill("subagent_type", &["agent_type"]); } // Codex spawn_agent; its message is encrypted
     if tool == "Edit" && missing(&out, "file_path") {
         let text = first(&src, &["input", "patch", "command"]).and_then(Value::as_str).unwrap_or("");
-        if let Some(f) = patched_file(text) { out.insert("file_path".into(), f.into()); }
+        let files = patched_files(text);
+        if let Some(f) = files.first() { out.insert("file_path".into(), f.clone().into()); out.insert("file_paths".into(), files.into()); } // one patch can change several files
     }
     Value::Object(out)
 }
@@ -337,6 +338,9 @@ mod tests {
             "tool_input": { "input": "*** Begin Patch\n*** Update File: src/app.ts\n@@" } }), None).unwrap();
         assert_eq!((e["session_id"].as_str(), e["tool_name"].as_str(), e["tool_input"]["file_path"].as_str()), (Some("codex:c1"), Some("Edit"), Some("src/app.ts")));
         assert_eq!(normalize("codex", &json!({ "hook_event_name": "Interrupt", "session_id": "c1" }), None).unwrap()["hook_event_name"], "Stop");
+        let two = normalize("codex", &json!({ "hook_event_name": "PostToolUse", "session_id": "c1", "cwd": "/repo", "tool_name": "apply_patch",
+            "tool_input": { "input": "*** Begin Patch\n*** Add File: src/new.ts\n+1\n*** Update File: src/app.ts\n@@" } }), None).unwrap();
+        assert_eq!(two["tool_input"]["file_paths"], json!(["src/new.ts", "src/app.ts"]));
     }
 
     #[test]

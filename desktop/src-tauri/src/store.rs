@@ -12,6 +12,7 @@ use crate::transcript::{read_transcript, Context, Message, Transcript, MESSAGE_C
 
 const STALE_MS: u64 = 6 * 60 * 60 * 1000; // forget sessions that went silent (crashed without SessionEnd)
 const RECENT_MAX: usize = 200;
+const TOUCHED_MAX: usize = 500; // edited files remembered per session, over all its agents
 const TRANSCRIPT_RECHECK_MS: u64 = 5_000; // between prompts and stops, re-read the transcript at most this often
 const TASK_WAIT_MS: u64 = 2 * 60 * 1000; // how long a launched Task/Agent call waits for its subagent to show up
 const LATE_HOOK_MS: u64 = 10 * 1000; // hooks post in parallel: a stopped subagent's last tool event can land after its SubagentStop
@@ -329,6 +330,8 @@ pub struct Session {
     pub title: Option<String>,
     /// A merge ran since the last prompt (see is_merge).
     pub merged: bool,
+    /// Which of its agents edited which file, newest last (see touch).
+    pub touched: Vec<Touch>,
     /// The chat's last few messages (see transcript.rs).
     pub messages: Vec<Message>,
     /// How full the context window is (see transcript.rs).
@@ -354,6 +357,41 @@ pub struct Session {
     /// Set when Multica runs the session (see multica_task): it names the session and labels where it runs.
     #[serde(skip)]
     pub multica: Option<Multica>,
+}
+
+/// One file one agent of a session edited, and when last. `agent_id` is None for the session itself.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Touch {
+    pub file: String,
+    pub agent_id: Option<String>,
+    pub agent: Option<String>,
+    pub at: u64,
+}
+
+/// `recent` forgets edits after a while and a subagent leaves when it is done, but the war room still shows who touched a file.
+fn touch(s: &mut Session, sub: Option<usize>, files: &[String], at: u64) {
+    let agent_id = sub.map(|i| s.subagents[i].id.clone());
+    let agent = sub.map(|i| { let a = &s.subagents[i]; a.task.clone().unwrap_or_else(|| a.kind.clone()) });
+    s.touched.retain(|t| t.agent_id != agent_id || !files.contains(&t.file));
+    s.touched.extend(files.iter().map(|f| Touch { file: f.clone(), agent_id: agent_id.clone(), agent: agent.clone(), at }));
+    let over = s.touched.len().saturating_sub(TOUCHED_MAX);
+    s.touched.drain(..over);
+}
+
+/// The files a finished edit changed, named like summarize_tool names them. A Codex patch can change several (adapters.rs).
+fn edited_files(tool: &str, input: &Value, cwd: &str) -> Vec<String> {
+    if !matches!(tool, "Edit" | "Write" | "NotebookEdit") { return vec![]; }
+    let paths: Vec<&str> = match input["file_paths"].as_array() {
+        Some(list) => list.iter().filter_map(Value::as_str).collect(),
+        None => vec![[str_of(input, "file_path"), str_of(input, "notebook_path")].into_iter().find(|p| !p.is_empty()).unwrap_or("")],
+    };
+    let mut files: Vec<String> = vec![];
+    for p in paths.into_iter().filter(|p| !p.is_empty()) {
+        let f = summarize_tool("Edit", &json!({ "file_path": p }), cwd);
+        if !files.contains(&f) { files.push(f); }
+    }
+    files
 }
 
 #[derive(Clone, Debug)]
@@ -574,7 +612,7 @@ impl Store {
                 self.sessions.push(Session {
                     id: f.id, agent: f.agent, cwd: f.cwd, home, project, entrypoint: entrypoint_label(f.entrypoint.as_deref()), started_at: f.at, last_event_at: f.at,
                     status: f.status, activity: f.activity, permission_mode: "default".into(), subagents: vec![], tool: None,
-                    app: None, term: None, tty: None, chat: None, t3_thread: None, delegated_by: f.delegated_by.clone(), title: f.title.clone(), merged: false, messages: f.messages, context: None,
+                    app: None, term: None, tty: None, chat: None, t3_thread: None, delegated_by: f.delegated_by.clone(), title: f.title.clone(), merged: false, touched: vec![], messages: f.messages, context: None,
                     transcript_title: f.title, first_prompt: None, transcript_checked_at: 0, pending_tasks: vec![], from_log: true, multica: None,
                     quiet: None, call: None, reports_tools: false,
                 });
@@ -691,7 +729,7 @@ impl Store {
                     status: "idle".into(), activity: "Session started".into(),
                     permission_mode: if pm.is_empty() { "default".into() } else { pm.into() }, subagents: vec![], tool: None,
                     app: None, term: None, tty: None, chat: None, t3_thread: None, delegated_by: None,
-                    title: None, merged: false, messages: vec![], context: None, transcript_title: None, first_prompt: None, transcript_checked_at: 0, pending_tasks: vec![],
+                    title: None, merged: false, touched: vec![], messages: vec![], context: None, transcript_title: None, first_prompt: None, transcript_checked_at: 0, pending_tasks: vec![],
                     from_log: false, multica: task.map(|t| Multica { agent: None, issue: t.issue }), quiet: None, call: None, reports_tools: false,
                 });
                 self.sessions.len() - 1
@@ -842,6 +880,10 @@ impl Store {
                 e.insert("tool".into(), tool.into());
                 e.insert("summary".into(), summary.clone().into());
                 e.insert("failed".into(), failed.into());
+                if !failed {
+                    let files = edited_files(tool, p.get("tool_input").unwrap_or(&Value::Null), &cwd);
+                    if !files.is_empty() { touch(s, sub, &files, now); e.insert("files".into(), files.into()); }
+                }
                 if !failed && !hide_code {
                     if let Some(edit) = crate::changes::edit_of(tool, p.get("tool_input").unwrap_or(&Value::Null)) { e.insert("edit".into(), edit); }
                 }
@@ -1130,6 +1172,23 @@ mod tests {
         st.set_show_code(false);
         assert!(st.ingest(&post("PostToolUse"), None, None).unwrap().get("edit").is_none());
         assert!(st.snapshot()["recent"].as_array().unwrap().iter().all(|e| e.get("edit").is_none()));
+    }
+
+    #[test]
+    fn remembers_which_agent_edited_which_file_after_the_subagent_left() {
+        let mut st = Store::default();
+        let post = |extra: Value| { let mut v = base(json!({ "hook_event_name": "PostToolUse", "tool_name": "Edit" })); v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone()); v };
+        let file = |f: &str| json!({ "file_path": format!("/Users/me/code/shop/{f}") });
+        st.ingest(&base(json!({ "hook_event_name": "SubagentStart", "agent_id": "x1", "agent_type": "Explore" })), None, None);
+        assert_eq!(st.ingest(&post(json!({ "tool_input": file("a.js") })), None, None).unwrap()["files"], json!(["a.js"]));
+        st.ingest(&post(json!({ "tool_input": file("a.js"), "agent_id": "x1", "agent_type": "Explore" })), None, None);
+        st.ingest(&post(json!({ "tool_input": { "file_paths": ["b.js", "a.js"] } })), None, None);
+        st.ingest(&post(json!({ "tool_input": file("c.js"), "hook_event_name": "PostToolUseFailure" })), None, None);
+        st.ingest(&post(json!({ "tool_input": file("d.js"), "tool_name": "Read" })), None, None);
+        st.ingest(&base(json!({ "hook_event_name": "SubagentStop", "agent_id": "x1" })), None, None);
+        let snap = st.snapshot();
+        let got: Vec<_> = snap["sessions"][0]["touched"].as_array().unwrap().iter().map(|t| json!([t["file"], t["agentId"], t["agent"]])).collect();
+        assert_eq!(json!(got), json!([["a.js", "x1", "Explore"], ["b.js", null, null], ["a.js", null, null]]));
     }
 
     #[test]

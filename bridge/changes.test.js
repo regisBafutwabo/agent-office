@@ -59,3 +59,17 @@ test('edited lines ride on a finished edit, and not at all once code is hidden',
   st.showCode = false;
   assert.equal(st.ingest(post).edit, undefined);
 });
+
+test('remembers which agent edited which file, after the subagent has left', () => {
+  const st = new Store(), base = { session_id: 's1', cwd: '/Users/me/code/shop' }, x1 = { agent_id: 'x1', agent_type: 'Explore' };
+  const post = (tool_input, extra) => st.ingest({ ...base, hook_event_name: 'PostToolUse', tool_name: 'Edit', tool_input, ...extra });
+  const file = f => ({ file_path: `/Users/me/code/shop/${f}` });
+  st.ingest({ ...base, hook_event_name: 'SubagentStart', ...x1 });
+  assert.deepEqual(post(file('a.js')).files, ['a.js']);
+  post(file('a.js'), x1);
+  post({ file_paths: ['/Users/me/code/shop/b.js', '/Users/me/code/shop/a.js'] });   // a patch that changes two files
+  post(file('c.js'), { hook_event_name: 'PostToolUseFailure' });
+  post(file('d.js'), { tool_name: 'Read' });
+  st.ingest({ ...base, hook_event_name: 'SubagentStop', ...x1 });
+  assert.deepEqual(st.snapshot().sessions[0].touched.map(t => [t.file, t.agentId, t.agent]), [['a.js', 'x1', 'Explore'], ['b.js', null, null], ['a.js', null, null]]);
+});
