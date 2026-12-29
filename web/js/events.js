@@ -198,6 +198,7 @@ function onSnapshot(msg) {
     a.merged = !!s.merged;
     if (s.messages) a.messages = s.messages;
     setContext(a, s.context, true);
+    restoreTouched(a, s.touched);
     applyStatus(a, s.status, s.activity); a.reported = [s.status, s.activity]; setQuiet(a, s.quiet || null, true);
     for (const sub of s.subagents || []) { const x = liveSub(a, sub.id, sub.type, true, sub.task); if (!a.exiting) comeBack(x, sub.status, sub.activity); applyStatus(x, sub.status, sub.activity); setQuiet(x, sub.quiet || null, true); }
     // Finished while the page was disconnected (the Mac slept, the app restarted): its SubagentStop never reached us.
@@ -209,7 +210,7 @@ function onSnapshot(msg) {
     const boss = delegator(s);
     if (!boss) { seat(s); continue; }                      // the agent that handed it the task isn't here: a teammate of its own
     if (s.status === 'done') { const d = delegatedSubs.get(s.id); if (d && !d.sub.awaitingReview) leaveOffice(d.sub, `Reported back to ${boss.name}`); continue; }
-    const sub = delegatedSub(boss, s, true); if (!boss.exiting) comeBack(sub, s.status, s.activity); applyStatus(sub, s.status, s.activity); setQuiet(sub, s.quiet || null, true);
+    const sub = delegatedSub(boss, s, true); restoreTouched(sub, s.touched); if (!boss.exiting) comeBack(sub, s.status, s.activity); applyStatus(sub, s.status, s.activity); setQuiet(sub, s.quiet || null, true);
     for (const x of s.subagents || []) { const y = liveSub(boss, `${sub.agentId}/${x.id}`, x.type, true, x.task); applyStatus(y, x.status, x.activity); setQuiet(y, x.quiet || null, true); }
   }
   for (const [id, d] of delegatedSubs) if (!ids.has(id) && !d.sub.awaitingReview) { leaveOffice(d.sub, `Reported back to ${d.boss.name}`); delegatedSubs.delete(id); }
@@ -219,7 +220,8 @@ function onSnapshot(msg) {
     const who = d ? (e.agentId && a.subs.get(`${d.sub.agentId}/${e.agentId}`)) || d.sub : e.agentId && a.subs.get(e.agentId) || a;
     const detail = e.type === 'Quiet' ? quietNews(e, e.at) : e.prompt ? `"${e.prompt}"` : e.message || `${e.tool || ''}${e.summary ? ' ' + e.summary : ''}` || e.type;
     emit(who, e.type, detail, e.at);
-    if (e.type === 'PostToolUse') noteWork(who, e);              // so a reopened office still knows each agent's last edit
+    // so a reopened office still knows each agent's last edit; a subagent that has left keeps its own
+    if (e.type === 'PostToolUse') noteWork(workerIn(d ? d.sub : a, e.agentId, e.agentTask || e.agentType), e);
     if (who === a && (e.type === 'UserPromptSubmit' || e.type === 'Stop')) a.turnAt = e.type === 'Stop' ? null : e.at;   // and when its turn began
     // and which files two agents share; a subagent that has left can't be told from its parent, so its edits are skipped
     if (e.type === 'PreToolUse' && EDIT_TOOLS.has(e.tool) && (!e.agentId || a.subs.has(e.agentId))) noteEdit(who, e.summary, true, e.at);

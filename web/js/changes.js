@@ -11,24 +11,62 @@ const reviewedOf = root => { try { return JSON.parse(localStorage.getItem('agent
 const unreviewed = c => { const seen = reviewedOf(c.root).sigs; return c.files.filter(f => seen[f.path] !== f.sig); };
 // Hooks name files relative to the session's folder; git names them relative to the checkout.
 const inCheckout = (c, file) => file.startsWith('/') ? (file.startsWith(c.root + '/') ? file.slice(c.root.length + 1) : file) : (c.prefix || '') + file;
-// One row of the war room's review board: what a session's checkout holds that you haven't reviewed, files with a reported edit first.
-function reviewRow(m, c, seen, now, subs = []) {
-  const row = { m, name: m.name, color: m.color, state: m.state, subs: subs.map(s => ({ name: s.name, color: s.color, state: s.state })), run: m.lastRun || null, tone: 'wait', note: 'Reading the checkout…', count: 0, total: 0, add: 0, del: 0, files: [] };
-  if (!c) return row;
-  if (!c.ok) return { ...row, tone: 'none', note: c.error };
-  const by = new Map(); for (const [file, t] of m.touched || []) by.set(inCheckout(c, file), t);
-  const files = c.files.filter(f => seen[f.path] !== f.sig).map(f => { const t = by.get(f.path), at = t ? t.at : 0; return { path: f.path, add: f.add, del: f.del, at, fresh: now - at < EDIT_FRESH_MS, color: t?.who?.color || null, by: t?.who?.name || null }; }).sort((a, b) => b.at - a.at);
-  const sum = k => c.files.reduce((n, f) => n + (f[k] || 0), 0);
-  return { ...row, tone: files.length ? 'todo' : c.files.length ? 'clear' : 'none', note: c.files.length ? '' : 'No changes', count: files.length, total: c.files.length, add: sum('add'), del: sum('del'), files };
+// The agent whose session holds an agent's edits: itself, its main agent, or the agent another tool handed the task to,
+// which works in a session (and maybe a folder) of its own.
+function holderOf(a) {
+  if (a.holder || a.kind !== 'sub' || a.delegatedSession) return a.holder || a;
+  const boss = a.parent.subs && a.parent.subs.get(String(a.agentId).split('/')[0]);   // "session:<id>/<agent>": a handed-over agent's own subagent
+  return boss && boss.delegatedSession ? boss : a.parent;
 }
+const sessionOf = h => h.delegatedSession || h.sessionId;
+// An agent's id within that session, as the hooks give it; '' is the session's own agent.
+const idIn = (h, a) => a === h ? '' : a.agentId == null ? String(a.id) : h.delegatedSession ? a.agentId.slice(h.agentId.length + 1) : a.agentId;
+// The agent with that id. One that has left the office is only a name and a color.
+function workerIn(h, id, label) {
+  if (!id) return h;
+  const team = h.delegatedSession ? h.parent.subs : h.subs, a = team && team.get(h.delegatedSession ? `${h.agentId}/${id}` : id);
+  return a || { kind: 'sub', agentId: h.delegatedSession ? `${h.agentId}/${id}` : id, holder: h, name: label || 'Subagent', color: mix(h.color, '#ffffff', .35), gone: true };
+}
+// Who edited what in one session: agent and file → { id, file, at, who }. An agent keeps every file it touched, also
+// when a teammate edits the same one later.
+function touch(h, id, who, file, at) {
+  const all = h.touched || (h.touched = new Map()), k = `${id}\n${file}`, was = all.get(k);
+  all.set(k, { id, file, who, at: Math.max(at, was ? was.at : 0) });
+}
+function restoreTouched(h, list) { h.touched = new Map(); for (const t of list || []) touch(h, t.agentId || '', workerIn(h, t.agentId, t.agent), t.file, t.at); }
+const touchesOf = h => [...(h.touched || new Map()).values()];
+// Every reported edit to the files of one checkout, by all the agents that work in it: path → touches, newest first.
+function creditsIn(c, holders) {
+  const by = new Map();
+  for (const h of holders) {
+    const own = changesOf(h); if (!own || !own.ok || own.root !== c.root) continue;
+    for (const t of touchesOf(h)) { const p = inCheckout(own, t.file); by.set(p, [...(by.get(p) || []), { ...t, h }].sort((a, b) => b.at - a.at)); }
+  }
+  return by;
+}
+// What one agent touched, newest first. A subagent that has left has no row on the board any more, so its files show
+// under the agent it worked for. `open` is the file's entry in the checkout's changes, or null once it holds none.
+function agentFiles(h, id, c, credits) {
+  const mine = t => t.id === id || (!id && workerIn(h, t.id).gone), files = new Map();
+  for (const t of touchesOf(h).filter(mine).sort((a, b) => b.at - a.at)) {
+    const path = c && c.ok ? inCheckout(c, t.file) : t.file; if (files.has(path)) continue;
+    const others = new Map(); for (const o of credits.get(path) || []) if (!(o.h === h && mine(o))) others.set(o.who.name, o.who);
+    files.set(path, { path, at: t.at, by: t.id === id ? null : t.who.name, others: [...others.values()], open: c && c.ok ? c.files.find(f => f.path === path) || null : null });
+  }
+  return [...files.values()];
+}
+// Changed files no agent reported: edited by a shell command, by you, or before the office was open.
+const uncredited = (c, credits) => c && c.ok ? c.files.filter(f => !credits.has(f.path)) : [];
+const holders = () => agents.filter(a => !a.gone && (a.kind === 'main' || a.delegatedSession));
 function noteWork(who, e) {
-  const m = mainOf(who), at = e.at || Date.now();
+  const m = holderOf(who), id = idIn(m, who), at = e.at || Date.now();
   m.chgStale = true;
-  if (e.tool === 'Bash') m.lastRun = { cmd: e.summary, failed: !!e.failed, at };
+  const work = m.work || (m.work = new Map()), own = work.get(id) || {}; work.set(id, own);   // each agent's last command and last edit
+  if (e.tool === 'Bash') m.lastRun = own.run = { cmd: e.summary, failed: !!e.failed, at };
   if (!EDIT_TOOLS.has(e.tool) || e.failed || !e.summary) return;
-  (m.touched || (m.touched = new Map())).set(e.summary, { at, who });
-  m.lastEdit = { file: e.summary, at, who, edit: e.edit || null };
-  if (selected && mainOf(selected) === m) detailDirty = true;
+  for (const file of e.files || [e.summary]) touch(m, id, who, file, at);
+  m.lastEdit = own.edit = { file: e.summary, at, who, edit: e.edit || null };
+  if (selected && holderOf(selected) === m) detailDirty = true;
   changesSoon(m);
 }
 const DEMO_EDITS = [
@@ -38,43 +76,43 @@ const DEMO_EDITS = [
   { del: ['    throw new Error("failed");'], add: ['    throw new HttpError(404, `No such list: ${id}`);'] },
 ];
 function demoChanges(m) {
-  const files = [...(m.touched || [])].map(([file, t]) => { const h = hashStr(file); return { path: file, status: h % 5 ? 'modified' : 'added', add: 3 + h % 40, del: h % 5 ? h % 9 : 0, sig: String(t.at) }; });
+  const files = [...new Map(touchesOf(m).sort((a, b) => a.at - b.at).map(t => [t.file, t]))].map(([file, t]) => { const h = hashStr(file); return { path: file, status: h % 5 ? 'modified' : 'added', add: 3 + h % 40, del: h % 5 ? h % 9 : 0, sig: String(t.at) }; });
   return { ok: true, root: 'demo:' + m.project.key, branch: 'feat/' + m.project.key, base: 'main', prefix: '', files, shared: [], at: Date.now() };
 }
-const changesOf = m => !m.live ? demoChanges(m) : (chg.get(m.sessionId) || {}).data || null;
+const changesOf = m => !m.live ? demoChanges(m) : (chg.get(sessionOf(m)) || {}).data || null;
 async function loadChanges(m, force) {
-  if (!m.live || !m.sessionId || !m.cwd) return;
-  const st = chg.get(m.sessionId) || {}; chg.set(m.sessionId, st);
+  if (!m.live || !sessionOf(m) || !(m.cwd || m.delegatedSession)) return;
+  const st = chg.get(sessionOf(m)) || {}; chg.set(sessionOf(m), st);
   if (st.busy || (!force && Date.now() - (st.at || 0) < CHG_POLL_MS)) return;
   st.busy = true; if (reviewing === m) renderReview();
-  try { st.data = await (await officeAuth.fetch('/api/changes?session=' + encodeURIComponent(m.sessionId))).json(); } catch (_) { st.data = { ok: false, error: 'The office server did not answer' }; }
+  try { st.data = await (await officeAuth.fetch('/api/changes?session=' + encodeURIComponent(sessionOf(m)))).json(); } catch (_) { st.data = { ok: false, error: 'The office server did not answer' }; }
   st.busy = false; st.at = Date.now(); m.chgStale = false;
-  if (selected && mainOf(selected) === m) detailDirty = true;
+  if (selected && holderOf(selected) === m) detailDirty = true;
   if (reviewing === m) renderReview();
 }
 let chgTimer = 0;
 function changesSoon(m) {                        // an edit or a command just finished: read the checkout again, once things settle
   if (reviewing === m && !m.live) renderReview();
-  if (!m.live || !(reviewing === m || (selected && mainOf(selected) === m))) return;
+  if (!m.live || !(reviewing === m || (selected && holderOf(selected) === m))) return;
   clearTimeout(chgTimer); chgTimer = setTimeout(() => loadChanges(m, true), 1200);
 }
-const boardMains = () => floorAgents(curFloor).filter(a => a.kind === 'main' && !a.gone);
+const boardHolders = () => holders().filter(a => a.floor === curFloor);
 setInterval(() => {                              // the open card or review, and any agent on this floor's board that has worked since its last reading
   if (document.hidden) return;
-  const m = reviewing || (selected && mainOf(selected)); if (m) loadChanges(m);
-  for (const b of boardMains()) if (b !== m && b.chgStale !== false) loadChanges(b);
+  const m = reviewing || (selected && holderOf(selected)); if (m) loadChanges(m);
+  for (const b of boardHolders()) if (b !== m && b.chgStale !== false) loadChanges(b);
 }, 5000);
 let boardReadAt = 0;
 function refreshBoard(all) {                     // you may have committed, stashed or edited by hand while no agent was reporting
   if (Date.now() - boardReadAt < 2000) return; boardReadAt = Date.now();
-  const ms = new Set(boardMains()); if (all) { if (selected) ms.add(mainOf(selected)); if (reviewing) ms.add(reviewing); }
+  const ms = new Set(boardHolders()); if (all) { if (selected) ms.add(holderOf(selected)); if (reviewing) ms.add(reviewing); }
   for (const m of ms) loadChanges(m, true);
 }
 addEventListener('focus', () => refreshBoard(true));
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshBoard(true); });
 const codeLines = (del, add) => del.map(l => `<span class="ln del">${esc(l) || ' '}</span>`).join('') + add.map(l => `<span class="ln add">${esc(l) || ' '}</span>`).join('');
 function renderGlance(a) {
-  const m = mainOf(a), el = $('#d-chg'), c = changesOf(m), le = m.lastEdit, has = c && c.ok && c.files.length > 0;
+  const m = holderOf(a), el = $('#d-chg'), c = changesOf(m), le = m.lastEdit, has = c && c.ok && c.files.length > 0;
   if (m.live && !c) loadChanges(m);
   el.hidden = !le && !has; if (el.hidden) return;
   el.style.setProperty('--c', le ? le.who.color : m.color);
@@ -96,26 +134,36 @@ function renderGlance(a) {
 // The review window: the checkout's files on the left, one file's changes on the right. Nothing in the right pane moves while you read.
 const review = $('#review');
 let reviewing = null, rvDiff = null;             // rvDiff: { path, sig, text, truncated, error }
-function openReview(a) { reviewing = mainOf(a); rvDiff = null; renderReview(); if (!review.open) review.showModal(); loadChanges(reviewing, true); }
-review.addEventListener('close', () => { reviewing = null; rvDiff = null; });
+let rvWho = null, rvOnly = null;                 // the agent you came for, and the same agent while the list holds only its files
+function openReview(a, only, path) {
+  reviewing = holderOf(a); rvDiff = null; rvWho = only ? a : null; rvOnly = rvWho;
+  renderReview(); if (!review.open) review.showModal(); loadChanges(reviewing, true);
+  if (path) showDiff(path);
+}
+review.addEventListener('close', () => { reviewing = rvDiff = rvOnly = rvWho = null; });
+$('#rv-only').onclick = () => { rvOnly = rvOnly ? null : rvWho; renderReview(); };
+// The files the list shows: the whole checkout's, or only those the agent you came for touched.
+function reviewFiles(c, credits) {
+  if (!rvOnly) return c.files;
+  return agentFiles(reviewing, idIn(reviewing, rvOnly), c, credits).map(f => f.open).filter(Boolean);
+}
 $('#rv-close').onclick = () => review.close();
 $('#chg-open').onclick = () => selected && openReview(selected);
 function renderReview() {
   const m = reviewing; if (!m) return;
   const c = changesOf(m), ok = c && c.ok;
-  $('#rv-title').textContent = `Changes in ${m.project.key}`;
-  $('#rv-sub').textContent = !c ? 'Reading the checkout…' : !ok ? c.error : `${c.branch || 'detached'} · ${c.base ? `since ${c.base}` : 'not committed yet'} · read at ${hm(c.at)}`;
+  $('#rv-title').textContent = rvOnly ? rvOnly.name : `Changes in ${m.project.key}`;
+  const only = $('#rv-only'); only.hidden = !rvWho; if (rvWho) only.textContent = rvOnly ? 'Show all changes in this folder' : 'Show only this agent’s files';
+  $('#rv-sub').textContent = !c ? 'Reading the checkout…' : !ok ? c.error : `${rvOnly ? 'Files this agent touched · ' : ''}${c.branch || 'detached'} · ${c.base ? `since ${c.base}` : 'not committed yet'} · read at ${hm(c.at)}`;
   const warn = $('#rv-warn'), n = ok ? c.shared.length : 0; warn.hidden = !n;
-  if (n) warn.textContent = `⚠ ${n} other agent${n === 1 ? ' shares' : 's share'} this checkout. Git can't tell whose change is whose; the dots show which agent reported an edit to a file.`;
-  const seen = ok ? reviewedOf(c.root).sigs : {}, now = Date.now(), by = new Map();
-  if (ok) for (const [file, t] of m.touched || []) by.set(inCheckout(c, file), t);
-  const top = ok ? Math.max(1, ...c.files.map(f => (f.add || 0) + (f.del || 0))) : 1;
-  $('#rv-files').innerHTML = !ok ? '' : c.files.map(f => { const t = by.get(f.path), fresh = t && now - t.at < EDIT_FRESH_MS;
+  if (n) warn.textContent = `⚠ ${n} other agent${n === 1 ? ' shares' : 's share'} this checkout. Git can't tell whose change is whose; the names show which agents reported an edit to a file.`;
+  const seen = ok ? reviewedOf(c.root).sigs : {}, now = Date.now(), credits = ok ? creditsIn(c, holders()) : new Map(), files = ok ? reviewFiles(c, credits) : [];
+  $('#rv-files').innerHTML = !ok ? '' : files.map(f => { const ts = credits.get(f.path) || [], t = ts[0], also = [...new Set(ts.map(x => x.who.name))].filter(n => n !== t.who.name), fresh = t && now - t.at < EDIT_FRESH_MS;
     const note = f.status === 'modified' ? '' : f.status[0].toUpperCase() + f.status.slice(1);
-    const who = t ? `<i class="dot${fresh ? ' now' : ''}" style="--c:${t.who.color}"></i>${esc(t.who.name)} · ${fresh ? 'edit just reported' : `edit reported ${hm(t.at)}`}` : '';
+    const who = t ? `<i class="dot${fresh ? ' now' : ''}" style="--c:${t.who.color}"></i>${esc(t.who.name)} · ${fresh ? 'edit just reported' : `edit reported ${hm(t.at)}`}${also.length ? ` · also ${esc(also.join(', '))}` : ''}` : '';
     return `<li><button class="${seen[f.path] === f.sig ? 'seen' : ''}${rvDiff && rvDiff.path === f.path ? ' sel' : ''}" data-path="${esc(f.path)}"><span class="path" title="${esc(f.path)}">&lrm;${esc(f.path)}</span>`
       + `<span class="num">${f.add == null ? 'binary' : `<b>+${f.add}</b> <i>−${f.del}</i>`}</span>${note || who ? `<small>${[note, who].filter(Boolean).join(' · ')}</small>` : ''}</button></li>`; }).join('')
-    || '<li><p style="margin:10px;color:var(--muted)">Nothing has changed in this checkout.</p></li>';
+    || `<li><p style="margin:10px;color:var(--muted)">${rvOnly ? 'None of the files it touched has changes now.' : 'Nothing has changed in this checkout.'}</p></li>`;
   const pane = $('#rv-diff'), cur = rvDiff && ok && c.files.find(f => f.path === rvDiff.path);
   if (!rvDiff) pane.innerHTML = `<p>${codeOn ? 'Select a file to see its changes. They stay still while you read.' : 'Code is hidden. Turn on “Show code” in Customize to read changes here.'}</p>`;
   else if (rvDiff.loading) pane.innerHTML = '<p>Reading…</p>';
@@ -126,15 +174,15 @@ function renderReview() {
   const run = m.lastRun, runEl = $('#rv-run');
   runEl.innerHTML = run ? `<span class="${run.failed ? 'bad' : 'ok'}">${run.failed ? '✗ Last command failed' : '✓ Last command passed'}</span> · ${hm(run.at)} · one command, not a verdict on the checkout<b title="${esc(run.cmd)}">${esc(run.cmd)}</b>` : '';
   const chat = $('#rv-chat'); chat.hidden = !(m.live && hostName(m)); if (!chat.hidden) chat.textContent = openLabel(m);
-  $('#rv-mark').disabled = !ok || !unreviewed(c).length;
-  const rf = $('#rv-refresh'); rf.hidden = !m.live; rf.disabled = !!(chg.get(m.sessionId) || {}).busy;
+  $('#rv-mark').disabled = !files.some(f => seen[f.path] !== f.sig);
+  const rf = $('#rv-refresh'); rf.hidden = !m.live; rf.disabled = !!(chg.get(sessionOf(m)) || {}).busy;
 }
 async function showDiff(path) {
   const m = reviewing, c = m && changesOf(m), f = c && c.ok && c.files.find(x => x.path === path); if (!f || !codeOn) return;
   rvDiff = { path, sig: f.sig, loading: true }; renderReview();
   let d;
   if (!m.live) { const e = DEMO_EDITS[hashStr(path) % DEMO_EDITS.length]; d = { ok: true, text: `@@ -${10 + hashStr(path) % 80},6 +${10 + hashStr(path) % 80},7 @@\n   // demo: invented lines\n${e.del.map(l => '-' + l).join('\n')}${e.del.length ? '\n' : ''}${e.add.map(l => '+' + l).join('\n')}` }; }
-  else try { d = await (await officeAuth.fetch(`/api/changes/diff?session=${encodeURIComponent(m.sessionId)}&path=${encodeURIComponent(path)}`)).json(); } catch (_) { d = { ok: false, error: 'The office server did not answer' }; }
+  else try { d = await (await officeAuth.fetch(`/api/changes/diff?session=${encodeURIComponent(sessionOf(m))}&path=${encodeURIComponent(path)}`)).json(); } catch (_) { d = { ok: false, error: 'The office server did not answer' }; }
   if (reviewing !== m || !rvDiff || rvDiff.path !== path) return;
   rvDiff = d.ok ? { path, sig: f.sig, text: d.text, truncated: d.truncated } : { path, sig: f.sig, error: d.error };
   renderReview(); $('#rv-diff').scrollTop = 0;
@@ -145,59 +193,121 @@ $('#rv-chat').onclick = () => reviewing && openHost(reviewing);
 $('#rv-refresh').onclick = () => reviewing && loadChanges(reviewing, true);
 $('#rv-mark').onclick = () => {                 // these versions are seen; a later edit to any of them brings it back
   const c = reviewing && changesOf(reviewing); if (!c || !c.ok) return;
-  try { localStorage.setItem('agent-office:reviewed:' + c.root, JSON.stringify({ at: Date.now(), sigs: Object.fromEntries(c.files.map(f => [f.path, f.sig])) })); } catch (_) {}
-  renderReview(); detailDirty = true; toast(`Marked ${c.files.length} file${c.files.length === 1 ? '' : 's'} as reviewed`);
+  const files = reviewFiles(c, creditsIn(c, holders())), was = rvOnly ? reviewedOf(c.root).sigs : {};   // one agent's files: the rest stay as they were
+  try { localStorage.setItem('agent-office:reviewed:' + c.root, JSON.stringify({ at: Date.now(), sigs: { ...was, ...Object.fromEntries(files.map(f => [f.path, f.sig])) } })); } catch (_) {}
+  renderReview(); detailDirty = screensDirty = true; toast(`Marked ${files.length} file${files.length === 1 ? '' : 's'} as reviewed`);
 };
-function setCodeOn(v) { codeOn = v; $('#opt-code').checked = v; detailDirty = true; if (!v) { rvDiff = null; for (const a of agents) if (a.lastEdit) a.lastEdit.edit = null; } if (reviewing) renderReview(); }
+function setCodeOn(v) { codeOn = v; $('#opt-code').checked = v; detailDirty = true; if (!v) { rvDiff = null; for (const a of agents) { if (a.lastEdit) a.lastEdit.edit = null; for (const w of (a.work || new Map()).values()) if (w.edit) w.edit.edit = null; } } if (reviewing) renderReview(); }
 $('#opt-code').onchange = e => { uiPrefs.code = e.target.checked; saveUi(); setCodeOn(e.target.checked); if (live.ws && live.ws.readyState === 1) live.ws.send(JSON.stringify({ type: 'code', show: e.target.checked })); };
 
-/* ---------- war room screens: the floor's review board and its latest reported edit ---------- */
-const BOARD_ROWS = 5, EDIT_ROWS = 8;
-const TONE = { todo: '#F2A22C', clear: '#52C96F', none: '#7D8F98', wait: '#7D8F98' };
-const MONO = '"IBM Plex Mono", monospace', SANS = '"IBM Plex Sans", sans-serif';
+/* ---------- war room screens: the floor's agents and what each one touched, and the latest reported edit ---------- */
+const EDIT_ROWS = 8;
+const SCREEN = { bg: '#0A1115', bar: '#131E24', line: '#1D2A31', ink: '#F2F5F6', ink2: '#DDE7EB', muted: '#7D8F98', add: '#6FD69A', del: '#FF7B72', todo: '#F2A22C' };
+const BOARD = { W: 2048, H: 768, HEAD: 84, busy: 128, idle: 68, sub: 58, file: 56, section: 70 };
+const MONO = '"IBM Plex Mono", monospace', SANS = '"IBM Plex Sans", sans-serif', DISPLAY = '"Bricolage Grotesque", sans-serif';
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+let boardPick = null, boardScroll = 0;           // up close: the agent whose files the large screen lists (null: all agents), and how far down it is
+function pickOnBoard(a) { boardPick = a; boardScroll = 0; screensDirty = true; if (a) loadChanges(holderOf(a), true); }
+// Moves the large screen's list. False when it all fits, so the wheel still zooms.
+function scrollBoard(px) {
+  if (viewMode !== 'screen' || zoom.on !== term || !term.over) return false;
+  boardScroll = clamp(boardScroll + px, 0, term.over); screensDirty = true; return true;
+}
+// Who needs you first, then who is at work, then the rest, each followed by its subagents.
+const boardRank = a => a.state === 'waiting' ? 0 : a.state === 'thinking' || a.state === 'working' ? 1 : 2;
+function teamRows(hs, all) {
+  const row = (a, h) => { const files = agentFiles(h, idIn(h, a), null, new Map());
+    return { a, sub: a !== h || !!h.delegatedSession, busy: boardRank(a) < 2, name: a.name, color: a.color, state: a.state, activity: activityText(a), count: files.length, at: files.length ? files[0].at : 0 }; };
+  const under = a => all.filter(x => x.parent === a && !x.gone).map(x => row(x, holderOf(x)));
+  return hs.filter(h => h.kind === 'main').map((h, i) => ({ h, i, rank: Math.min(boardRank(h), ...all.filter(x => x.parent === h && !x.gone).map(boardRank)) }))
+    .sort((p, q) => p.rank - q.rank || p.i - q.i).flatMap(({ h }) => [row(h, h), ...under(h)]);
+}
+const teamRowH = r => r.sub ? BOARD.sub : r.busy ? BOARD.busy : BOARD.idle;
 // Long paths lose their start, not the file name.
 function fitTail(x, s, max) { if (x.measureText(s).width <= max) return s; while (s.length > 1 && x.measureText('…' + s).width > max) s = s.slice(1); return '…' + s; }
-function drawReviewBoard(rows, zoomed) {
-  const x = term.x, W = 2048, H = 768, HEAD = 84, more = rows.length - BOARD_ROWS; rows = rows.slice(0, BOARD_ROWS);
-  x.textAlign = 'left'; x.fillStyle = '#0A1115'; x.fillRect(0, 0, W, H); x.fillStyle = '#131E24'; x.fillRect(0, 0, W, HEAD);
-  x.fillStyle = '#DDE7EB'; x.font = `600 34px ${SANS}`; x.fillText('R E V I E W   B O A R D', 40, 54);
-  x.fillStyle = '#7D8F98'; x.font = `500 28px ${SANS}`; x.fillText(fitText(x, curFloor.name, 560), 480, 54);
-  x.textAlign = 'right'; x.fillText((more > 0 ? `${more} more not shown · ` : '') + (zoomed ? 'Click a row to open its changes · Esc to go back' : 'Click to read'), W - 40, 54); x.textAlign = 'left';
-  term.rows = [];
-  if (!rows.length) { x.font = `500 38px ${SANS}`; x.textAlign = 'center'; x.fillText('No agents on this floor', W / 2, H / 2 + 40); x.textAlign = 'left'; }
-  const rowH = Math.min(342, (H - HEAD) / Math.max(1, rows.length));
-  rows.forEach((r, i) => {
-    const y = HEAD + i * rowH; term.rows.push({ y0: y, y1: y + rowH, m: r.m });
-    if (i) { x.fillStyle = '#1D2A31'; x.fillRect(40, y, W - 80, 2); }
-    x.fillStyle = r.color; x.beginPath(); x.arc(58, y + 46, 16, 0, 7); x.fill();
-    x.fillStyle = '#F2F5F6'; x.font = '700 40px "Bricolage Grotesque", sans-serif'; const name = fitText(x, r.name, 640); x.fillText(name, 90, y + 60);
-    const nx = 90 + x.measureText(name).width + 24; x.fillStyle = STATUS[r.state].hex; x.font = `600 28px ${SANS}`; x.fillText(STATUS[r.state].label, nx, y + 58);
-    x.font = `700 40px ${SANS}`; const right = r.tone === 'todo' ? `${r.count} to review` : r.tone === 'clear' ? 'All reviewed ✓' : fitText(x, r.note, 700), lim = W - 72 - x.measureText(right).width;
-    x.font = `600 28px ${SANS}`; let sx = nx + x.measureText(STATUS[r.state].label).width + 36;
-    for (let k = 0; k < r.subs.length; k++) { const s = r.subs[k], nm = fitText(x, s.name, 280), st = STATUS[s.state], w = 26 + x.measureText(nm).width + 12 + x.measureText(st.label).width, rest = r.subs.length - k;
-      if (sx + w > lim - (rest > 1 ? 70 : 0)) { x.fillStyle = '#7D8F98'; x.fillText(`+${rest}`, sx, y + 58); break; }   // never run into the review count
-      x.fillStyle = s.color; x.beginPath(); x.arc(sx + 8, y + 48, 8, 0, 7); x.fill();
-      x.fillStyle = '#DDE7EB'; x.fillText(nm, sx + 26, y + 58); x.fillStyle = st.hex; x.fillText(st.label, sx + 26 + x.measureText(nm).width + 12, y + 58); sx += w + 32; }
-    x.textAlign = 'right'; x.fillStyle = TONE[r.tone]; x.font = `700 40px ${SANS}`; x.fillText(right, W - 40, y + 60);
-    x.fillStyle = '#7D8F98'; x.font = `500 26px ${SANS}`; if (r.total) x.fillText(`+${r.add} −${r.del} · ${r.total} changed`, W - 40, y + 104);
-    x.textAlign = 'left'; x.font = `500 26px ${MONO}`;
-    if (r.run) { x.fillStyle = r.run.failed ? '#FF7B72' : '#6FD69A'; x.fillText(fitText(x, `${r.run.failed ? '✗' : '✓'} ${r.run.cmd}`, 1280) + ` · ${hm(r.run.at)}`, 90, y + 104); }
-    const lines = Math.floor((rowH - 124) / 38), slots = lines * 2, over = r.files.length > slots ? r.files.length - slots + 1 : 0;
-    r.files.slice(0, over ? slots - 1 : slots).forEach((f, k) => { const fx = 90 + (k % 2) * 964, fy = y + 150 + Math.floor(k / 2) * 38;
-      if (f.fresh) { x.fillStyle = f.color || r.color; x.beginPath(); x.arc(fx - 20, fy - 9, 7, 0, 7); x.fill(); }
-      x.fillStyle = '#DDE7EB'; x.fillText(fitTail(x, f.path, 700), fx, fy);
-      x.textAlign = 'right'; x.fillStyle = '#7D8F98'; x.fillText(f.add == null ? 'binary' : `+${f.add} −${f.del}`, fx + 900, fy); x.textAlign = 'left'; });
-    if (over && slots) { x.fillStyle = '#7D8F98'; x.fillText(`and ${over} more`, 90 + ((slots - 1) % 2) * 964, y + 150 + Math.floor((slots - 1) / 2) * 38); }
-  });
-  term.t.needsUpdate = true;
+const put = (x, s, X, Y, font, color, align = 'left') => { x.font = font; x.fillStyle = color; x.textAlign = align; x.fillText(s, X, Y); x.textAlign = 'left'; return x.measureText(s).width; };
+const spotDot = (x, X, Y, R, color) => { x.fillStyle = color; x.beginPath(); x.arc(X, Y, R, 0, 7); x.fill(); };
+// The rows of a list under `top`, scrolled and cut to the screen: [height, draw(y), act]. Remembers what a click on each one does.
+function drawBoardList(x, top, rows) {
+  const { W, H } = BOARD, all = rows.reduce((n, r) => n + r[0], 0);
+  term.over = Math.max(0, all - (H - top)); boardScroll = clamp(boardScroll, 0, term.over);
+  x.save(); x.beginPath(); x.rect(0, top, W, H - top); x.clip();
+  let y = top - boardScroll;
+  for (const [h, draw, act] of rows) {
+    if (y + h > top && y < H) { draw(y); if (act) term.hits.push({ x0: 0, x1: W, y0: Math.max(y, top), y1: Math.min(y + h, H), act }); }
+    y += h;
+  }
+  x.restore();
+  if (term.over) { const k = (H - top) / all, len = (H - top) * k - 12; x.fillStyle = '#33444D'; rrect(x, W - 16, top + 6 + boardScroll * k, 8, len, 4); x.fill(); }
 }
-function drawLatestEdit(le) {
+function drawTeam(rows, floorName, zoomed) {
+  const x = term.x, { W, H, HEAD } = BOARD;
+  put(x, 'T E A M', 40, 54, `600 34px ${SANS}`, SCREEN.ink2);
+  put(x, fitText(x, floorName, 700), 240, 54, `500 28px ${SANS}`, SCREEN.muted);
+  if (!rows.length) put(x, 'No agents on this floor', W / 2, H / 2 + 40, `500 38px ${SANS}`, SCREEN.muted, 'center');
+  drawBoardList(x, HEAD, rows.map(r => [teamRowH(r), y => {
+    const left = r.sub ? 130 : 90, big = !r.sub && r.busy, base = y + (big ? 56 : r.sub ? 38 : 45);
+    if (!r.sub && y > HEAD - boardScroll) { x.fillStyle = SCREEN.line; x.fillRect(40, y, W - 80, 2); }
+    spotDot(x, left - 32, base - 13, r.sub ? 9 : big ? 16 : 12, r.color);
+    x.globalAlpha = r.busy ? 1 : .65;
+    const files = r.count ? `${plural(r.count, 'file')} touched` : 'No files touched';
+    const lim = W - 72 - put(x, files, W - 40, base, `600 ${big ? 36 : 28}px ${SANS}`, r.count ? SCREEN.ink2 : SCREEN.muted, 'right');
+    x.font = big ? `700 40px ${DISPLAY}` : `600 30px ${SANS}`;
+    let nx = left + put(x, fitText(x, r.name, r.sub ? 480 : 760), left, base, x.font, SCREEN.ink) + 24;
+    nx += put(x, STATUS[r.state].label, nx, base, `600 28px ${SANS}`, STATUS[r.state].hex) + 24;
+    if (big) {
+      const at = r.at ? put(x, `last edit ${hm(r.at)}`, W - 40, y + 100, `500 26px ${SANS}`, SCREEN.muted, 'right') : 0;
+      x.font = `500 28px ${MONO}`; put(x, fitText(x, r.activity, W - 180 - at), left, y + 100, x.font, SCREEN.muted);
+    } else if (r.activity && lim - nx > 120) { x.font = `500 26px ${r.sub ? MONO : SANS}`; put(x, fitText(x, r.activity, lim - nx), nx, base, x.font, SCREEN.muted); }
+    x.globalAlpha = 1;
+  }, () => pickOnBoard(r.a)]));
+  const hidden = term.over && !zoomed;
+  put(x, (hidden ? 'More agents below · ' : '') + (zoomed ? 'Click an agent to see what it touched · Esc to go back' : 'Click to read'), W - 40, 54, `500 28px ${SANS}`, SCREEN.muted, 'right');
+}
+function drawAgent(v) {
+  const x = term.x, { W, HEAD } = BOARD, top = HEAD + 66, { a } = v;
+  put(x, '‹ All agents', 40, 54, `600 30px ${SANS}`, SCREEN.ink2); term.hits.push({ x0: 0, x1: 250, y0: 0, y1: HEAD, act: () => pickOnBoard(null) });
+  x.fillStyle = '#33444D'; x.fillRect(250, 24, 2, 36);
+  const all = v.total ? `All ${plural(v.total, 'change')} in this folder ›` : '', w = all ? put(x, all, W - 40, 54, `600 28px ${SANS}`, SCREEN.ink2, 'right') : 0;
+  if (all) term.hits.push({ x0: W - 60 - w, x1: W, y0: 0, y1: HEAD, act: () => openReview(a) });
+  spotDot(x, 296, 42, 14, v.color); x.font = `700 38px ${DISPLAY}`;
+  const nx = 324 + put(x, fitText(x, v.name, 900), 324, 55, x.font, SCREEN.ink) + 24;
+  put(x, v.left ? 'Left the office' : STATUS[v.state].label, nx, 54, `600 28px ${SANS}`, v.left ? SCREEN.muted : STATUS[v.state].hex);
+  const run = v.run ? `${v.run.failed ? '✗' : '✓'} ${v.run.cmd}` : '';
+  x.font = `500 26px ${MONO}`; const rw = run ? put(x, fitText(x, run, 800), W - 40, HEAD + 42, x.font, v.run.failed ? SCREEN.del : SCREEN.add, 'right') : 0;
+  put(x, fitText(x, v.activity, W - 120 - rw), 40, HEAD + 42, x.font, SCREEN.muted);
+  const section = text => [BOARD.section, y => { x.fillStyle = SCREEN.line; x.fillRect(40, y + 8, W - 80, 2); put(x, text, 40, y + 48, `600 28px ${SANS}`, SCREEN.muted); }];
+  const counts = (f, y) => { const s = x.font = `500 28px ${MONO}`; if (f.add == null) return put(x, 'binary', W - 200, y, s, SCREEN.muted, 'right');
+    const d = put(x, `−${f.del}`, W - 200, y, s, SCREEN.del, 'right'); return d + 16 + put(x, `+${f.add}`, W - 216 - d, y, s, SCREEN.add, 'right'); };
+  const file = f => [BOARD.file, y => {
+    const by = y + 38;
+    spotDot(x, 56, by - 10, f.fresh ? 10 : 6, f.fresh ? v.color : '#33444D');
+    if (f.at) put(x, hm(f.at), W - 40, by, `500 26px ${SANS}`, SCREEN.muted, 'right');
+    const cw = f.open ? counts(f.open, by) : put(x, f.gone, W - 200, by, `500 26px ${SANS}`, SCREEN.muted, 'right');
+    x.font = `600 26px ${SANS}`; const note = fitText(x, [f.by && `by “${f.by}”`, f.others.length && `also edited by ${f.others.map(n => `“${n}”`).join(', ')}`].filter(Boolean).join(' · '), 620);
+    const nw = note ? put(x, note, W - 240 - cw, by, x.font, f.others.length ? SCREEN.todo : SCREEN.muted, 'right') : 0;
+    x.font = `500 30px ${MONO}`; put(x, fitTail(x, f.path, W - 340 - cw - nw), 84, by, x.font, f.open ? SCREEN.ink2 : SCREEN.muted);
+  }, f.open ? () => openReview(a, !!f.at, f.path) : null];
+  drawBoardList(x, top, [
+    ...(v.files.length ? v.files.map(file) : [[BOARD.section, y => put(x, v.note || 'It has not reported any edits yet', 40, y + 44, `500 32px ${SANS}`, SCREEN.muted)]]),
+    ...(v.rest.length ? [section('Also changed in this folder, not sure by whom'), ...v.rest.map(file)] : [])]);
+}
+// What the large screen lists for one agent.
+function agentView(a, now) {
+  const h = holderOf(a), id = idIn(h, a), c = changesOf(h), ok = !!(c && c.ok), credits = ok ? creditsIn(c, holders()) : new Map(), own = h.work && h.work.get(id);
+  if (h.live && !c) loadChanges(h);
+  const lost = f => !c ? 'Reading…' : !c.ok ? '' : f.path.startsWith('/') ? 'Outside this folder' : 'No changes left';
+  return { a, name: a.name, color: a.color, state: a.state, left: !!a.gone, activity: activityText(a), run: own && own.run || null, total: ok ? c.files.length : 0, note: '',
+    files: agentFiles(h, id, c, credits).map(f => ({ ...f, others: f.others.map(o => o.name), fresh: now - f.at < EDIT_FRESH_MS, gone: f.open ? '' : lost(f) })),
+    rest: uncredited(c, credits).map(f => ({ path: f.path, at: 0, by: null, others: [], fresh: false, gone: '', open: f })) };
+}
+function drawLatestEdit(le, of) {
   const x = board.x, W = 1536, H = 560;
   x.textAlign = 'left'; x.fillStyle = '#F7F8F6'; x.fillRect(0, 0, W, H);
   x.fillStyle = '#5B6A72'; x.font = `600 30px ${SANS}`; x.fillText('L A T E S T   E D I T', 44, 62);
   x.fillStyle = '#C9D1D4'; x.fillRect(44, 84, W - 88, 3);
-  if (!le) { x.fillStyle = '#6A7A82'; x.font = `500 34px ${SANS}`; x.fillText('No edits reported on this floor yet', 44, 150); board.t.needsUpdate = true; return; }
-  x.textAlign = 'right'; x.fillText(hm(le.at), W - 44, 62); x.textAlign = 'left';
+  if (!le) { x.fillStyle = '#6A7A82'; x.font = `500 34px ${SANS}`; x.fillText(of ? fitText(x, `${of.name} has not reported any edits yet`, W - 88) : 'No edits reported on this floor yet', 44, 150); board.t.needsUpdate = true; return; }
+  x.fillStyle = '#5B6A72'; x.textAlign = 'right'; x.fillText(hm(le.at), W - 44, 62); x.textAlign = 'left';
   x.fillStyle = le.who.color; x.beginPath(); x.arc(60, 134, 14, 0, 7); x.fill();
   x.fillStyle = '#15212A'; x.font = `600 34px ${SANS}`; const who = fitText(x, le.who.name, 420); x.fillText(who, 88, 146);
   const fx = 88 + x.measureText(who).width + 24; x.font = `500 32px ${MONO}`; x.fillText(fitTail(x, le.file, W - 44 - fx), fx, 146);
@@ -217,10 +327,17 @@ function drawLatestEdit(le) {
 // Redrawn only when what they show has changed.
 let screenSig = '';
 function drawScreens(force) {
-  const mains = boardMains(), now = Date.now(), zoomed = viewMode === 'screen';
-  const rows = mains.map(m => { const c = changesOf(m); if (m.live && !c) loadChanges(m); return reviewRow(m, c, c && c.ok ? reviewedOf(c.root).sigs : {}, now, agents.filter(a => a.parent === m && !a.gone)); });
-  const le = mains.map(m => m.lastEdit).filter(Boolean).sort((a, b) => b.at - a.at)[0] || null;
-  const sig = JSON.stringify([curFloor.name, zoomed, codeOn, rows.map(r => ({ ...r, m: r.m.id })), le && [le.at, le.file, le.who.id, le.edit]]);
+  const hs = boardHolders(), now = Date.now(), zoomed = viewMode === 'screen';
+  if (!zoomed || (boardPick && boardPick.floor !== curFloor)) { boardPick = null; boardScroll = 0; }
+  for (const h of hs) if (h.live && !changesOf(h)) loadChanges(h);
+  const v = boardPick && agentView(boardPick, now), rows = v ? [] : teamRows(hs, agents);
+  const h = boardPick && holderOf(boardPick), own = h && h.work && h.work.get(idIn(h, boardPick));
+  const le = boardPick ? own && own.edit || null : hs.map(m => m.lastEdit).filter(Boolean).sort((a, b) => b.at - a.at)[0] || null;
+  const sig = JSON.stringify([curFloor.name, zoomed, codeOn, v && { ...v, a: v.a.id }, rows.map(r => ({ ...r, a: r.a.id })), le && [le.at, le.file, le.who.name, le.edit]]);
   if (!force && sig === screenSig) return; screenSig = sig;
-  drawReviewBoard(rows, zoomed); drawLatestEdit(le);
+  const x = term.x; term.hits = [];
+  x.fillStyle = SCREEN.bg; x.fillRect(0, 0, BOARD.W, BOARD.H); x.fillStyle = SCREEN.bar; x.fillRect(0, 0, BOARD.W, BOARD.HEAD);
+  if (v) drawAgent(v); else drawTeam(rows, curFloor.name, zoomed);
+  term.t.needsUpdate = true;
+  drawLatestEdit(le, boardPick);
 }

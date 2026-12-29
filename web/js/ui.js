@@ -5,8 +5,12 @@ function screenAt(cx, cy) {
   if (view !== '3d' || !onFloor() || flight || renderer.xr.isPresenting) return null;
   const r = canvas.getBoundingClientRect(); ndc.set(((cx - r.left) / r.width) * 2 - 1, -((cy - r.top) / r.height) * 2 + 1);
   ray.setFromCamera(ndc, camera); const h = ray.intersectObjects([term.mesh, board.mesh], false)[0];
-  return h ? { on: h.object === term.mesh ? term : board, y: (1 - h.uv.y) * (h.object === term.mesh ? term : board).c.height } : null;
+  if (!h) return null;
+  const on = h.object === term.mesh ? term : board, x = h.uv.x * on.c.width, y = (1 - h.uv.y) * on.c.height;
+  return { on, hit: (on.hits || []).find(b => x >= b.x0 && x < b.x1 && y >= b.y0 && y < b.y1) || null };
 }
+// How many of the large screen's own pixels one pixel of the page covers while you read it.
+const boardPx = () => term.c.height * 2 * cam.radius * Math.tan(camera.fov * Math.PI / 360) / ((stage.clientHeight || 1) * term.mesh.geometry.parameters.height);
 function agentAt(cx, cy) {
   const r = canvas.getBoundingClientRect(); ndc.set(((cx - r.left) / r.width) * 2 - 1, -((cy - r.top) / r.height) * 2 + 1);
   for (const a of agents) {
@@ -27,8 +31,8 @@ function updateTagHover() {
   if (renderer.xr.isPresenting) { clearTagHover(); return; }
   tagPointer.pending = false;
   hoverT = performance.now();
-  const { x, y } = tagPointer, a = viewMode === 'screen' ? null : agentAt(x, y);
-  canvas.style.cursor = a || screenAt(x, y) ? 'pointer' : 'grab';
+  const { x, y } = tagPointer, a = viewMode === 'screen' ? null : agentAt(x, y), s = screenAt(x, y);
+  canvas.style.cursor = a || (s && (viewMode !== 'screen' || s.on !== zoom.on || s.hit)) ? 'pointer' : 'grab';
   if (!a) { tagTip.hidden = true; return; }
   const name = fullName(a);
   if (tagTip.textContent !== name) tagTip.textContent = name;
@@ -58,6 +62,7 @@ canvas.addEventListener('pointermove', e => {
   if (e.pointerType === 'mouse' && e.buttons === 0) { dropPtrs(); return; }
   const dx = e.clientX - p.x, dy = e.clientY - p.y; p.x = e.clientX; p.y = e.clientY; moved += Math.abs(dx) + Math.abs(dy);
   if (ptrs.size === 1) {
+    if (scrollBoard(-dy * boardPx())) return;                       // a long list on the screen you're reading moves with the finger
     if (panMode) pan(dx, dy); else { goal.theta -= dx * .006; goal.phi = clamp(goal.phi - dy * .005, .3, cityKey !== 'generic' ? 1.54 : 1.38); }
   } else if (ptrs.size === 2 && pinch) {
     const [a, b] = [...ptrs.values()]; const d = Math.hypot(a.x - b.x, a.y - b.y), mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
@@ -70,9 +75,8 @@ function endPtr(e) {
     const s = screenAt(e.clientX, e.clientY), a = viewMode === 'screen' ? null : agentAt(e.clientX, e.clientY);
     const f = !a && !s && viewMode !== 'screen' ? floorAt(e.clientX, e.clientY) : null;
     if (!a && !detail.hidden) select(null);                         // dismiss on a scene click, while keeping its navigation action
-    if (viewMode === 'screen') {                                    // up close: a row opens that agent's changes, anywhere off the screens goes back
-      const row = s && s.on === zoom.on && (s.on.rows || []).find(r => s.y >= r.y0 && s.y < r.y1);
-      if (!s) unzoom(); else if (s.on !== zoom.on) zoomTo(s.on); else if (row) openReview(row.m);
+    if (viewMode === 'screen') {                                    // up close: a row opens an agent or a file, anywhere off the screens goes back
+      if (!s) unzoom(); else if (s.on !== zoom.on) zoomTo(s.on); else if (s.hit) s.hit.act();
     } else if (a) select(a, true); else if (s) zoomTo(s.on);
     else if (f && (f !== curFloor || viewMode === 'building')) flyToFloor(f.i);
   }
@@ -82,14 +86,14 @@ function dropPtrs() { ptrs.clear(); pinch = null; clearTagHover(); }
 canvas.addEventListener('pointerup', endPtr); canvas.addEventListener('pointercancel', endPtr);
 addEventListener('blur', dropPtrs); document.addEventListener('visibilitychange', dropPtrs);
 canvas.addEventListener('contextmenu', e => e.preventDefault());
-canvas.addEventListener('wheel', e => { e.preventDefault(); goal.radius = clamp(goal.radius * (1 + e.deltaY * .0012), 7, 150); hideHint(); }, { passive:false });
+canvas.addEventListener('wheel', e => { e.preventDefault(); if (!e.ctrlKey && scrollBoard(e.deltaY * boardPx())) return; goal.radius = clamp(goal.radius * (1 + e.deltaY * .0012), 7, 150); hideHint(); }, { passive:false });
 const keys = new Set();
 addEventListener('keydown', e => {
   if (e.target.closest('input,textarea,select,dialog')) return;
   if (e.key === 'Escape') {
     if (!tagTip.hidden) { clearTagHover(); return; }
     if (appEl.classList.contains('wall')) setWall(false);
-    if (viewMode === 'screen') unzoom(); else select(null);
+    if (viewMode === 'screen') { if (boardPick) pickOnBoard(null); else unzoom(); } else select(null);
   }
   if (e.key === '[') setLiftOpen(liftEl.classList.contains('collapsed'));
   if (e.key === ']') setPanelOpen(!panelOpen());

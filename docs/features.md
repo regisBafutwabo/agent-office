@@ -128,7 +128,7 @@ An agent's card shows what its checkout holds that you haven't reviewed:
 
 - **Files to review:** changed files since the checkout's base branch (`origin/HEAD`, else `main`, `master` or `develop`), whether committed, uncommitted or untracked.
 - **Latest reported edit:** the file the agent last changed, with the lines it took out and put in.
-- **Review:** opens the file list beside one file's diff. The diff stays still while you read. If the file changes meanwhile, the window says so and lets you load the new version. A dot shows which agent reported an edit to a file.
+- **Review:** opens the file list beside one file's diff. The diff stays still while you read. If the file changes meanwhile, the window says so and lets you load the new version. A name shows which agents reported an edit to a file.
 - **Refresh:** reads the checkout again. The office also re-reads every checkout when you zoom onto a war room screen or come back to the window, so a commit or stash you made by hand shows up.
 - **Mark reviewed:** remembers the versions you saw, in this browser. A file comes back when it changes again.
 
@@ -138,7 +138,22 @@ Good to know:
 - Claude Code reports the changed lines; other tools show the file name only.
 - To keep code out of the office, turn off **Customize → Show code in agent cards and reviews**. The office then keeps and shows file names only.
 
-The war room has two screens for the whole floor. The large one is a review board: one row per session with its files to review, last command, active subagents and edited files. The small one shows the floor's latest edit. Click a screen to zoom in, click a row to open that session's review, and press Esc to go back. The screens are in the 3D view only.
+### The war room screens
+
+The war room has two screens. They are in the 3D view only. Click a screen to zoom in. Press Esc to go back.
+
+- **The large screen** lists the agents on the floor. Agents that need you come first, then agents at work, then the others. Each row shows what the agent does and how many files it touched. Subagents are below their main agent.
+- **Click an agent** to see the files that it touched, with the newest first. The list shows when the agent edited each file, and who else edited it. Click a file to see its changes.
+- **All changes in this folder** opens the full review, with the files of all agents.
+- **The small screen** shows the latest edit on the floor. When you click an agent, it shows the latest edit of that agent.
+- **Long lists:** scroll, or drag with one finger.
+
+Good to know:
+
+- When two agents edit one file, the diff shows the changes of both. Git cannot tell them apart.
+- Some files are below **Also changed in this folder, not sure by whom**. No agent reported an edit to them. A shell command or a person can change a file without a report.
+- When a subagent leaves, its files move to the list of its main agent.
+- The office keeps the list when you reload the page. It forgets the list when the agent's session ends or when the office server stops.
 
 ## Pull requests and checks
 
