@@ -142,7 +142,7 @@ Good to know:
 
 The war room has two screens. They are in the 3D view only. Click a screen to zoom in. Press Esc to go back.
 
-- **The large screen** lists the agents on the floor. Agents that need you come first, then agents at work, then the others. Each row shows what the agent does and how many files it touched. Subagents are below their main agent.
+- **The large screen** lists the agents on the floor. Agents that need you come first, then agents at work, then the others. Each row shows the picture of the agent with the badge of its tool, what the agent does, and how many files it touched. Subagents are below their main agent.
 - **Click an agent** to see the files that it touched, with the newest first. The list shows when the agent edited each file, and who else edited it. Click a file to see its changes.
 - **All changes in this folder** opens the full review, with the files of all agents.
 - **The small screen** shows the latest edit on the floor. When you click an agent, it shows the latest edit of that agent.

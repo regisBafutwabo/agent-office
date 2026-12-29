@@ -46,6 +46,7 @@ test('click an agent in the war room to see the files it touched, then a file to
   await open(page, office);
   await readBoard(page);
   expect(await team(page)).toEqual([['Round the cart total', 2], ['Fix the login page', 2]]);
+  await expect.poll(() => page.evaluate(() => agents.every(a => a.portrait && a.portrait.naturalWidth > 0))).toBe(true);   // each with its picture
 
   await clickBoard(page, 0);
   await expect.poll(() => files(page)).toEqual({ name: 'Round the cart total', files: [['price.js', ['Fix the login page']], ['cart.js', []]], rest: ['theme.js'] });

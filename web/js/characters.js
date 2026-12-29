@@ -511,7 +511,7 @@ function faceShot(a, mood = 'done') {
     r.render(sc, cam); sc.remove(head);
     const url = r.domElement.toDataURL('image/png');
     drawFace(a);   // back to its real face
-    faceCache.set(id, { key, url });
+    faceCache.set(id, { key, url }); screensDirty = true;   // a new look: the war room shows it too
     return url;
   } catch (_) { return ''; }
 }

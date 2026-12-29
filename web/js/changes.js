@@ -227,6 +227,20 @@ const teamRowH = r => r.sub ? BOARD.sub : r.busy ? BOARD.busy : BOARD.idle;
 function fitTail(x, s, max) { if (x.measureText(s).width <= max) return s; while (s.length > 1 && x.measureText('…' + s).width > max) s = s.slice(1); return '…' + s; }
 const put = (x, s, X, Y, font, color, align = 'left') => { x.font = font; x.fillStyle = color; x.textAlign = align; x.fillText(s, X, Y); x.textAlign = 'left'; return x.measureText(s).width; };
 const spotDot = (x, X, Y, R, color) => { x.fillStyle = color; x.beginPath(); x.arc(X, Y, R, 0, 7); x.fill(); };
+// An agent's picture, as in the side list: its face on its color, with its tool's badge. A picture that is still loading
+// shows as a dot, and the screens draw again once it is there. An agent that has left keeps its last picture.
+function drawPortrait(x, a, X, Y, S, bg) {
+  const url = faceShot(a, a.state === 'waiting' ? 'waiting' : 'done'), all = a.portraits || (a.portraits = new Map());   // picture URL → its image
+  if (url && !all.has(url)) { const img = new Image(); all.set(url, img); img.onload = () => { screensDirty = true; }; img.src = url; }
+  const img = all.get(url); if (img && img.complete && img.naturalWidth) a.portrait = img;
+  if (!a.portrait) { spotDot(x, X + S / 2, Y + S / 2, S * .3, a.color); return; }
+  x.save(); rrect(x, X, Y, S, S, S * .24); x.clip(); x.fillStyle = mix(a.color, bg, .6); x.fillRect(X, Y, S, S); x.drawImage(a.portrait, X, Y, S, S); x.restore();
+  if (!mainOf(a).live) return;
+  const B = Math.round(S * .42), bx = X + S - B * .72, by = Y + S - B * .72, icon = agentIcon(a);
+  x.fillStyle = bg; rrect(x, bx - 3, by - 3, B + 6, B + 6, B * .3); x.fill();
+  if (icon) { x.save(); rrect(x, bx, by, B, B, B * .26); x.clip(); x.drawImage(icon, bx, by, B, B); x.restore(); }
+  else { x.fillStyle = SCREEN.ink2; rrect(x, bx, by, B, B, B * .26); x.fill(); put(x, TOOL_LETTER[toolOf(a)] || '?', bx + B / 2, by + B * .74, `700 ${Math.round(B * .66)}px ${DISPLAY}`, bg, 'center'); }
+}
 // The rows of a list under `top`, scrolled and cut to the screen: [height, draw(y), act]. Remembers what a click on each one does.
 function drawBoardList(x, top, rows) {
   const { W, H } = BOARD, all = rows.reduce((n, r) => n + r[0], 0);
@@ -246,10 +260,10 @@ function drawTeam(rows, floorName, zoomed) {
   put(x, fitText(x, floorName, 700), 240, 54, `500 28px ${SANS}`, SCREEN.muted);
   if (!rows.length) put(x, 'No agents on this floor', W / 2, H / 2 + 40, `500 38px ${SANS}`, SCREEN.muted, 'center');
   drawBoardList(x, HEAD, rows.map(r => [teamRowH(r), y => {
-    const left = r.sub ? 130 : 90, big = !r.sub && r.busy, base = y + (big ? 56 : r.sub ? 38 : 45);
+    const S = r.sub ? 42 : r.busy ? 80 : 48, left = 40 + (r.sub ? 104 : 0) + S + 26, big = !r.sub && r.busy, base = y + (big ? 56 : r.sub ? 38 : 45);
     if (!r.sub && y > HEAD - boardScroll) { x.fillStyle = SCREEN.line; x.fillRect(40, y, W - 80, 2); }
-    spotDot(x, left - 32, base - 13, r.sub ? 9 : big ? 16 : 12, r.color);
     x.globalAlpha = r.busy ? 1 : .65;
+    drawPortrait(x, r.a, left - S - 26, y + (teamRowH(r) - S) / 2, S, SCREEN.bg);
     const files = r.count ? `${plural(r.count, 'file')} touched` : 'No files touched';
     const lim = W - 72 - put(x, files, W - 40, base, `600 ${big ? 36 : 28}px ${SANS}`, r.count ? SCREEN.ink2 : SCREEN.muted, 'right');
     x.font = big ? `700 40px ${DISPLAY}` : `600 30px ${SANS}`;
@@ -270,8 +284,8 @@ function drawAgent(v) {
   x.fillStyle = '#33444D'; x.fillRect(250, 24, 2, 36);
   const all = v.total ? `All ${plural(v.total, 'change')} in this folder ›` : '', w = all ? put(x, all, W - 40, 54, `600 28px ${SANS}`, SCREEN.ink2, 'right') : 0;
   if (all) term.hits.push({ x0: W - 60 - w, x1: W, y0: 0, y1: HEAD, act: () => openReview(a) });
-  spotDot(x, 296, 42, 14, v.color); x.font = `700 38px ${DISPLAY}`;
-  const nx = 324 + put(x, fitText(x, v.name, 900), 324, 55, x.font, SCREEN.ink) + 24;
+  drawPortrait(x, a, 276, 12, 58, SCREEN.bar); x.font = `700 38px ${DISPLAY}`;
+  const nx = 360 + put(x, fitText(x, v.name, 864), 360, 55, x.font, SCREEN.ink) + 24;
   put(x, v.left ? 'Left the office' : STATUS[v.state].label, nx, 54, `600 28px ${SANS}`, v.left ? SCREEN.muted : STATUS[v.state].hex);
   const run = v.run ? `${v.run.failed ? '✗' : '✓'} ${v.run.cmd}` : '';
   x.font = `500 26px ${MONO}`; const rw = run ? put(x, fitText(x, run, 800), W - 40, HEAD + 42, x.font, v.run.failed ? SCREEN.del : SCREEN.add, 'right') : 0;
@@ -308,9 +322,9 @@ function drawLatestEdit(le, of) {
   x.fillStyle = '#C9D1D4'; x.fillRect(44, 84, W - 88, 3);
   if (!le) { x.fillStyle = '#6A7A82'; x.font = `500 34px ${SANS}`; x.fillText(of ? fitText(x, `${of.name} has not reported any edits yet`, W - 88) : 'No edits reported on this floor yet', 44, 150); board.t.needsUpdate = true; return; }
   x.fillStyle = '#5B6A72'; x.textAlign = 'right'; x.fillText(hm(le.at), W - 44, 62); x.textAlign = 'left';
-  x.fillStyle = le.who.color; x.beginPath(); x.arc(60, 134, 14, 0, 7); x.fill();
-  x.fillStyle = '#15212A'; x.font = `600 34px ${SANS}`; const who = fitText(x, le.who.name, 420); x.fillText(who, 88, 146);
-  const fx = 88 + x.measureText(who).width + 24; x.font = `500 32px ${MONO}`; x.fillText(fitTail(x, le.file, W - 44 - fx), fx, 146);
+  drawPortrait(x, le.who, 44, 100, 66, '#F7F8F6');
+  x.fillStyle = '#15212A'; x.font = `600 34px ${SANS}`; const who = fitText(x, le.who.name, 420); x.fillText(who, 134, 146);
+  const fx = 134 + x.measureText(who).width + 24; x.font = `500 32px ${MONO}`; x.fillText(fitTail(x, le.file, W - 44 - fx), fx, 146);
   x.fillStyle = '#101A20'; rrect(x, 36, 178, W - 72, 346, 16); x.fill();
   const ed = codeOn && le.edit, all = ed ? [...ed.del.map(l => ['-', l]), ...ed.add.map(l => ['+', l])] : [];
   const cut = all.length > EDIT_ROWS || (ed && ed.more) ? EDIT_ROWS - 1 : EDIT_ROWS;
