@@ -32,8 +32,8 @@ export function claudeInput(tool, input) {
   if (tool === 'WebSearch') out.query ??= i.q ?? i.search_term;
   if (tool === 'Task') { out.description ??= i.task_name; out.subagent_type ??= i.agent_type; }   // Codex spawn_agent; its message is encrypted
   if (tool === 'Edit' && !out.file_path) {                         // Codex apply_patch carries the patch text
-    const m = String(i.input ?? i.patch ?? i.command ?? '').match(/\*\*\* (?:Update|Add|Delete) File: (.+)/);
-    if (m) out.file_path = m[1].trim();
+    const files = [...String(i.input ?? i.patch ?? i.command ?? '').matchAll(/\*\*\* (?:Update|Add|Delete) File: (.+)/g)].map(m => m[1].trim()).filter(Boolean);
+    if (files.length) { out.file_path = files[0]; out.file_paths = files; }   // one patch can change several files
   }
   return out;
 }

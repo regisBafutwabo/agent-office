@@ -9,6 +9,7 @@ import { editOf } from './changes.js';
 
 const STALE_MS = 6 * 60 * 60 * 1000;   // forget sessions that went silent (crashed without SessionEnd)
 const RECENT_MAX = 200;
+const TOUCHED_MAX = 500;               // edited files remembered per session, over all its agents
 const TRANSCRIPT_RECHECK_MS = 5_000;    // between prompts and stops, re-read the transcript at most this often
 const TASK_WAIT_MS = 2 * 60 * 1000;    // how long a launched Task/Agent call waits for its subagent to show up
 const LATE_HOOK_MS = 10 * 1000;        // hooks post in parallel: a stopped subagent's last tool event can land after its SubagentStop
@@ -101,6 +102,14 @@ export function summarizeTool(name, input = {}, cwd = '') {
   }
 }
 
+// The files a finished edit changed, named like summarizeTool names them. A Codex patch can change several (adapters.js).
+const EDIT_TOOLS = new Set(['Edit', 'Write', 'NotebookEdit']);
+function editedFiles(tool, input, cwd) {
+  if (!EDIT_TOOLS.has(tool)) return [];
+  const paths = Array.isArray(input?.file_paths) ? input.file_paths : [input?.file_path || input?.notebook_path];
+  return [...new Set(paths.filter(p => typeof p === 'string' && p).map(p => summarizeTool('Edit', { file_path: p }, cwd)))];
+}
+
 // How long a tool call may run with no news. A command sent to the background returns at once, so its timeout doesn't count.
 function callLimit(tool, input = {}) {
   if (tool !== 'Bash') return QUIET_MS;
@@ -141,6 +150,14 @@ export class Store {
     this.sessions.delete(raw); this.transcriptChecks.delete(raw); this.pendingTasks.delete(raw);
     this.recent = this.recent.filter(e => e.sessionId !== raw);
     return raw;
+  }
+
+  // Which of the session's agents edited which file, and when last: { file, agentId, agent, at }, newest last. `recent`
+  // forgets edits after a while and a subagent leaves when it is done, but the war room still shows who touched a file.
+  touch(s, sub, files, at) {
+    const agentId = sub ? sub.id : null;
+    s.touched = [...(s.touched || []).filter(t => t.agentId !== agentId || !files.includes(t.file)),
+      ...files.map(file => ({ file, agentId, agent: sub ? sub.task || sub.type : null, at }))].slice(-TOUCHED_MAX);
   }
 
   // SubagentStart has no task description, but the parent's Task/Agent call just before it does.
@@ -382,6 +399,7 @@ export class Store {
         e.tool = p.tool_name; e.summary = summarizeTool(p.tool_name, p.tool_input, s.cwd); e.failed = type === 'PostToolUseFailure';
         target.status = 'thinking'; target.activity = e.failed ? `${e.tool} failed` : 'Thinking'; target.tool = target.call = null; s.reportsTools = true;
         if (!e.failed && isMerge(e.tool, p.tool_input)) { e.merged = true; s.merged = true; }
+        if (!e.failed) { const files = editedFiles(e.tool, p.tool_input, s.cwd); if (files.length) { e.files = files; this.touch(s, sub, files, now); } }
         if (!e.failed && this.showCode) { const edit = editOf(e.tool, p.tool_input); if (edit) e.edit = edit; }
         break;
       case 'PermissionRequest':

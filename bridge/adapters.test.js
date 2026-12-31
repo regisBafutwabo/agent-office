@@ -20,6 +20,9 @@ test('Codex: Claude-style events, apply_patch becomes an Edit of the patched fil
   assert.equal(e.session_id, 'codex:c1');
   assert.equal(e.tool_name, 'Edit');
   assert.equal(e.tool_input.file_path, 'src/app.ts');
+  const two = normalize('codex', { hook_event_name: 'PostToolUse', session_id: 'c1', cwd: '/repo', tool_name: 'apply_patch',
+    tool_input: { input: '*** Begin Patch\n*** Add File: src/new.ts\n+1\n*** Update File: src/app.ts\n@@' } });
+  assert.deepEqual(two.tool_input.file_paths, ['src/new.ts', 'src/app.ts']);
   assert.equal(normalize('codex', { hook_event_name: 'Interrupt', session_id: 'c1' }).hook_event_name, 'Stop');
 });
 

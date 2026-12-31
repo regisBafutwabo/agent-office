@@ -93,7 +93,7 @@ function iconFor(bundle) {
   if (!iconState[bundle]) {
     iconState[bundle] = 'loading';
     const img = new Image(), src = `/api/app-icon/${encodeURIComponent(bundle)}.png`, missing = () => { iconState[bundle] = 'missing'; };
-    img.onload = () => { iconState[bundle] = 'ok'; iconImg[bundle] = img; uiDirty = true; detailDirty = true; buildCustomize(); floors.forEach(f => drawSign(f, true)); };
+    img.onload = () => { iconState[bundle] = 'ok'; iconImg[bundle] = img; uiDirty = detailDirty = screensDirty = true; buildCustomize(); floors.forEach(f => drawSign(f, true)); };
     img.onerror = missing;
     if (!tunnel) img.src = src;
     else officeAuth.fetch(src).then(r => r.ok ? r.blob() : null).then(b => { if (b) img.src = URL.createObjectURL(b); else missing(); }, missing);
