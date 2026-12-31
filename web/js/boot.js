@@ -46,7 +46,6 @@ document.addEventListener('visibilitychange', () => {
 window.agentOffice = { agents, SPOTS, DOOR, camera, frames: 0, powerSave: POWER_SAVE };   // for debugging from the console; frames counts the frames drawn
 curFloor = makeFloor('lobby', 'Your first project', true); rebuildTower();
 setLiftOpen(uiPrefs.lift !== false); if (uiPrefs.panel === false) setPanelOpen(false);
-showDetailTab(uiPrefs.detailTab === 'activity' ? 'activity' : 'chat');
 setShowLabels(uiPrefs.labels !== false); setGridVisible(uiPrefs.grid === true);
 applyScene(uiPrefs.theme in SCENES ? uiPrefs.theme : 'auto'); buildCustomize(); layout(); loadPacks();
 if (Object.hasOwn(CITIES, uiPrefs.city)) setCity(uiPrefs.city);

@@ -355,8 +355,9 @@ function renderDetail() {
     : `<div>↻ <b>Going in circles:</b> <code>${esc(a.stuck.label)}</code> failed ${a.stuck.n} times without once working. It may need a hint from you.</div>`);
   if (a.quiet && a.busy) alerts.unshift(`<div>◌ <b>Gone quiet:</b> no news for ${quietMin(a.quiet)} min. It may be waiting for something in its own window, or it has stopped. Open it to check.</div>`);
   const al = $('#d-alert'); al.hidden = !alerts.length; al.innerHTML = alerts.join('');
-  const pg = $('#d-progress'); pg.textContent = progressLine(a); pg.hidden = !pg.textContent;
   const ctx = a.kind === 'main' && a.context, cx = $('#d-ctx'); cx.hidden = !ctx;
+  const full = ctx && ctxShare(ctx) >= CTX_WARN && `memory ${Math.round(ctxShare(ctx) * 100)}% full`;
+  const pg = $('#d-progress'), line = [progressLine(a), full].filter(Boolean).join(' · '); pg.textContent = line && line[0].toUpperCase() + line.slice(1); pg.hidden = !line;
   if (ctx) { const k = ctxShare(ctx); cx.style.setProperty('--c', ctxColor(ctx)); $('#d-ctx-bar').style.width = `${Math.round(k * 100)}%`;
     $('#d-ctx-text').textContent = `${kTok(ctx.used)} of ${kTok(ctx.max)} · ${Math.round(k * 100)}%`; }
   renderGlance(a); renderPr(a);
@@ -365,6 +366,7 @@ function renderDetail() {
     $('#d-mem-sum').textContent = `Desk memories · ${desk.dayCount} day${desk.dayCount === 1 ? '' : 's'} here · ${desk.merges} merge${desk.merges === 1 ? '' : 's'}`;
     $('#d-mem-list').innerHTML = desk.moments.map(m => `<li><time>${new Date(m.at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}</time><span>${esc(momentText(m))}</span></li>`).join('');
   }
+  $('#d-tab-memory').hidden = cx.hidden && mem.hidden; $('#d-memory').hidden = detailTab !== 'memory' || $('#d-tab-memory').hidden;
   if (a.approval) { $('#d-perm-tool').textContent = a.approval.tool; $('#d-perm-cmd').textContent = a.approval.cmd || a.approval.tool; }
   const defer = $('#d-defer'); defer.hidden = !(a.approval && a.approval.live);
   if (!defer.hidden) defer.textContent = `Answer in ${answerApp(a)}`;
@@ -375,9 +377,9 @@ function renderDetail() {
   const host = a.live ? hostName(a) : null, openBtn = $('#d-open');
   openBtn.hidden = !host; if (host) openBtn.textContent = openLabel(a);
   // While a held request shows Allow/Deny, the note would only contradict it.
-  const note = $('#d-note'); note.hidden = !a.live || !!(a.approval && a.approval.live);
-  if (!note.hidden) { const w = a.state === 'waiting'; note.classList.toggle('warn', w);
-    note.textContent = w ? `Answer this in ${answerApp(a)}.` : `Watching this session live. Reply to it in ${answerApp(a)}.`; }
+  const note = $('#d-note'), hint = $('#d-chat-note'), waits = a.state === 'waiting';
+  note.hidden = !a.live || !waits || !!(a.approval && a.approval.live); if (!note.hidden) note.textContent = `Answer this in ${answerApp(a)}.`;
+  hint.hidden = !a.live || waits || detailTab !== 'chat'; if (!hint.hidden) hint.textContent = `Reply to it in ${answerApp(a)}.`;
 }
 // How a long turn goes, so a slow agent can be told from a stuck one: how long it has worked on this prompt, when it last
 // changed a file, and how many of its recent calls failed. A long run alone isn't a problem; no edits and many failures are.
@@ -389,14 +391,16 @@ function progressLine(a, now = serverNow()) {
     n && `${n} of last ${a.tries.length} calls failed`].filter(Boolean).join(' · ');
 }
 // The card shows the agent's chat; its hook events sit one tab over, under Activity.
-let detailTab = 'chat';
+// Chat, Activity and Memory start folded, so the card stays small. The open one stays open from agent to agent, until you fold it.
+let detailTab = '';
 function showDetailTab(tab) {
   detailTab = tab;
-  for (const b of document.querySelectorAll('.d-tabs button')) { const on = b.dataset.tab === tab; b.setAttribute('aria-selected', on); b.setAttribute('aria-pressed', on); }
+  for (const b of document.querySelectorAll('.d-tabs button')) b.setAttribute('aria-expanded', b.dataset.tab === tab);
   $('#d-chat-box').hidden = tab !== 'chat'; $('#d-log').hidden = tab !== 'activity';
+  if (selected) renderDetail();
   if (tab === 'chat') { const c = $('#d-chat'); c.scrollTop = c.scrollHeight; showJump(); }
 }
-document.querySelectorAll('.d-tabs button').forEach(b => b.onclick = () => { showDetailTab(b.dataset.tab); uiPrefs.detailTab = b.dataset.tab; saveUi(); });
+document.querySelectorAll('.d-tabs button').forEach(b => b.onclick = () => showDetailTab(detailTab === b.dataset.tab ? '' : b.dataset.tab));
 // Within about one message of the bottom, the reader is following the chat; further up, they are reading back.
 const chatAtEnd = el => el.scrollHeight - el.scrollTop - el.clientHeight < 60;
 function showJump() { const j = $('#d-jump'); j.hidden = chatAtEnd($('#d-chat')); if (j.hidden) j.classList.remove('new'); }

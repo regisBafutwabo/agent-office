@@ -12,10 +12,11 @@ test('the chat is the one part of the card that scrolls, and the arrow brings yo
   for (let i = 1; i <= 20; i++) await say(office, long(i));
   await open(page, office);
   await page.locator('#roster .agent-row').first().click();
+  await page.locator('#d-tab-chat').click();
   const chat = page.locator('#d-chat'), jump = page.getByRole('button', { name: 'Jump to latest message' });
   await expect(chat.locator('li')).toHaveCount(20);
 
-  // The card opens at the newest message, with the buttons in view and no scroll of its own.
+  // The chat opens at the newest message, with the buttons in view and no scroll of its own.
   await expect.poll(() => fromBottom(page)).toBeLessThan(2);
   await expect(page.locator('#d-follow')).toBeInViewport({ ratio: 1 });
   const room = await scrollRoom(page);
@@ -42,8 +43,8 @@ test('the chat is the one part of the card that scrolls, and the arrow brings yo
   await expect.poll(() => fromBottom(page)).toBeLessThan(2);
   await expect(jump).toBeHidden();
 
-  // The activity tab takes the chat's place: still one scroll area, and no arrow.
-  await page.getByRole('tab', { name: 'Activity' }).click();
+  // The activity takes the chat's place: still one scroll area, and no arrow.
+  await page.locator('#d-tab-activity').click();
   await expect(page.locator('#d-log')).toBeVisible();
   await expect(chat).toBeHidden();
   await expect(jump).toBeHidden();

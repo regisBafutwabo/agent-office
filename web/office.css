@@ -85,7 +85,7 @@ button{font:inherit;color:inherit}
 .seg,.mini-seg{display:inline-flex;flex-wrap:wrap;gap:2px;padding:3px;border-radius:var(--r-md);background:var(--panel-2);border:1px solid var(--line);align-self:flex-start}
 .seg button,.mini-seg button{height:26px;padding:0 10px;border:0;border-radius:var(--r-sm);background:transparent;color:var(--muted);font:500 var(--fs-body)/1 var(--font-b);cursor:pointer}
 .seg button:hover,.mini-seg button:hover{color:var(--ink)}
-.seg button[aria-pressed="true"],.seg button[aria-selected="true"],.mini-seg button[aria-pressed="true"]{background:var(--panel);color:var(--ink);box-shadow:var(--e-raise),inset 0 0 0 1px var(--line)}
+.seg button[aria-pressed="true"],.seg button[aria-selected="true"],.seg button[aria-expanded="true"],.mini-seg button[aria-pressed="true"]{background:var(--panel);color:var(--ink);box-shadow:var(--e-raise),inset 0 0 0 1px var(--line)}
 
 /* badges */
 .pill{--c:var(--s-idle);display:inline-flex;align-items:center;height:20px;padding:0 7px;border-radius:var(--r-sm);font:600 var(--fs-caption)/1 var(--font-b);background:color-mix(in srgb,var(--c) 14%,transparent);color:color-mix(in srgb,var(--c) var(--pill-k),var(--ink));white-space:nowrap}
@@ -327,7 +327,7 @@ details.cust-more>summary{display:flex;align-items:center;min-height:36px;paddin
 .d-head{flex:none;display:grid;grid-template-columns:32px minmax(0,1fr) auto auto;gap:10px;align-items:center;padding:var(--sp-4) var(--sp-4) var(--sp-3)}
 .d-body{min-height:0;overflow:auto;overscroll-behavior:contain;display:flex;flex-direction:column;gap:var(--sp-3);padding:0 var(--sp-4) var(--sp-4)}
 .d-body>*{flex-shrink:0}
-/* The chat or the activity log is the one part that scrolls: it takes the height left over, so the note, the tabs and the buttons stay in view.
+/* When open, the chat or the activity log is the one part that scrolls: it takes the height left over, so the tabs and the buttons stay in view.
    It keeps room for about one message; only a card crowded with alerts then scrolls as a whole. */
 .d-body>.chat-box,.d-body>.log{flex:1 1 auto;min-height:48px}
 .chat-box{position:relative;display:flex;flex-direction:column}
@@ -343,15 +343,10 @@ details.cust-more>summary{display:flex;align-items:center;min-height:36px;paddin
 .d-ctx .bar{height:6px;border-radius:3px;background:var(--line);overflow:hidden}
 .d-ctx .bar i{display:block;height:100%;border-radius:3px;background:var(--c)}
 .d-ctx small{font-size:var(--fs-body);font-variant-numeric:tabular-nums}
-.d-chg{display:grid;gap:8px;font:400 var(--fs-body)/16px var(--font-b);color:var(--muted)}
-.chg-top{display:flex;align-items:center;gap:10px}
-.chg-top b{font:700 30px/30px var(--font-d);color:var(--ink);font-variant-numeric:tabular-nums}
-.chg-top span{display:grid;color:var(--ink);font-size:var(--fs-body-lg);line-height:17px;min-width:0}
-.chg-top small{color:var(--muted);font-size:var(--fs-body);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.chg-top .btn{margin-left:auto}
-.chg-edit{border-left:3px solid var(--c);padding-left:9px;min-width:0}
-.chg-edit header{color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.chg-edit header b{font:600 var(--fs-body)/16px var(--font-m)}
+.d-chg{display:flex;align-items:center;gap:var(--sp-2);font:400 var(--fs-body)/16px var(--font-b);color:var(--muted)}
+.d-chg>span{display:grid;min-width:0;color:var(--ink);font-size:var(--fs-body-lg)}
+.d-chg small{color:var(--muted);font-size:var(--fs-body);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.d-chg .btn{flex:none;margin-left:auto}
 .code{margin:5px 0 0;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--panel-2);font:400 var(--fs-caption)/17px var(--font-m);color:var(--ink);overflow:hidden}
 .code .ln{display:block;padding:0 8px;white-space:pre;overflow:hidden;text-overflow:ellipsis}
 .code .add{background:color-mix(in srgb,var(--s-done) 15%,transparent)}
@@ -397,7 +392,8 @@ details.cust-more>summary{display:flex;align-items:center;min-height:36px;paddin
 .rv-run .ok{color:var(--s-done)} .rv-run .bad{color:var(--s-err)}
 @media (max-width:640px){.rv-body{grid-template-columns:1fr;grid-template-rows:minmax(0,2fr) minmax(0,3fr)}.rv-files{border-right:0;border-bottom:1px solid var(--line)}.review footer{flex-wrap:wrap}.review header{flex-wrap:wrap}.review header>div{flex:1}.review header #rv-only{order:1;width:100%}}
 .d-mem{font:400 var(--fs-body)/16px var(--font-b);color:var(--muted)}
-.d-mem summary{cursor:pointer}
+.d-memory{display:grid;gap:var(--sp-3)}
+.d-hint{margin:0;font:400 var(--fs-body)/16px var(--font-b);color:var(--muted)}
 .d-mem ol{list-style:none;margin:6px 0 0;padding:0;display:grid;gap:3px;max-height:132px;overflow:auto}
 .d-mem li{display:grid;grid-template-columns:52px minmax(0,1fr);gap:8px;color:var(--ink)}
 .d-mem time{color:var(--muted);font-variant-numeric:tabular-nums}
